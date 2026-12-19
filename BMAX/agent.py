@@ -291,6 +291,15 @@ def report(item, message):
         print(f"[{item.parent.name}/{item.name}] {message}", flush=True)
 
 
+class RetryableSiteError(RuntimeError):
+    """Site rejected or lost a generation before any ZIP was received."""
+
+
+RETRY_RESET_GRACE = 12
+RETRY_TOAST_GRACE = 3
+RETRY_START_GRACE = 25
+
+
 async def selected_file_details(upload):
     try:
         return await upload.evaluate(
@@ -347,7 +356,7 @@ async def choose_audio(page, source, item):
         try:
             await confirm_track(30000)
         except PlaywrightTimeout as exc:
-            raise RuntimeError(
+            raise RetryableSiteError(
                 f"曲情報未表示: ファイル入力 {len(details)} 件 / "
                 f"曲名欄 {await title.count()} 件 / アーティスト欄 {await artist.count()} 件"
                 "（生成未実行）"
@@ -405,78 +414,157 @@ async def find_generate_control(page):
     return await unique(page.get_by_role("button", name=pattern), "Generate/Download"), False
 
 
-async def generate(page, source, item, output, timeout):
-    await prepare(page, source, item)
+async def generate_once(page, source, item, timeout, event, state):
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+    try:
+        await prepare(page, source, item)
+    except PlaywrightTimeout as exc:
+        raise RetryableSiteError("音源・サイトの準備がタイムアウトしました") from exc
+    if event.done():
+        return
     button, is_slash = await find_generate_control(page)
     await button.wait_for(state="visible", timeout=30000)
     if (item.parent / "cancel").exists():
         atomic_text(item / TERMINAL, "CANCELED\n生成送信前に停止")
         return
     report(item, "生成開始操作中")
-    # Never click generate twice. If there is a separate Download button, click it only
-    # when it appears after explicit Generate and only if no download event arrived.
-    event = asyncio.get_running_loop().create_future()
-    def on_download(download):
-        if not event.done():
-            event.set_result(download)
-    page.on("download", on_download)
+    # One submission per attempt; wait for the ZIP or confirmed failure before retrying.
+    if event.done():
+        return
+    state["submitted"] = True
     started = time.monotonic()
-    try:
-        original = (await button.text_content() or "").strip()
+    original = (await button.text_content() or "").strip()
+    if event.done():
+        return
+    if is_slash:
+        await slash_block(page, button)
+    else:
+        await button.click(timeout=30000)
+    clicked_download = False
+    modal = page.locator(".modal.is-active").filter(has_text=re.compile(r"Generating Level:", re.I))
+    progress = modal.locator("progress")
+    confirmed = False
+    completed_at = None
+    last_percent = -10
+    reset_since = toast_since = None
+    error_toast = page.get_by_text(re.compile(r"^Something weird happened\. Try again\?$", re.I))
+    while not event.done():
+        now = time.monotonic()
+        if now - started > timeout and not event.done():
+            raise RetryableSiteError("生成/ZIP待機タイムアウト")
         if is_slash:
-            await slash_block(page, button)
-        else:
-            await button.click(timeout=30000)
-        clicked_download = False
-        modal = page.locator(".modal.is-active").filter(has_text=re.compile(r"Generating Level:", re.I))
-        progress = modal.locator("progress")
-        confirmed = False
-        completed_at = None
-        last_percent = -10
-        while not event.done():
-            if time.monotonic() - started > timeout:
-                raise TimeoutError("生成/ZIP待機タイムアウト（自動再生成なし）")
-            if is_slash:
-                if await modal.count() == 1 and await modal.is_visible():
-                    if not confirmed:
-                        report(item, "BeatSage生成開始確認 OK")
-                        confirmed = True
-                    if await progress.count() == 1:
-                        value = await progress.get_attribute("value")
-                        if value is not None:
-                            percent = int(float(value))
-                            if percent >= last_percent + 10 or (percent == 100 and last_percent != 100):
-                                report(item, f"BeatSage生成中 {percent}%")
-                                last_percent = percent
-                            if percent >= 100:
-                                if completed_at is None:
-                                    completed_at = time.monotonic()
-                                    report(item, "生成完了・ZIP受信待ち")
-                                if not clicked_download and time.monotonic() - completed_at >= 8:
-                                    retry = modal.get_by_text(re.compile(r"^Click here if the download didn.t begin$", re.I))
-                                    if await retry.count() == 1 and await retry.is_visible() and await retry.is_enabled() and not event.done():
-                                        clicked_download = True
-                                        report(item, "生成済みZIPの再取得（再生成なし）")
-                                        await retry.click(timeout=10000)
-                if not confirmed and time.monotonic() - started > 25:
-                    raise RuntimeError("スラッシュ操作後に生成開始を確認できません（自動再生成なし）")
-            if not is_slash and re.search("generate", original, re.I) and not clicked_download:
-                download_button = page.get_by_role("button", name=re.compile(r"^\s*Download(?:\s+(?:Level|Map|Beatmap|ZIP))?\s*$", re.I))
-                if await download_button.count() == 1 and await download_button.is_visible() and await download_button.is_enabled():
-                    await download_button.click(timeout=30000)
-                    clicked_download = True
-            await asyncio.sleep(1)
-        report(item, "ZIPダウンロード検知")
-        download = event.result()
-        if not download.suggested_filename.lower().endswith(".zip"):
-            raise RuntimeError("ZIP以外のダウンロードを検出しました")
-        zipname = archive_name(download.suggested_filename) + ".zip"
-        zip_path = item / zipname
-        await asyncio.wait_for(download.save_as(str(zip_path)), timeout=180)
-        report(item, "書庫別解凍中")
-        final = await asyncio.to_thread(extract_archive, zip_path, output, zipname)
-        atomic_text(item / TERMINAL, "OK\n" + final)
-        report(item, "完了")
+            modal_visible = await modal.count() == 1 and await modal.is_visible()
+            if await error_toast.count() and await error_toast.first.is_visible():
+                if toast_since is None:
+                    toast_since = now
+            if toast_since is not None and now - toast_since >= RETRY_TOAST_GRACE and not event.done():
+                raise RetryableSiteError("BeatSageが生成エラーを表示しました")
+            if modal_visible:
+                reset_since = None
+                if not confirmed:
+                    report(item, "BeatSage生成開始確認 OK")
+                    confirmed = True
+                if await progress.count() == 1:
+                    value = await progress.get_attribute("value")
+                    if value is not None:
+                        percent = int(float(value))
+                        if percent >= last_percent + 10 or (percent == 100 and last_percent != 100):
+                            report(item, f"BeatSage生成中 {percent}%")
+                            last_percent = percent
+                        if percent >= 100:
+                            if completed_at is None:
+                                completed_at = time.monotonic()
+                                report(item, "生成完了・ZIP受信待ち")
+                            if not clicked_download and time.monotonic() - completed_at >= 8:
+                                retry = modal.get_by_text(re.compile(r"^Click here if the download didn.t begin$", re.I))
+                                if await retry.count() == 1 and await retry.is_visible() and await retry.is_enabled() and not event.done():
+                                    clicked_download = True
+                                    report(item, "生成済みZIPの再取得（再生成なし）")
+                                    await retry.click(timeout=10000)
+            else:
+                song = page.get_by_text(source.name, exact=True)
+                song_present = await song.count() > 0 and await song.first.is_visible()
+                if confirmed or not song_present:
+                    if reset_since is None:
+                        reset_since = now
+                    elif now - reset_since >= RETRY_RESET_GRACE and not event.done():
+                        reason = "曲選択まで戻された" if not song_present else "生成画面が消失した"
+                        raise RetryableSiteError(reason + "（ZIP未受信）")
+                if not confirmed and now - started > RETRY_START_GRACE and not event.done():
+                    raise RetryableSiteError("スラッシュ後に生成開始を確認できません")
+        if not is_slash and re.search("generate", original, re.I) and not clicked_download:
+            download_button = page.get_by_role("button", name=re.compile(r"^\s*Download(?:\s+(?:Level|Map|Beatmap|ZIP))?\s*$", re.I))
+            if await download_button.count() == 1 and await download_button.is_visible() and await download_button.is_enabled():
+                await download_button.click(timeout=30000)
+                clicked_download = True
+        await asyncio.sleep(1)
+
+
+async def store_download(download, item, output):
+    report(item, "ZIPダウンロード検知")
+    if not download.suggested_filename.lower().endswith(".zip"):
+        raise RuntimeError("ZIP以外のダウンロードを検出しました")
+    zipname = archive_name(download.suggested_filename) + ".zip"
+    zip_path = item / zipname
+    await asyncio.wait_for(download.save_as(str(zip_path)), timeout=180)
+    report(item, "書庫別解凍中")
+    final = await asyncio.to_thread(extract_archive, zip_path, output, zipname)
+    atomic_text(item / TERMINAL, "OK\n" + final)
+    report(item, "完了")
+
+
+def retry_delay(failures):
+    # Back off repeated transient server failures; do not hammer the service.
+    return min(120, 10 * 2 ** min(failures - 1, 4)) + (uuid.uuid4().int % 4000) / 1000
+
+
+async def generate(page, source, item, output, timeout):
+    failures = 0
+    event = asyncio.get_running_loop().create_future()
+    state = {"submitted": False}
+
+    def on_download(download):
+        if state["submitted"] and not event.done():
+            event.set_result(download)
+
+    # Keep the listener alive through retry cooldowns: a late ZIP from this same
+    # song/slot is still a success and prevents another generation.
+    page.on("download", on_download)
+    try:
+        while True:
+            if event.done():
+                await store_download(event.result(), item, output)
+                return
+            if (item.parent / "cancel").exists():
+                atomic_text(item / TERMINAL, "CANCELED\n再生成前に停止")
+                report(item, "停止")
+                return
+            try:
+                await generate_once(page, source, item, timeout, event, state)
+                if event.done():
+                    await store_download(event.result(), item, output)
+                return
+            except RetryableSiteError as exc:
+                failures += 1
+                wait = retry_delay(failures)
+                report(item, f"生成失敗: {exc} / {failures}回目 / {wait:.0f}秒後に再試行")
+                deadline = time.monotonic() + wait
+                while True:
+                    if event.done():
+                        await store_download(event.result(), item, output)
+                        return
+                    if (item.parent / "cancel").exists():
+                        atomic_text(item / TERMINAL, "CANCELED\n再生成前に停止")
+                        report(item, "停止")
+                        return
+                    if update_requested():
+                        (item / "claim").rmdir()
+                        report(item, "更新後に再生成を再開")
+                        return
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(1, remaining))
     finally:
         page.remove_listener("download", on_download)
 

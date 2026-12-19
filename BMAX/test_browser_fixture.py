@@ -43,6 +43,20 @@ async def main():
           if(start===null || e.clientX-start<50 || !document.querySelector('[aria-label="Song Title"]').value || !document.querySelector('[aria-label="Song Artist"]').value) return;
           document.getElementById('modal').classList.add('is-active');
           document.getElementById('modal').hidden=false;
+          if(['#retry-toast','#reset-song'].includes(location.hash) && window.name!=='failed-once'){
+            window.name='failed-once';
+            setTimeout(()=>{
+              document.getElementById('modal').classList.remove('is-active');
+              document.getElementById('modal').hidden=true;
+              if(location.hash==='#retry-toast') document.getElementById('error-toast').hidden=false;
+              else {
+                document.getElementById('details').hidden=true;
+                song.value='';
+              }
+            },1500);
+            return;
+          }
+          document.getElementById('error-toast').hidden=true;
           setTimeout(()=>{
             document.querySelector('progress').value=100;
             document.getElementById('download').hidden=false;
@@ -50,7 +64,7 @@ async def main():
           },400);
         });
         </script>"""
-        modal = '<div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><progress max="100" value="15"></progress><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
+        modal = '<div id="error-toast" hidden>Something weird happened. Try again?</div><div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><progress max="100" value="15"></progress><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
         pagefile.write_text('<style>select{display:none}label{display:inline-block;position:relative;margin:5px}label input{margin:0}label .check{position:absolute;left:0;top:0;width:18px;height:18px;background:purple;z-index:2}</style><input id="cover" type="file" accept="image/*"><input id="extension" type="file" accept="audio/*"><label class="upload control"><span>Or Upload Song</span><input id="song" type="file" accept=".mp3,.aiff,.aac,.ogg,.wav,.flac,audio/*"></label>'+tracks+controls+'<select><option value="DefaultEnvironment">Default</option><option value="Origins">Origins</option></select><select><option value="v2">V2</option><option value="v2-flow"> V2-Flow (Better flow, less creative) </option><option value="v1">V1 (More unpredictable, fewer modes)</option></select>'
                             +'<nav class="slash-level"><h2>Step 6. Slash to Download!</h2><svg id="red" width="160" height="160"><rect width="160" height="160" fill="orange"/></svg></nav><nav class="slash-level"><h2>Step 7. Give Feedback</h2><svg id="blue" width="120" height="120"><rect width="120" height="120" fill="blue"/></svg></nav>'
                             +modal+script,encoding="utf-8")
@@ -88,6 +102,13 @@ async def main():
             await track(2)
             agent.URL=pagefile.as_uri()+"#chooser"
             await track(3)
+            agent.RETRY_RESET_GRACE=1
+            agent.RETRY_TOAST_GRACE=1
+            agent.retry_delay=lambda failures: .1
+            agent.URL=pagefile.as_uri()+"#retry-toast"
+            await track(4)
+            agent.URL=pagefile.as_uri()+"#reset-song"
+            await track(5)
             page=await browser.new_page()
             try:
                 await page.set_content('<input type="file" accept=".mp3,.wav,.flac,audio/*" id="fallback"><input type="file" accept="image/*">')
@@ -104,7 +125,7 @@ async def main():
             finally:
                 await page.close()
             await browser.close()
-        assert len(list(output.glob("*/Info.dat")))==4
-        print("Two concurrent offline browser fixture tracks, ZIP fallback and file chooser retry: PASS")
+        assert len(list(output.glob("*/Info.dat")))==6
+        print("Two concurrent offline browser fixture tracks, ZIP fallback, file chooser retry, toast and song reset recovery: PASS")
 if __name__=="__main__":
     asyncio.run(main())

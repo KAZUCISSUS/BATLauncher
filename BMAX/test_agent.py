@@ -261,3 +261,52 @@ class GroupedWorkerTests(unittest.IsolatedAsyncioTestCase):
                     for task in workers:
                         task.cancel()
                     await asyncio.gather(*workers, return_exceptions=True)
+
+
+class RetryGenerationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retry_until_success_and_then_stop(self):
+        from unittest.mock import AsyncMock, patch
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as td:
+            item = Path(td) / "000001"
+            item.mkdir()
+            page = SimpleNamespace(on=lambda *a: None, remove_listener=lambda *a: None)
+            attempts = []
+            download = object()
+            async def attempt(p,s,i,t,event,state):
+                attempts.append(1)
+                if len(attempts)<3:
+                    raise agent.RetryableSiteError("site reset")
+                event.set_result(download)
+            with patch.object(agent,"generate_once",attempt), patch.object(agent,"retry_delay",lambda n:0), patch.object(agent,"store_download",AsyncMock()) as save:
+                await agent.generate(page,Path("song.mp3"),item,Path(td),60)
+                self.assertEqual(len(attempts),3)
+                save.assert_awaited_once_with(download,item,Path(td))
+
+    async def test_failed_attempt_releases_claim_for_update(self):
+        from unittest.mock import AsyncMock, patch
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as td:
+            item=Path(td)/"000001"
+            item.mkdir()
+            (item/"claim").mkdir()
+            page=SimpleNamespace(on=lambda *a: None,remove_listener=lambda *a: None)
+            with patch.object(agent,"generate_once",AsyncMock(side_effect=agent.RetryableSiteError("site reset"))), patch.object(agent,"update_requested",lambda:True):
+                await agent.generate(page,Path("song.mp3"),item,Path(td),60)
+            self.assertFalse((item/"claim").exists())
+            self.assertFalse((item/agent.TERMINAL).exists())
+
+    async def test_stop_during_retry_does_not_resubmit(self):
+        from unittest.mock import AsyncMock, patch
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as td:
+            item=Path(td)/"000001"
+            item.mkdir()
+            page=SimpleNamespace(on=lambda *a: None,remove_listener=lambda *a: None)
+            async def failed(*a):
+                (item.parent/"cancel").touch()
+                raise agent.RetryableSiteError("reset")
+            with patch.object(agent,"generate_once",AsyncMock(side_effect=failed)) as attempt:
+                await agent.generate(page,Path("song.mp3"),item,Path(td),60)
+            attempt.assert_awaited_once()
+            self.assertTrue((item/agent.TERMINAL).read_text(encoding="utf-8").startswith("CANCELED"))
