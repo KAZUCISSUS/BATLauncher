@@ -18,11 +18,41 @@ internal static class JobPaths {
             ||b.StartsWith(a+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
     }
 }
+internal static class PresetTargets {
+    internal static bool Matches(Preset p,string f){
+        var ex=(p.Extensions??"*").Split(new[]{',',';',' '},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.ToLowerInvariant()).ToArray();
+        if(ex.Length==0||ex.Contains("*")||ex.Contains("*.*"))return true;
+        if(Directory.Exists(f))return ex.Contains("folder");
+        string ext=Path.GetExtension(f).ToLowerInvariant();
+        return ex.Any(x=>x==ext||"."+x==ext||x=="*"+ext);
+    }
+    internal static Preset[] Visible(IEnumerable<Preset> presets,string[] inputs){
+        return presets.Where(p=>inputs.All(x=>Matches(p,x))).ToArray();
+    }
+}
+internal static class JobScheduling {
+    internal static bool Conflicts(LauncherJob a,LauncherJob b){
+        if(a.Preset.Bmax&&b.Preset.Bmax)return true;
+        if(!a.Preset.Bmax&&!b.Preset.Bmax&&JobPaths.Overlap(a.Preset.Bat,b.Preset.Bat))return true;
+        return a.Inputs.Any(f=>b.Inputs.Any(g=>JobPaths.Overlap(f,g)));
+    }
+    // Independent work may pass blocked work, but conflicting requests stay FIFO.
+    internal static LauncherJob NextReady(IList<LauncherJob> waiting,IList<LauncherJob> running){
+        for(int i=0;i<waiting.Count;i++){
+            var j=waiting[i];
+            if(j.Stop||running.Any(r=>Conflicts(j,r)))continue;
+            if(waiting.Take(i).Any(r=>!r.Stop&&Conflicts(j,r)))continue;
+            return j;
+        }
+        return null;
+    }
+}
 internal sealed class LauncherJob {
     internal int Id;
     internal Preset Preset;
     internal string[] Inputs;
-    internal volatile bool Stop,Running;
+    internal volatile bool Stop,Running,Waiting;
+    internal string WorkingDirectory,BmaxQueue;
     internal volatile string Status;
     internal volatile string QueueFolder;
     internal ConsolePanel Console;
@@ -30,14 +60,15 @@ internal sealed class LauncherJob {
 }
 internal sealed class JobWindow:Form {
     readonly List<LauncherJob> jobs;
+    readonly Action changed;
     readonly ListBox list=new ListBox();
     readonly TextBox detail=new TextBox();
     readonly Button openConsole=new Button{Text="操作パネル",AutoSize=true};
     readonly Button stop=new Button{Text="未開始分を停止",AutoSize=true};
     readonly Button folder=new Button{Text="キューを開く",AutoSize=true};
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=500};
-    internal JobWindow(List<LauncherJob> source){
-        jobs=source;Text="BAT Launcher - ジョブ一覧";Size=new Size(670,430);MinimumSize=new Size(390,300);
+    internal JobWindow(List<LauncherJob> source,Action onChanged){
+        jobs=source;changed=onChanged;Text="BAT Launcher - ジョブ一覧";Size=new Size(670,430);MinimumSize=new Size(390,300);
         var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(8)};
         body.RowStyles.Add(new RowStyle(SizeType.Percent,55));body.RowStyles.Add(new RowStyle(SizeType.Percent,45));body.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         list.Dock=DockStyle.Fill;list.HorizontalScrollbar=true;body.Controls.Add(list,0,0);
@@ -45,7 +76,7 @@ internal sealed class JobWindow:Form {
         var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};bar.Controls.Add(openConsole);bar.Controls.Add(stop);bar.Controls.Add(folder);body.Controls.Add(bar,0,2);Controls.Add(body);
         list.SelectedIndexChanged+=delegate{UpdateDetails();};
         openConsole.Click+=delegate{var j=Selected();if(j!=null&&j.Console!=null&&!j.Console.IsDisposed){j.Console.Show();j.Console.WindowState=FormWindowState.Normal;j.Console.Activate();}};
-        stop.Click+=delegate{var j=Selected();if(j!=null&&j.Running&&!j.Stop){j.Stop=true; j.Status="停止要求（未開始分）";UpdateDetails();}};
+        stop.Click+=delegate{var j=Selected();if(j!=null&&(j.Waiting||j.Running)&&!j.Stop){j.Stop=true; j.Status="停止要求（未開始分）";changed();RefreshRows();}};
         folder.Click+=delegate{var j=Selected();if(j!=null&&!String.IsNullOrEmpty(j.QueueFolder))try{System.Diagnostics.Process.Start("explorer.exe","\""+j.QueueFolder+"\"");}catch(Exception ex){MessageBox.Show(ex.Message);}};
         timer.Tick+=delegate{RefreshRows();};timer.Start();FormClosed+=delegate{timer.Dispose();};RefreshRows();
     }
@@ -60,7 +91,7 @@ internal sealed class JobWindow:Form {
         var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);
         if(detail.Text!=value)detail.Text=value;
         openConsole.Enabled=j!=null&&j.Console!=null&&!j.Console.IsDisposed;
-        stop.Enabled=j!=null&&j.Running&&!j.Stop&&(j.Preset.PerFile||j.Preset.Bmax);
+        stop.Enabled=j!=null&&!j.Stop&&(j.Waiting||(j.Running&&(j.Preset.PerFile||j.Preset.Bmax)));
         folder.Enabled=j!=null&&!String.IsNullOrEmpty(j.QueueFolder);
     }
 }

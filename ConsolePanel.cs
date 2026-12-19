@@ -84,6 +84,7 @@ internal sealed class ConsolePanel : Form {
     readonly FlowLayoutPanel choices=new FlowLayoutPanel();
     readonly Button manual=new Button();
     bool manualMode;
+    bool usingManual;
     Menu current;
     string lastSent="",displayed="";
     bool allowClose;
@@ -102,7 +103,7 @@ internal sealed class ConsolePanel : Form {
         choices.Dock=DockStyle.Fill;choices.FlowDirection=FlowDirection.LeftToRight;choices.WrapContents=true;choices.AutoScroll=true;table.Controls.Add(choices,0,2);
         choices.Resize+=delegate{ResizeButtons();};
         manual.Text="手動キー入力に切替";manual.Dock=DockStyle.Fill;manual.FlatStyle=FlatStyle.Flat;manual.ForeColor=Color.White;manual.BackColor=Color.FromArgb(38,80,125);manual.Font=new Font(Font.FontFamily,12,FontStyle.Bold);manual.Cursor=Cursors.Hand;
-        manual.Click+=delegate{manualMode=!manualMode;manual.Text=manualMode?"自動選択肢に戻す":"手動キー入力に切替";manual.BackColor=manualMode?Color.FromArgb(21,126,81):Color.FromArgb(38,80,125);displayed="";RefreshScreen();};table.Controls.Add(manual,0,3);
+        manual.Click+=delegate{manualMode=!manualMode;displayed="";RefreshScreen();};table.Controls.Add(manual,0,3);
         message.Dock=DockStyle.Fill;message.Text="実行中のBATだけに直接キーを送信します。";table.Controls.Add(message,0,4);
         timer.Tick+=delegate{RefreshScreen();};timer.Start();
         FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!allowClose&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;WindowState=FormWindowState.Minimized;}};
@@ -113,23 +114,28 @@ internal sealed class ConsolePanel : Form {
     static Menu Detect(ConsoleBridge.Snapshot s){if(s==null)return null;return Menus.FirstOrDefault(m=>s.Current.EndsWith(m.Prompt,StringComparison.OrdinalIgnoreCase));}
     void RefreshScreen(){
         if(!Alive()){Finish();return;}
-        var snap=ConsoleBridge.ReadScreen(process.Id);
+        ApplyScreen(ConsoleBridge.ReadScreen(process.Id));
+    }
+    internal void ApplyScreen(ConsoleBridge.Snapshot snap){
         current=Detect(snap);
         if(snap!=null){
             if(preview.Text!=snap.Preview){preview.Text=snap.Preview;preview.SelectionStart=preview.TextLength;preview.ScrollToCaret();}
             if(lastSent!=snap.Signature)lastSent="";
         }else {preview.Text="コンソールに接続できません。元のCMDで操作できます。";lastSent="";}
-        string state=manualMode?"manual":current==null?"waiting":current.Title;
+        usingManual=manualMode||current==null;
+        manual.Text=manualMode?"自動選択肢に戻す":current==null?"手入力（選択肢未検出）":"手動キー入力に切替";
+        manual.BackColor=usingManual?Color.FromArgb(21,126,81):Color.FromArgb(38,80,125);
+        manual.Enabled=manualMode||current!=null;
+        string state=usingManual?"manual":current.Title;
         if(state!=displayed){displayed=state;Rebuild();}
-        title.Text=manualMode?"手動キー入力":current==null?"実行中・選択肢待ち":current.Title;
-        bool can=manualMode|| (snap!=null&&lastSent!=snap.Signature);
+        title.Text=usingManual?(manualMode?"手動キー入力":"手動キー入力（自動表示）"):current.Title;
+        bool can=snap!=null&&(usingManual||lastSent!=snap.Signature);
         foreach(Control c in choices.Controls)c.Enabled=can;
-        message.Text=manualMode?"表示されたプロンプトを確認して、必要なキーのみ押してください。":
-            current==null?"選択肢を検出するとボタンが表示されます。":"ボタンを押すと、BATに該当キーを直接入力します。";
+        message.Text=snap==null?"コンソール未接続。元のCMDでも操作できます。":usingManual?"表示されたプロンプトを確認して、必要なキーのみ押してください。":"ボタンを押すと、BATに該当キーを直接入力します。";
     }
     void Rebuild(){
         foreach(Control c in choices.Controls.Cast<Control>().ToArray())c.Dispose();choices.Controls.Clear();
-        if(manualMode){
+        if(usingManual){
             foreach(char c in "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ")Add(c.ToString(),c,null);
             Add("Enter",'\r',null);
             Add("続行",' ',null);
@@ -141,10 +147,10 @@ internal sealed class ConsolePanel : Form {
     }
     void ResizeButtons(){
         int width=Math.Max(80,choices.ClientSize.Width-22);
-        foreach(Control c in choices.Controls)c.Width=manualMode?Math.Max(60,width/4-8):Math.Max(120,width/2-8);
+        foreach(Control c in choices.Controls)c.Width=usingManual?Math.Max(60,width/4-8):Math.Max(120,width/2-8);
     }
     void Add(string text,char key,Menu expected){
-        var b=new Button{Text=text.TrimStart('~',' '),Height=manualMode?44:58,BackColor=Color.FromArgb(38,80,125),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Margin=new Padding(3),Font=new Font("Yu Gothic UI",10F,FontStyle.Bold)};
+        var b=new Button{Text=text.TrimStart('~',' '),Height=usingManual?44:58,BackColor=Color.FromArgb(38,80,125),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Margin=new Padding(3),Font=new Font("Yu Gothic UI",10F,FontStyle.Bold)};
         b.Click+=delegate{
             if(!Alive())return;
             if(expected!=null){
@@ -152,6 +158,8 @@ internal sealed class ConsolePanel : Form {
                 if(Detect(snap)!=expected||snap.Signature==lastSent){message.Text="選択肢が変わりました。再検出を待ってください。";return;}
                 if(ConsoleBridge.Send(process.Id,key)){lastSent=snap.Signature;foreach(Control c in choices.Controls)c.Enabled=false;message.Text="キーを送信しました。";}else message.Text="送信できませんでした。元のCMDで操作してください。";
             }else{
+                var snap=ConsoleBridge.ReadScreen(process.Id);
+                if(snap==null||(!manualMode&&Detect(snap)!=null)){displayed="";RefreshScreen();return;}
                 if(!ConsoleBridge.Send(process.Id,key))message.Text="送信できませんでした。元のCMDで操作してください。";
                 else message.Text="キーを送信しました。";
             }

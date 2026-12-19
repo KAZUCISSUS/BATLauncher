@@ -20,6 +20,7 @@ public class Preset {
     public bool Automatic = false;
     public bool PerFile = false;
     public bool Bmax = false;
+    internal Preset Snapshot(){return (Preset)MemberwiseClone();}
 }
 public class Settings {
     public List<Preset> Presets = new List<Preset>();
@@ -53,10 +54,12 @@ class Launcher : Form {
     TextBox log = new TextBox();
     Button run, edit, delete, clear, remove, addFiles, addFolder, newPreset, stop, showConsole;
     readonly List<LauncherJob> running = new List<LauncherJob>();
+    readonly List<LauncherJob> waiting = new List<LauncherJob>();
+    bool pumping;
     readonly List<LauncherJob> history = new List<LauncherJob>();
     JobWindow jobWindow;
     int nextJobId = 1;
-    bool busy { get { return running.Count > 0; } }
+    bool busy { get { return running.Count > 0||waiting.Count>0; } }
     TableLayoutPanel root, compactRoot;
     Label compactDrop;
     Button pin, collapse;
@@ -168,7 +171,7 @@ class Launcher : Form {
             }
         }finally{ResumeLayout(true);}
     }
-    void UpdateCompactText(){if(compactDrop!=null)compactDrop.Text=busy?"実行中 "+running.Count+"ジョブ · "+files.Count+"件":"ここへドラッグ＆ドロップ · "+files.Count+"件";}
+    void UpdateCompactText(){if(compactDrop!=null)compactDrop.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count+" · "+files.Count+"件":"ここへドラッグ＆ドロップ · "+files.Count+"件";}
     void LoadSettings(){
         try{if(File.Exists(ConfigFile))using(var f=File.OpenRead(ConfigFile))config=(Settings)new XmlSerializer(typeof(Settings)).Deserialize(f);}
         catch(Exception e){startupWarning="設定読み込み失敗: "+e.Message+" (元の設定はバックアップします)";try{File.Copy(ConfigFile,ConfigFile+".broken-"+DateTime.Now.ToString("yyyyMMddHHmmss"),false);}catch{}}
@@ -196,7 +199,7 @@ class Launcher : Form {
     void BindDrop(Control c){c.AllowDrop=true;c.DragEnter+=DragCheck;c.DragOver+=DragCheck;c.DragDrop+=delegate(object s,DragEventArgs e){if(e.Data.GetDataPresent(DataFormats.FileDrop)){var p=e.Data.GetData(DataFormats.FileDrop) as string[];if(p!=null)Append(p);}};foreach(Control x in c.Controls)BindDrop(x);}
     void DragCheck(object s,DragEventArgs e){e.Effect=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;}
     void Append(IEnumerable<string> paths){bool valid=false;foreach(string p in paths)if(File.Exists(p)||Directory.Exists(p)){valid=true;if(!files.Contains(p,StringComparer.OrdinalIgnoreCase))files.Add(p);}RefreshFiles();if(compact&&valid)SetCompact(false);}
-    bool Matches(Preset p,string f){var ex=(p.Extensions??"*").Split(new[]{',',';',' '},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.ToLowerInvariant()).ToArray();if(ex.Length==0||ex.Contains("*")||ex.Contains("*.*"))return true;if(Directory.Exists(f))return ex.Contains("folder");string ext=Path.GetExtension(f).ToLowerInvariant();return ex.Any(x=>x==ext||"."+x==ext||x=="*"+ext);}
+    bool Matches(Preset p,string f){return PresetTargets.Matches(p,f);}
     // Snapshot only selected rows; an empty selection retains the original all-files behavior.
     string[] TargetInputs(){
         var chosen=fileList.SelectedItems.Cast<string>().ToArray();
@@ -210,44 +213,67 @@ class Launcher : Form {
             fileList.Items.Clear();fileList.Items.AddRange(files.Cast<object>().ToArray());
             for(int i=0;i<fileList.Items.Count;i++)if(chosen.Contains((string)fileList.Items[i]))fileList.SetSelected(i,true);
         }finally{fileList.EndUpdate();refreshingFiles=false;}
-        var inputs=TargetInputs();
-        if(active==null||!inputs.All(x=>Matches(active,x)))active=config.Presets.FirstOrDefault(p=>inputs.Length>0&&inputs.All(x=>Matches(p,x)));
-        RebuildButtons();UpdateState();
+        UpdateState();
     }
-    void RebuildButtons(){foreach(Control c in buttons.Controls.Cast<Control>().ToArray())c.Dispose();buttons.Controls.Clear();foreach(var p in config.Presets){Preset item=p;bool ok=TargetInputs().All(x=>Matches(item,x));var b=Make(item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):String.IsNullOrEmpty(item.Bat))?"  [未設定]":""),delegate{active=item;RebuildButtons();UpdateState();},43);b.AutoSize=false;b.TextAlign=ContentAlignment.MiddleLeft;b.BackColor=active==item?Accent:PanelBg;b.ForeColor=ok?Fg:Muted;b.Tag=item;b.Enabled=true;buttons.Controls.Add(b);BindDrop(b);}SizeButtons();}
+    void RebuildButtons(){
+        var inputs=TargetInputs();
+        var visible=PresetTargets.Visible(config.Presets,inputs);
+        if(!visible.Contains(active))active=inputs.Length>0?visible.FirstOrDefault():null;
+        buttons.SuspendLayout();
+        try{
+            foreach(Control c in buttons.Controls.Cast<Control>().ToArray())c.Dispose();
+            buttons.Controls.Clear();
+            foreach(var p in visible){
+                Preset item=p;
+                var b=Make(item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):String.IsNullOrEmpty(item.Bat))?"  [未設定]":""),delegate{active=item;UpdateState();},43);
+                b.AutoSize=false;b.TextAlign=ContentAlignment.MiddleLeft;b.BackColor=active==item?Accent:PanelBg;b.Tag=item;buttons.Controls.Add(b);BindDrop(b);
+            }
+            SizeButtons();
+        }finally{buttons.ResumeLayout(true);}
+    }
     void SizeButtons(){foreach(Control c in buttons.Controls)c.Width=Math.Max(100,buttons.ClientSize.Width-23);}
     void ShowJobs(){
-        if(jobWindow==null||jobWindow.IsDisposed)jobWindow=new JobWindow(history);
+        if(jobWindow==null||jobWindow.IsDisposed)jobWindow=new JobWindow(history,PumpJobs);
         jobWindow.Show();jobWindow.WindowState=FormWindowState.Normal;jobWindow.Activate();
     }
     void UpdateState(){
-        selected.Text=active==null?"処理を選択":active.Name+"   "+(active.Bmax?"BMAX":active.Automatic?"自動入力":"コンソール表示");
         var inputs=TargetInputs();
+        var visible=PresetTargets.Visible(config.Presets,inputs);
+        if(!visible.Contains(active))active=inputs.Length>0?visible.FirstOrDefault():null;
+        if(!buttons.Controls.Cast<Control>().Select(c=>c.Tag as Preset).SequenceEqual(visible))RebuildButtons();
+        foreach(Control c in buttons.Controls)c.BackColor=c.Tag==active?Accent:PanelBg;
+        selected.Text=active==null?(inputs.Length>0&&visible.Length==0?"共通の処理なし：対象の種類を選択":"処理を選択"):active.Name+"   "+(active.Bmax?"BMAX":active.Automatic?"自動入力":"コンソール表示");
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
         run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
-        foreach(Control c in buttons.Controls){var p=c.Tag as Preset;if(p!=null)c.ForeColor=inputs.All(x=>Matches(p,x))?Fg:Muted;}
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
         run.Enabled=inputs.Length>0&&active!=null&&!updating;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax;
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
-        status.Text=busy?"実行中 "+running.Count+"件":"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
+        status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
-    bool Available(Preset p,string[] inputs){
-        foreach(var j in running){
-            if(!p.Bmax&&!j.Preset.Bmax&&JobPaths.Overlap(p.Bat,j.Preset.Bat)){
-                MessageBox.Show(this,"同じBATの実行中です。設定や出力の競合を避けるため終了後に実行してください。");return false;
-            }
-            if(inputs.Any(f=>j.Inputs.Any(g=>JobPaths.Overlap(f,g)))){
-                MessageBox.Show(this,"実行中のジョブとファイルまたは親子フォルダが重複しています。");return false;
-            }
-        }
-        return true;
+    void EnqueueJob(Preset p,string[] inputs,string wd,string queue){
+        var j=new LauncherJob{Id=nextJobId++,Preset=p.Snapshot(),Inputs=(string[])inputs.Clone(),Status="順番待ち",Waiting=true,WorkingDirectory=wd,BmaxQueue=queue};
+        waiting.Add(j);history.Add(j);
+        if(JobScheduling.NextReady(waiting,running)!=j)JobLog(j,"順番待ち登録 / "+inputs.Length+"件");
+        PumpJobs();
     }
-    LauncherJob BeginJob(Preset p,string[] inputs){
-        var j=new LauncherJob{Id=nextJobId++,Preset=p,Inputs=inputs,Status="開始",Running=true};
-        running.Add(j);history.Add(j);UpdateState();JobLog(j,p.Bmax?"開始 / "+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面":"開始 / "+inputs.Length+"件");return j;
+    void PumpJobs(){
+        if(pumping)return;
+        pumping=true;
+        try{
+            foreach(var j in waiting.Where(x=>x.Stop).ToArray()){
+                waiting.Remove(j);j.Waiting=false;j.Status="開始前に停止";JobLog(j,j.Status);
+            }
+            LauncherJob next;
+            while((next=JobScheduling.NextReady(waiting,running))!=null){
+                waiting.Remove(next);next.Waiting=false;next.Running=true;next.Status="開始";
+                running.Add(next);
+                JobLog(next,next.Preset.Bmax?"開始 / "+next.Inputs.Length+"曲 / "+BmaxClient.PatternCount(next.Inputs.Length)+"譜面":"開始 / "+next.Inputs.Length+"件");
+                RunQueuedJob(next);
+            }
+        }finally{pumping=false;UpdateState();}
     }
     void EndJob(LauncherJob j,string result){
-        j.Status=result;j.Running=false;running.Remove(j);UpdateState();JobLog(j,result);
+        j.Status=result;j.Running=false;running.Remove(j);JobLog(j,result);PumpJobs();
     }
     void JobLog(LauncherJob j,string message){WriteLog("#"+j.Id+" "+j.Preset.Name+": "+message);}
     void ConfigureBmax(){
@@ -284,7 +310,7 @@ class Launcher : Form {
         }catch(Exception ex){if(!IsDisposed&&interactive)MessageBox.Show(this,"更新できません: "+ex.Message);}
         finally{if(staged!=null)OnlineUpdate.TryDelete(staged);if(interactive)updating=false;if(!IsDisposed)UpdateState();}
     }
-    async void StartRun(){
+    void StartRun(){
         if(active==null||updating)return;
         var inputs=TargetInputs();
         if(inputs.Length==0)return;
@@ -294,7 +320,6 @@ class Launcher : Form {
         if(!File.Exists(p.Bat)||!(p.Bat.EndsWith(".bat",StringComparison.OrdinalIgnoreCase)||p.Bat.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase))){MessageBox.Show(this,"BAT/CMDのパスを設定し直してください。");return;}
         if(!inputs.All(f=>Matches(p,f))){MessageBox.Show(this,"選択した処理に対象外ファイルが含まれています。\n対象拡張子: "+p.Extensions);return;}
         if(inputs.Any(f=>!File.Exists(f)&&!Directory.Exists(f))){MessageBox.Show(this,"存在しないファイルがあります。再登録してください。");return;}
-        if(!Available(p,inputs))return;
         var jobs=p.PerFile?inputs.Select(f=>new[]{f}).ToArray():new[]{inputs};
         string wd=String.IsNullOrWhiteSpace(p.WorkingDirectory)?Path.GetDirectoryName(p.Bat):p.WorkingDirectory;
         if(!Directory.Exists(wd)){MessageBox.Show(this,"作業フォルダが存在しません。");return;}
@@ -302,27 +327,36 @@ class Launcher : Form {
         if(p.Name.StartsWith("YouTube",StringComparison.OrdinalIgnoreCase)||Path.GetFileName(p.Bat).StartsWith("YouTube_Upload_",StringComparison.OrdinalIgnoreCase)){
             if(MessageBox.Show(this,"アップロード先："+p.Name+"\nBAT: "+Path.GetFileName(p.Bat)+"\n対象："+inputs.Length+"件\nこのアカウントで開始しますか？","アップロード先確認",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         }
-        var state=BeginJob(p,inputs);
-        int done=0;bool error=false;
-        try{foreach(var batch in jobs){
-            if(state.Stop)break;
-            state.Status="実行中 "+done+" / "+inputs.Length;
-            int code=await Execute(state,p,wd,batch);
-            if(code!=0){JobLog(state,"終了コード "+code+"。以降の処理は停止しました。");error=true;break;}
-            done+=batch.Length;state.Status="完了 "+done+" / "+inputs.Length;JobLog(state,state.Status);
-        }}
-        catch(Exception e){error=true;JobLog(state,"エラー: "+e.Message);}
-        finally{EndJob(state,error?"エラー／要確認":state.Stop?"停止 "+done+"件":"処理終了 "+done+"件");}
+        EnqueueJob(p,inputs,wd,null);
     }
-    async void StartBmax(Preset p,string[] inputs){
+    void StartBmax(Preset p,string[] inputs){
         if(String.IsNullOrWhiteSpace(config.BmaxQueue)){ConfigureBmax();return;}
         if(inputs.Any(f=>!File.Exists(f)||!Matches(p,f))){MessageBox.Show(this,"MP3ファイルのみ選択してください。");return;}
-        if(!Available(p,inputs))return;
-        var j=BeginJob(p,inputs);string queue=config.BmaxQueue;
+        EnqueueJob(p,inputs,null,config.BmaxQueue);
+    }
+    async void RunQueuedJob(LauncherJob state){
+        var p=state.Preset;
+        var inputs=state.Inputs;
+        int done=0;bool error=false;
+        string result=null;
         try{
-            string result=await BmaxClient.Run(j,queue,delegate(string msg){JobLog(j,msg);});
-            EndJob(j,result);
-        }catch(Exception ex){EndJob(j,"BMAX エラー: "+ex.Message);}
+            if(inputs.Any(f=>!File.Exists(f)&&!Directory.Exists(f)))throw new IOException("待機中に対象がなくなりました。再登録してください。");
+            if(!inputs.All(f=>Matches(p,f)))throw new IOException("待機中に対象の種類が変わりました。");
+            if(p.Bmax){
+                result=await BmaxClient.Run(state,state.BmaxQueue,delegate(string msg){JobLog(state,msg);});
+            }else{
+                if(!File.Exists(p.Bat)||!Directory.Exists(state.WorkingDirectory))throw new IOException("待機中にBATまたは作業フォルダがなくなりました。");
+                var jobs=p.PerFile?inputs.Select(f=>new[]{f}).ToArray():new[]{inputs};
+                foreach(var batch in jobs){
+                    if(state.Stop)break;
+                    state.Status="実行中 "+done+" / "+inputs.Length;
+                    int code=await Execute(state,p,state.WorkingDirectory,batch);
+                    if(code!=0){JobLog(state,"終了コード "+code+"。以降の処理は停止しました。");error=true;break;}
+                    done+=batch.Length;state.Status="完了 "+done+" / "+inputs.Length;JobLog(state,state.Status);
+                }
+            }
+        }catch(Exception e){error=true;JobLog(state,"エラー: "+e.Message);}
+        finally{EndJob(state,error?"エラー／要確認":result??(state.Stop?"停止 "+done+"件":"処理終了 "+done+"件"));}
     }
     async System.Threading.Tasks.Task<int> Execute(LauncherJob state,Preset p,string wd,string[] job){
         var argv=Lines(p.Before).Concat(job).Concat(Lines(p.After)).ToArray();
