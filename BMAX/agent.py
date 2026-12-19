@@ -291,29 +291,86 @@ def report(item, message):
         print(f"[{item.parent.name}/{item.name}] {message}", flush=True)
 
 
+async def selected_file_details(upload):
+    try:
+        return await upload.evaluate(
+            "(el) => Array.from(el.files || [], f => ({name:f.name,size:f.size,type:f.type}))",
+            timeout=5000,
+        )
+    except Exception:
+        return []
+
+
+async def choose_audio(page, source, item):
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+    title = page.get_by_role("textbox", name="Song Title", exact=True).or_(
+        page.get_by_placeholder("Song Title", exact=True))
+    artist = page.get_by_role("textbox", name="Song Artist", exact=True).or_(
+        page.get_by_placeholder("Song Artist", exact=True))
+
+    async def confirm_track(timeout):
+        await title.wait_for(state="visible", timeout=timeout)
+        await artist.wait_for(state="visible", timeout=timeout)
+        await page.get_by_text(source.name, exact=True).first.wait_for(state="visible", timeout=timeout)
+
+    upload = await find_audio_upload(page, timeout=30)
+    size = source.stat().st_size
+    if not size:
+        raise ValueError("音源ファイルが空です")
+    # Memory-backed payload dispatches input/change in the existing page instead
+    # of making Edge resolve a Windows path via the local debugging channel.
+    # Playwright limits memory-backed transfers to 50 MB.
+    if size < 45 * 1024 * 1024:
+        payload = {"name": source.name, "mimeType": "audio/mpeg",
+                   "buffer": await asyncio.to_thread(source.read_bytes)}
+        report(item, f"音源選択中（データ転送 {size:,} bytes）")
+    else:
+        payload = str(source)
+        report(item, f"音源選択中（大容量ファイル {size:,} bytes）")
+    await upload.set_input_files(payload, timeout=30000)
+    details = await selected_file_details(upload)
+    report(item, f"音源入力欄: {len(details)} 件 / {sum(x['size'] for x in details):,} bytes")
+    try:
+        await confirm_track(12000)
+    except PlaywrightTimeout:
+        # No generation has been submitted. Retry once through the actual
+        # visible upload label, with the intercepted native file chooser.
+        report(item, "曲情報未表示・Or Upload Songから再選択")
+        upload_text = page.get_by_text("Or Upload Song", exact=True)
+        await unique(upload_text, "Or Upload Song")
+        async with page.expect_file_chooser(timeout=10000) as chooser_info:
+            await upload_text.click(timeout=10000)
+        chooser = await chooser_info.value
+        await chooser.set_files(payload, timeout=30000)
+        details = await selected_file_details(await find_audio_upload(page))
+        report(item, f"再選択後の音源入力欄: {len(details)} 件 / {sum(x['size'] for x in details):,} bytes")
+        try:
+            await confirm_track(30000)
+        except PlaywrightTimeout as exc:
+            raise RuntimeError(
+                f"曲情報未表示: ファイル入力 {len(details)} 件 / "
+                f"曲名欄 {await title.count()} 件 / アーティスト欄 {await artist.count()} 件"
+                "（生成未実行）"
+            ) from exc
+    if not (await title.input_value()).strip():
+        await title.fill(source.stem)
+    if not (await artist.input_value()).strip():
+        await artist.fill("Unknown Artist")
+    if not (await title.input_value()).strip() or not (await artist.input_value()).strip():
+        raise RuntimeError("曲名またはアーティスト名の入力確認失敗")
+    report(item, "音源・曲情報確認 OK")
+
+
 async def prepare(page, source=None, item=None):
     report(item, "既存画面を準備中")
     await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-    upload = await find_audio_upload(page, timeout=30)
-    if source is not None:
-        report(item, "音源選択中")
-        await upload.set_input_files(str(source), timeout=30000)
-        # The real page renders track details asynchronously. A successful file
-        # input operation alone does not prove that the application accepted it.
-        title = page.get_by_role("textbox", name="Song Title", exact=True)
-        artist = page.get_by_role("textbox", name="Song Artist", exact=True)
-        await title.wait_for(state="visible", timeout=30000)
-        await artist.wait_for(state="visible", timeout=30000)
-        await page.get_by_text(source.name, exact=True).first.wait_for(state="visible", timeout=30000)
-        if not (await title.input_value()).strip():
-            await title.fill(source.stem)
-        if not (await artist.input_value()).strip():
-            await artist.fill("Unknown Artist")
-        if not (await title.input_value()).strip() or not (await artist.input_value()).strip():
-            raise RuntimeError("曲名またはアーティスト名の入力確認失敗")
-        report(item, "音源・曲情報確認 OK")
+    await find_audio_upload(page, timeout=30)
+    # Confirm rendering and settings before the audio change handler is used.
     await configure(page)
     report(item, "生成設定確認 OK")
+    if source is not None:
+        await choose_audio(page, source, item)
+        await configure(page)
 
 
 async def slash_block(page, control):
