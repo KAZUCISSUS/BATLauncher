@@ -289,37 +289,47 @@ async def generate(page, source, item, output, timeout):
         page.remove_listener("download", on_download)
 
 
-async def browser_pages(pw, config):
+EDGE_CHANNEL = "remote-debugging://msedge"
+
+
+def local_endpoint(config):
     endpoint = config.get("cdp_endpoint", "").strip()
-    if endpoint:
-        if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):\d+", endpoint):
-            raise ValueError("CDPはローカルホストのみ指定可能")
-        browser = await pw.chromium.connect_over_cdp(endpoint)
-        pages = [p for c in browser.contexts for p in c.pages if p.url.startswith(URL)]
-        if len(pages) < config["slots"]:
-            raise RuntimeError("CDP接続したEdgeにBeatSageページが必要数ありません")
-        return browser, pages[:config["slots"]], False
-    # One independent Edge application window per slot, no alteration of existing Edge profile.
-    browser = await pw.chromium.launch(channel="msedge", headless=False)
-    pages = []
-    for _ in range(config["slots"]):
-        ctx = await browser.new_context(accept_downloads=True, no_viewport=True)
-        pages.append(await ctx.new_page())
-    # Tile dedicated windows on the primary work area; existing CDP windows are untouched.
-    for i, page in enumerate(pages):
-        try:
-            cdp = await page.context.new_cdp_session(page)
-            screen = await page.evaluate("() => ({w:screen.availWidth,h:screen.availHeight,x:screen.availLeft||0,y:screen.availTop||0})")
-            window = await cdp.send("Browser.getWindowForTarget")
-            cols = 4
-            rows = (len(pages) + cols - 1) // cols
-            width, height = max(300, screen["w"] // cols), max(320, screen["h"] // rows)
-            await cdp.send("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds": {"windowState":"normal"}})
-            await cdp.send("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds":{"left":screen["x"]+(i%cols)*width,"top":screen["y"]+(i//cols)*height,"width":width,"height":height}})
-            await cdp.detach()
-        except Exception as e:
-            print("Window placement:", e, flush=True)
-    return browser, pages, True
+    if not endpoint or endpoint in ("msedge", EDGE_CHANNEL):
+        return EDGE_CHANNEL
+    if re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):\d{1,5}", endpoint):
+        if 1 <= int(endpoint.rsplit(":", 1)[1]) <= 65535:
+            return endpoint
+    raise ValueError("CDPは既存のローカルEdgeのみ指定可能です")
+
+
+async def browser_pages(pw, config):
+    endpoint = local_endpoint(config)
+    print("既存Edgeへ接続: " + endpoint, flush=True)
+    try:
+        browser = await pw.chromium.connect_over_cdp(
+            endpoint, no_defaults=True, is_local=True, timeout=15000
+        )
+    except Exception as exc:
+        # Modern edge://inspect debugging does not expose the legacy HTTP
+        # /json/version endpoint. Playwright can discover its local channel.
+        # Only this specific local legacy 404 may fall back; never launch Edge.
+        if endpoint in ("http://127.0.0.1:9222", "http://localhost:9222") and "404" in str(exc):
+            print("従来のHTTP照会が404: 既存Edgeのチャンネル接続へ切り替えます", flush=True)
+            browser = await pw.chromium.connect_over_cdp(
+                EDGE_CHANNEL, no_defaults=True, is_local=True, timeout=30000
+            )
+        else:
+            raise
+    pages = [p for c in browser.contexts for p in c.pages if p.url.startswith(URL)]
+    count = len(pages)
+    required = config["slots"]
+    if count != required:
+        raise RuntimeError(
+            f"既存BeatSage画面は {count} 件です。必要数は {required} 件。"
+            "対象を一意にできないため停止します（新規ウィンドウ起動なし）"
+        )
+    print(f"既存BeatSage {count}画面に接続しました。新規起動・配置変更なし。", flush=True)
+    return browser, pages, False
 
 
 async def worker(page, queue, output, config, lock, occupied):
@@ -378,7 +388,9 @@ async def run_agent(probe=False):
         try:
             # Fail closed: no queued track may submit before all settings are confirmed.
             try:
-                await prepare(pages[0])
+                # Probe existing idle page without reloading or submitting a song.
+                await unique(pages[0].locator("input[type=file]"), "Audio upload")
+                await configure(pages[0])
                 control, _ = await find_generate_control(pages[0])
                 await control.wait_for(state="visible", timeout=10000)
             except Exception:
@@ -412,7 +424,9 @@ def setup():
     output = input("メインPCの書庫別解凍先UNCパス: ").strip().strip('"')
     if not queue.startswith("\\\\") or not output.startswith("\\\\"):
         raise ValueError("UNCパスを指定してください")
-    endpoint = input("既存Edge CDP URL（未使用なら空欄）: ").strip()
+    print("既存Edgeで edge://inspect/#remote-debugging を開き、リモートデバッグを許可してください。")
+    print("CDPは既存ブラウザに接続する方式です。空欄は既存Edge自動検出（新規起動なし）。")
+    endpoint = local_endpoint({"cdp_endpoint": input("既存Edge CDP（Enterで自動接続）: ").strip()})
     cfg = {"queue": queue, "output": output, "slots": 8, "timeout_seconds": 1800, "cdp_endpoint": endpoint}
     for p in (Path(queue), Path(output)):
         if not p.is_dir():

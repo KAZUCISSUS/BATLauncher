@@ -73,3 +73,53 @@ class AgentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
+    def mock_browser(self, number=8):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        pages = [SimpleNamespace(url="https://beatsage.com/") for _ in range(number)]
+        pages += [SimpleNamespace(url="https://example.com/")]
+        browser = SimpleNamespace(contexts=[SimpleNamespace(pages=pages)])
+        chromium = SimpleNamespace(connect_over_cdp=AsyncMock(return_value=browser), launch=AsyncMock())
+        return SimpleNamespace(chromium=chromium), browser
+
+    async def test_default_existing_only(self):
+        pw, browser = self.mock_browser()
+        b, pages, owned = await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":""})
+        self.assertIs(b,browser)
+        self.assertEqual(len(pages),8)
+        self.assertFalse(owned)
+        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=True, is_local=True, timeout=15000)
+        pw.chromium.launch.assert_not_awaited()
+
+    async def test_legacy_404_channel_fallback(self):
+        pw, browser = self.mock_browser()
+        pw.chromium.connect_over_cdp.side_effect = [RuntimeError("Unexpected status 404"), browser]
+        await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":"http://127.0.0.1:9222"})
+        self.assertEqual(pw.chromium.connect_over_cdp.await_count,2)
+        self.assertEqual(pw.chromium.connect_over_cdp.await_args.args,(agent.EDGE_CHANNEL,))
+        pw.chromium.launch.assert_not_awaited()
+
+    async def test_no_new_window_on_failed_connection(self):
+        pw, _ = self.mock_browser()
+        pw.chromium.connect_over_cdp.side_effect = RuntimeError("Permission denied")
+        with self.assertRaises(RuntimeError):
+            await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":"http://127.0.0.1:9222"})
+        pw.chromium.launch.assert_not_awaited()
+        self.assertEqual(pw.chromium.connect_over_cdp.await_count,1)
+
+    async def test_fail_on_missing_or_extra_pages(self):
+        for count in (7,9):
+            pw, _ = self.mock_browser(count)
+            with self.assertRaises(RuntimeError):
+                await agent.browser_pages(pw, {"slots":8})
+            pw.chromium.launch.assert_not_awaited()
+
+    async def test_reject_external_endpoint(self):
+        pw, _ = self.mock_browser()
+        with self.assertRaises(ValueError):
+            await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":"http://example.com:9222"})
+        pw.chromium.connect_over_cdp.assert_not_awaited()
+        pw.chromium.launch.assert_not_awaited()
