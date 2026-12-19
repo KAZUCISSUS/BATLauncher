@@ -166,38 +166,47 @@ async def check_control(page, label, wanted):
         raise RuntimeError("設定値の確認失敗: " + label) from exc
 
 
+# Native values confirmed against BeatSage's actual rendered controls.
+OPTION_VALUES = {("Environment", "Origins"): "Origins", ("Model Version", "V2-Flow"): "v2-flow"}
+
+
 async def find_option(page, label, value):
-    # Match an exact, unique option label across the native selects.
-    regex = re.compile(r"^\s*" + re.escape(value) + r"\s*$", re.I)
-    matches = []
+    native_value = OPTION_VALUES[(label, value)]
+    # The real model label has explanatory text in parentheses.
+    regex = re.compile(r"^\s*" + re.escape(value) + r"(?:\s*\([^)]*\))?\s*$", re.I)
+    matches, observed = [], []
     for select in await page.locator("select").all():
-        for index, option in enumerate(await select.locator("option").all()):
-            if regex.fullmatch((await option.text_content()) or ""):
-                matches.append((select, option, index))
+        for option in await select.locator("option").all():
+            text = " ".join(((await option.text_content()) or "").split())
+            raw = await option.get_attribute("value")
+            observed.append(f"{text} [{raw}]")
+            if raw == native_value and regex.fullmatch(text):
+                matches.append((select, option, native_value))
     if len(matches) != 1:
-        raise RuntimeError("設定候補が一意ではありません: " + label + " = " + value)
+        raise RuntimeError(
+            f"設定候補を特定できません: {label} = {value} / 一致 {len(matches)} 件 / "
+            + "候補: " + ", ".join(observed[:30])
+        )
     return matches[0]
 
 
 async def verify_option(page, label, value):
-    select, option, index = await find_option(page, label, value)
-    if not await option.evaluate("(el) => el.selected"):
+    select, option, native_value = await find_option(page, label, value)
+    if not await option.evaluate("(el) => el.selected") or await select.input_value() != native_value:
         raise RuntimeError("設定値の確認失敗: " + label)
 
 
 async def choose_option(page, label, value):
-    select, option, index = await find_option(page, label, value)
+    select, option, native_value = await find_option(page, label, value)
     if not await select.is_enabled() or not await option.evaluate(
         "(el) => !el.disabled && !(el.parentElement.tagName === 'OPTGROUP' && el.parentElement.disabled)"
     ):
         raise RuntimeError("設定変更できません: " + label)
     if not await option.evaluate("(el) => el.selected"):
-        # BeatSage visually replaces its native select with a custom dropdown.
-        # force bypasses visibility only after identifying an enabled unique option.
-        # Playwright still dispatches the normal input/change events.
-        await select.select_option(index=index, force=True, timeout=5000)
+        # Native select is hidden inside the collapsed Advanced Settings.
+        # Normal input/change events still fire; never set internal page state.
+        await select.select_option(value=native_value, force=True, timeout=5000)
     await verify_option(page, label, value)
-
 
 async def configure(page):
     for controls in (DIFFICULTIES, MODES, EVENTS):
@@ -226,14 +235,21 @@ async def prepare(page, source=None):
     await configure(page)
 
 
+async def find_generate_control(page):
+    # The live page uses a red SVG block under the Step 6 heading, not an HTML button.
+    heading = page.get_by_role("heading", name=re.compile(r"^\s*Step 6\.\s*Slash to Download!\s*$", re.I))
+    section = page.locator("nav.slash-level").filter(has=heading)
+    slash = section.locator("svg#red")
+    if await slash.count() > 0:
+        return await unique(slash, "Step 6 red download block"), True
+    # Alternate site layout: still require a unique explicit button, never another heading or feedback block.
+    pattern = re.compile(r"^\s*(?:Generate(?:\s+(?:Level|Map|Beatmap|Beat Saber Level|Song))?|Slash to Download!?|Download(?:\s+(?:Level|Map|Beatmap))?)\s*$", re.I)
+    return await unique(page.get_by_role("button", name=pattern), "Generate/Download"), False
+
+
 async def generate(page, source, item, output, timeout):
     await prepare(page, source)
-    # Match only an explicit, unique Generate/Download control; refuse ambiguous pages.
-    pattern = re.compile(r"^\s*(?:Generate(?:\s+(?:Level|Map|Beatmap|Beat Saber Level|Song))?|Slash to Download!?|Download(?:\s+(?:Level|Map|Beatmap))?)\s*$", re.I)
-    button = page.get_by_role("button", name=pattern)
-    if await button.count() == 0:
-        button = page.get_by_text(pattern, exact=True)
-    button = await unique(button, "Generate/Download")
+    button, is_slash = await find_generate_control(page)
     await button.wait_for(state="visible", timeout=30000)
     if (item.parent / "cancel").exists():
         atomic_text(item / TERMINAL, "CANCELED\n生成送信前に停止")
@@ -254,7 +270,7 @@ async def generate(page, source, item, output, timeout):
         while not event.done():
             if time.monotonic() - started > timeout:
                 raise TimeoutError("生成/ZIP待機タイムアウト（自動再生成なし）")
-            if re.search("generate", original, re.I) and not clicked_download:
+            if not is_slash and re.search("generate", original, re.I) and not clicked_download:
                 download_button = page.get_by_role("button", name=re.compile(r"^\s*Download(?:\s+(?:Level|Map|Beatmap|ZIP))?\s*$", re.I))
                 if await download_button.count() == 1 and await download_button.is_visible() and await download_button.is_enabled():
                     await download_button.click(timeout=30000)
@@ -363,6 +379,8 @@ async def run_agent(probe=False):
             # Fail closed: no queued track may submit before all settings are confirmed.
             try:
                 await prepare(pages[0])
+                control, _ = await find_generate_control(pages[0])
+                await control.wait_for(state="visible", timeout=10000)
             except Exception:
                 LOCAL.mkdir(parents=True, exist_ok=True)
                 try:
