@@ -28,6 +28,10 @@ public class Settings {
     public bool Topmost = true;
     public int MenuRevision = 0;
     public string BmaxQueue = "";
+    public List<ExplorerLocation> ExplorerLocations=new List<ExplorerLocation>();
+    public int ExplorerTab=0,ExplorerWidth=760;
+    public bool ExplorerExpanded=false;
+    public string ExplorerTextApp="";
 }
 static class Program {
     [STAThread] static void Main(string[] args) {
@@ -59,8 +63,13 @@ class Launcher : Form {
     readonly List<LauncherJob> history = new List<LauncherJob>();
     JobWindow jobWindow;
     int nextJobId = 1;
-    bool busy { get { return running.Count > 0||waiting.Count>0; } }
-    TableLayoutPanel root, compactRoot;
+    bool busy { get { return running.Count > 0||waiting.Count>0||explorerBusy; } }
+    TableLayoutPanel root, compactRoot,normalHost;
+    ExplorerPane explorer;
+    Button explorerFold;
+    bool explorerExpanded,explorerBusy,adjustingLayout;
+    int leftWidth;
+    const int Seam=36;
     Label compactDrop;
     Button pin, collapse;
     bool compact, restoreMaximized;
@@ -82,7 +91,8 @@ class Launcher : Form {
         }
         Text = "BAT Launcher";
         BackColor = Bg; ForeColor = Fg; Font = new Font("Yu Gothic UI", 10F);
-        MinimumSize = normalMinimum; Size = new Size(config.Width,config.Height);
+        MinimumSize = new Size(normalMinimum.Width+Seam,normalMinimum.Height); Size = new Size(config.Width+Seam,config.Height);
+        leftWidth=Math.Max(315,ClientSize.Width-Seam);
         TopMost = config.Topmost; AllowDrop = true;
         if(config.X!=-1 && Screen.AllScreens.Any(s=>s.WorkingArea.IntersectsWith(new Rectangle(config.X,config.Y,80,80)))) {
             StartPosition=FormStartPosition.Manual; Location=new Point(config.X,config.Y);
@@ -97,7 +107,14 @@ class Launcher : Form {
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,65));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
         root.RowStyles.Add(new RowStyle(SizeType.Percent,30));
-        Controls.Add(root);
+        normalHost=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Padding=new Padding(0),Margin=new Padding(0),BackColor=Bg};
+        normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,Seam));
+        normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,0));
+        normalHost.Controls.Add(root,0,0);
+        root.Margin=new Padding(0);
+        explorerFold=Make("»\n展\n開",delegate{SetExplorer(!explorerExpanded);},48);explorerFold.AutoSize=false;explorerFold.Dock=DockStyle.Fill;explorerFold.Margin=new Padding(0,4,0,4);normalHost.Controls.Add(explorerFold,1,0);
+        Controls.Add(normalHost);
         var top=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0),BackColor=Bg};
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));
@@ -138,10 +155,14 @@ class Launcher : Form {
         compactDrop=new Label{Dock=DockStyle.Fill,BackColor=Accent,ForeColor=Fg,TextAlign=ContentAlignment.MiddleCenter,Font=new Font(Font.FontFamily,11,FontStyle.Bold),Margin=new Padding(0,0,4,0)};
         compactRoot.Controls.Add(compactDrop,0,0);
         var expand=Make("元に戻す",delegate{SetCompact(false);},42);expand.AutoSize=false;expand.Dock=DockStyle.Fill;expand.Margin=new Padding(0);compactRoot.Controls.Add(expand,1,0);
-        Controls.Add(compactRoot);BindDrop(this);
+        Controls.Add(compactRoot);BindDrop(normalHost);BindDrop(compactRoot);
+        // The explorer has its own drag source. Do not bind its children as Launcher drop targets.
+        explorer=new ExplorerPane(config,SaveSettings,Append,ApproveExplorerChange,SetExplorerBusy,ExplorerChanged);
+        explorer.Visible=false;normalHost.Controls.Add(explorer,2,0);
+        ResizeEnd+=delegate{if(!compact&&!adjustingLayout&&WindowState==FormWindowState.Normal)RememberExplorerSize();};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
-        Shown+=delegate{CheckUpdate(false);};
-        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;config.Width=compact?fullSize.Width:Width;config.Height=compact?fullSize.Height:Height;}SaveSettings();};
+        Shown+=delegate{if(config.ExplorerExpanded)SetExplorer(true);CheckUpdate(false);};
+        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberExplorerSize();config.Width=leftWidth+Width-ClientSize.Width;config.Height=compact?fullSize.Height:Height;}SaveSettings();};
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
         RefreshFiles();Append(args.Where(p=>File.Exists(p)||Directory.Exists(p)));
     }
@@ -156,20 +177,72 @@ class Launcher : Form {
             if(value){
                 restoreMaximized=WindowState==FormWindowState.Maximized;
                 if(restoreMaximized)WindowState=FormWindowState.Normal;
-                fullSize=Size;
+                RememberExplorerSize();fullSize=Size;
                 compact=true;TopMost=true;config.Topmost=true;UpdatePin();
-                root.Visible=false;compactRoot.Visible=true;compactRoot.BringToFront();
+                normalHost.Visible=false;compactRoot.Visible=true;compactRoot.BringToFront();
                 MinimumSize=System.Drawing.Size.Empty;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
-                Size=new Size(fullSize.Width,52+Height-ClientSize.Height);
+                Size=new Size(leftWidth+Seam+Width-ClientSize.Width,52+Height-ClientSize.Height);
                 UpdateCompactText();SaveSettings();
             }else{
                 compact=false;compactRoot.Visible=false;
-                FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;MinimumSize=normalMinimum;
-                Size=fullSize;root.Visible=true;root.BringToFront();FixFileListHeight();
+                FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;MinimumSize=new Size(normalMinimum.Width+Seam+(explorerExpanded?420:0),normalMinimum.Height);
+                Size=fullSize;normalHost.Visible=true;normalHost.BringToFront();FixFileListHeight();
                 if(restoreMaximized)WindowState=FormWindowState.Maximized;
                 else{var area=Screen.FromControl(this).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Math.Min(Width,area.Width))),Math.Max(area.Top,Math.Min(Top,area.Bottom-Math.Min(Height,area.Height))));}
             }
         }finally{ResumeLayout(true);}
+    }
+    void RememberExplorerSize(){
+        if(compact||adjustingLayout)return;
+        if(explorerExpanded)config.ExplorerWidth=Math.Max(420,explorer.Width);
+        else leftWidth=Math.Max(315,ClientSize.Width-Seam);
+        config.ExplorerExpanded=explorerExpanded;
+    }
+    void SetExplorer(bool expanded){
+        if(compact||expanded==explorerExpanded)return;
+        if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
+        RememberExplorerSize();adjustingLayout=true;
+        SuspendLayout();normalHost.SuspendLayout();
+        try{
+            var area=Screen.FromControl(this).WorkingArea;
+            int border=Width-ClientSize.Width;
+            int available=area.Width-border-Seam;
+            explorerExpanded=expanded;
+            if(expanded){
+                int right=Math.Max(420,Math.Min(config.ExplorerWidth,available-leftWidth));
+                leftWidth=Math.Max(315,Math.Min(leftWidth,available-right));
+                MinimumSize=new Size(Math.Min(area.Width,normalMinimum.Width+Seam+420),normalMinimum.Height);
+                normalHost.ColumnStyles[0].SizeType=SizeType.Absolute;normalHost.ColumnStyles[0].Width=leftWidth;
+                normalHost.ColumnStyles[2].SizeType=SizeType.Percent;normalHost.ColumnStyles[2].Width=100;
+                explorer.Visible=true;explorerFold.Text="«\n収\n納";
+                Width=Math.Min(area.Width,leftWidth+Seam+right+border);
+            }else{
+                explorer.Visible=false;explorerFold.Text="»\n展\n開";
+                normalHost.ColumnStyles[0].SizeType=SizeType.Percent;normalHost.ColumnStyles[0].Width=100;
+                normalHost.ColumnStyles[2].SizeType=SizeType.Absolute;normalHost.ColumnStyles[2].Width=0;
+                MinimumSize=new Size(normalMinimum.Width+Seam,normalMinimum.Height);
+                Width=leftWidth+Seam+border;
+            }
+            Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Width)),Top);
+            config.ExplorerExpanded=expanded;config.Width=leftWidth+border;SaveSettings();
+        }finally{normalHost.ResumeLayout(true);ResumeLayout(true);adjustingLayout=false;}
+        if(expanded)explorer.OpenCurrent();
+    }
+    bool ApproveExplorerChange(string[] paths){
+        if(updating||explorerBusy)return false;
+        // Protect both running and queued inputs, scripts and their working folders.
+        var locked=running.Concat(waiting).SelectMany(j=>j.Inputs.Concat(new[]{j.Preset.Bat,j.WorkingDirectory,j.BmaxQueue})).Where(x=>!String.IsNullOrWhiteSpace(x)).ToArray();
+        if(paths.Any(p=>locked.Any(q=>JobPaths.Overlap(p,q)))){
+            MessageBox.Show(this,"実行中・待機中のジョブと重複しています。ジョブ終了後に操作してください。");return false;
+        }
+        return true;
+    }
+    void SetExplorerBusy(bool value){explorerBusy=value;UpdateState();if(!value)PumpJobs();}
+    void ExplorerChanged(string source,string target){
+        // Follow renamed/moved registered paths, or remove deleted entries.
+        var chosen=fileList.SelectedItems.Cast<string>().Select(p=>ExplorerFiles.Remap(p,source,target)).Where(p=>p!=null).ToArray();
+        files=files.Select(p=>ExplorerFiles.Remap(p,source,target)).Where(p=>p!=null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        RefreshFiles(chosen);
     }
     void UpdateCompactText(){if(compactDrop!=null)compactDrop.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count+" · "+files.Count+"件":"ここへドラッグ＆ドロップ · "+files.Count+"件";}
     void LoadSettings(){
@@ -205,8 +278,8 @@ class Launcher : Form {
         var chosen=fileList.SelectedItems.Cast<string>().ToArray();
         return chosen.Length>0?chosen:files.ToArray();
     }
-    void RefreshFiles(){
-        var chosen=new HashSet<string>(fileList.SelectedItems.Cast<string>(),StringComparer.OrdinalIgnoreCase);
+    void RefreshFiles(IEnumerable<string> selectedPaths=null){
+        var chosen=new HashSet<string>(selectedPaths??fileList.SelectedItems.Cast<string>(),StringComparer.OrdinalIgnoreCase);
         refreshingFiles=true;
         fileList.BeginUpdate();
         try{
@@ -246,7 +319,7 @@ class Launcher : Form {
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
         run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
-        run.Enabled=inputs.Length>0&&active!=null&&!updating;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax;
+        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax;
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
@@ -257,7 +330,7 @@ class Launcher : Form {
         PumpJobs();
     }
     void PumpJobs(){
-        if(pumping)return;
+        if(pumping||explorerBusy)return;
         pumping=true;
         try{
             foreach(var j in waiting.Where(x=>x.Stop).ToArray()){
@@ -311,7 +384,7 @@ class Launcher : Form {
         finally{if(staged!=null)OnlineUpdate.TryDelete(staged);if(interactive)updating=false;if(!IsDisposed)UpdateState();}
     }
     void StartRun(){
-        if(active==null||updating)return;
+        if(active==null||updating||explorerBusy)return;
         var inputs=TargetInputs();
         if(inputs.Length==0)return;
         if(active.Bmax){StartBmax(active,inputs);return;}

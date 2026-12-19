@@ -27,6 +27,7 @@ internal static class BmaxQueueTests {
             TestTargets(root);
             TestScheduling(root);
             TestManualFallback();
+            TestExplorer(root);
             return 0;
         } finally {Directory.Delete(root,true);}
     }
@@ -86,4 +87,38 @@ internal static class BmaxQueueTests {
         }
         Console.WriteLine("Automatic manual keypad fallback and known menu restore: PASS");
     }
+    static void TestExplorer(string root){
+        string dir=Path.Combine(root,"explorer");Directory.CreateDirectory(dir);
+        string song=Path.Combine(dir,"27003 HLD FOUR Seasons.mp3"),video=Path.Combine(dir,"27009 FOUR Seasons.mp4"),lyrics=Path.Combine(dir,"歌詞.txt"),folder=Path.Combine(dir,"譜面");
+        File.WriteAllText(song,"audio");File.WriteAllText(video,"video");File.WriteAllText(lyrics,"日本語歌詞");Directory.CreateDirectory(folder);
+        var entries=ExplorerFiles.Read(dir);
+        Check(entries.Length==4,"Explorer enumeration");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,1,"2700x"))==1,"Numeric x wildcard and MP3 filter");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,0,"four seasons"))==2,"Case-insensitive name search");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,2,"2700?"))==1,"Question wildcard and MP4 filter");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,3,""))==1,"Folder filter");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,4,"歌詞"))==1,"Text filter");
+        Check(ExplorerPreview.ReadText(lyrics)=="日本語歌詞","UTF-8 preview");
+        string legacy=Path.Combine(dir,"cp932.txt");File.WriteAllText(legacy,"春夏秋冬",System.Text.Encoding.GetEncoding(932));
+        Check(ExplorerPreview.ReadText(legacy)=="春夏秋冬","CP932 preview");
+        string renamed=ExplorerFiles.RenameTarget(song,"新しい名前");
+        Check(renamed.EndsWith(".mp3"),"Extension stays");
+        ExplorerFiles.ValidatePairs(new[]{song},new[]{renamed},true);ExplorerFiles.Move(song,renamed);
+        Check(File.Exists(renamed)&&!File.Exists(song),"Rename");
+        string copy=Path.Combine(dir,"copy.mp3");ExplorerFiles.Copy(renamed,copy);
+        Check(File.ReadAllText(copy)=="audio","Copy");
+        bool refused=false;try{ExplorerFiles.Copy(renamed,copy);}catch(IOException){refused=true;}Check(refused,"No overwrite");
+        File.WriteAllText(Path.Combine(folder,"Info.dat"),"map");string destination=Path.Combine(dir,"譜面コピー");ExplorerFiles.Copy(folder,destination);
+        Check(File.ReadAllText(Path.Combine(destination,"Info.dat"))=="map","Directory copy");
+        refused=false;try{ExplorerFiles.ValidatePairs(new[]{folder},new[]{Path.Combine(folder,"child")},false);}catch(IOException){refused=true;}Check(refused,"Reject copy into itself");
+        Check(ExplorerFiles.Remap(Path.Combine(folder,"Info.dat"),folder,destination)==Path.Combine(destination,"Info.dat"),"Registered descendant remaps");
+        var settings=new Settings{ExplorerExpanded=true,ExplorerTab=0,ExplorerTextApp=@"C:\test.exe"};
+        settings.ExplorerLocations.Add(new ExplorerLocation{Name="音源",Path=dir});
+        var ser=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+        using(var f=new MemoryStream()){ser.Serialize(f,settings);f.Position=0;var saved=(Settings)ser.Deserialize(f);Check(saved.ExplorerExpanded&&saved.ExplorerLocations[0].Path==dir&&saved.ExplorerTextApp==settings.ExplorerTextApp,"Settings round trip");}
+        using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{},delegate{})){Check(panel.Controls.Count>0,"Explorer controls created");}
+        using(var preview=new ExplorerPreview(lyrics,settings,delegate{},true)){Check(preview.Controls.Count>0,"Text preview controls created");}
+        Console.WriteLine("Explorer filters, file operations, settings and text preview: PASS");
+    }
+
 }

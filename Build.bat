@@ -8,7 +8,13 @@ if not exist "%CSC%" (
     pause
     exit /b 1
 )
-"%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /out:BATLauncher.exe BATLauncher.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs
+for %%I in ("%CSC%") do set "FW=%%~dpI"
+set "WPF=%FW%WPF\"
+set "WB=%WPF%WindowsBase.dll"
+if exist "%FW%WindowsBase.dll" set "WB=%FW%WindowsBase.dll"
+set "XAML=%FW%System.Xaml.dll"
+if not exist "%XAML%" set "XAML=%WPF%System.Xaml.dll"
+"%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:Microsoft.VisualBasic.dll /reference:"%WB%" /reference:"%WPF%PresentationCore.dll" /reference:"%WPF%PresentationFramework.dll" /reference:"%WPF%WindowsFormsIntegration.dll" /reference:"%XAML%" /out:BATLauncher.exe BATLauncher.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs
 if errorlevel 1 (
     echo Build failed. Close BATLauncher.exe if it is running.
     pause

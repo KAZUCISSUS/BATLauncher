@@ -1,0 +1,355 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Threading.Tasks;
+using Microsoft.VisualBasic.FileIO;
+
+public class ExplorerLocation {
+    public string Name="ホーム";
+    public string Path="";
+}
+internal sealed class ExplorerEntry {
+    internal string Path,Name;
+    internal bool Folder;
+    internal DateTime Modified;
+    internal long Bytes;
+}
+internal static class ExplorerFiles {
+    internal static bool Matches(ExplorerEntry e,int filter,string text){
+        string ext=System.IO.Path.GetExtension(e.Name);
+        if(filter==1&&(e.Folder||!ext.Equals(".mp3",StringComparison.OrdinalIgnoreCase)))return false;
+        if(filter==2&&(e.Folder||!ext.Equals(".mp4",StringComparison.OrdinalIgnoreCase)))return false;
+        if(filter==3&&!e.Folder)return false;
+        if(filter==4&&(e.Folder||!new[]{".txt",".text",".lrc",".srt",".vtt",".md",".csv",".log"}.Contains(ext,StringComparer.OrdinalIgnoreCase)))return false;
+        text=(text??"").Trim();
+        if(text.Length==0)return true;
+        if(Regex.IsMatch(text,@"^\d+[xX]+$")&&Regex.IsMatch(e.Name,Regex.Replace(text,"[xX]","[0-9]"),RegexOptions.CultureInvariant))return true;
+        if(text.IndexOfAny(new[]{'*','?'})<0)return e.Name.IndexOf(text,StringComparison.OrdinalIgnoreCase)>=0;
+        // Wildcards are literal filename patterns, never executable expressions.
+        string pattern=Regex.Escape(text).Replace(@"\*",".*").Replace(@"\?",".");
+        return Regex.IsMatch(e.Name,pattern,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    }
+    internal static ExplorerEntry[] Read(string directory){
+        var rows=new List<ExplorerEntry>();
+        foreach(var path in Directory.EnumerateFileSystemEntries(directory)){
+            try{
+                var attrs=File.GetAttributes(path);
+                bool folder=(attrs&FileAttributes.Directory)!=0;
+                rows.Add(new ExplorerEntry{Path=path,Name=System.IO.Path.GetFileName(path),Folder=folder,Modified=File.GetLastWriteTime(path),Bytes=folder?0:new FileInfo(path).Length});
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+        return rows.OrderByDescending(e=>e.Folder).ThenBy(e=>e.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
+    internal static string SafeName(string name){
+        if(String.IsNullOrWhiteSpace(name)||name=="."||name==".."||name.EndsWith(".")||name.EndsWith(" ")||name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars())>=0||name.IndexOfAny(new[]{'\\','/',':'})>=0||
+            Regex.IsMatch(name,@"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)",RegexOptions.IgnoreCase))
+            throw new IOException("使用できない名前です: "+name);
+        return name;
+    }
+    internal static string RenameTarget(string source,string stem){
+        SafeName(stem);
+        string name=SafeName(stem+(Directory.Exists(source)?"":System.IO.Path.GetExtension(source)));
+        return System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source),name);
+    }
+    internal static bool Exists(string path){return File.Exists(path)||Directory.Exists(path);}
+    internal static void RejectLink(string path){
+        // Never traverse an untrusted junction/symlink in a destructive/copy source.
+        for(string p=path;!String.IsNullOrEmpty(p);p=System.IO.Path.GetDirectoryName(p)){
+            if(Exists(p)&&(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("リンク・ジャンクションを含む場所は変更できません: "+p);
+        }
+    }
+    internal static void ValidatePairs(string[] source,string[] target,bool rename){
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for(int i=0;i<source.Length;i++){
+            string a=System.IO.Path.GetFullPath(source[i]),b=System.IO.Path.GetFullPath(target[i]);
+            if(!seen.Add(b))throw new IOException("同じ出力名が複数あります: "+b);
+            if(!Exists(a))throw new IOException("対象がありません: "+a);
+            RejectLink(a);RejectLink(System.IO.Path.GetDirectoryName(b));
+            bool same=String.Equals(a,b,StringComparison.OrdinalIgnoreCase);
+            if(same&&rename)continue;
+            if(JobPaths.Overlap(a,b)||Exists(b))throw new IOException("同名または重複する場所には上書きできません: "+b);
+            for(int j=0;j<source.Length;j++)if(i!=j&&JobPaths.Overlap(b,source[j]))throw new IOException("対象同士が重複しています: "+b);
+        }
+    }
+    internal static void Move(string source,string target){
+        if(source==target)return;
+        bool folder=Directory.Exists(source);
+        Action<string,string> move=delegate(string a,string b){if(folder)Directory.Move(a,b);else File.Move(a,b);};
+        if(String.Equals(source,target,StringComparison.OrdinalIgnoreCase)){
+            string temp=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source),".BATLauncher-"+Guid.NewGuid().ToString("N"));
+            move(source,temp);
+            try{move(temp,target);}catch{try{move(temp,source);}catch{}throw;}
+        }else{
+            if(Exists(target))throw new IOException("同名の項目があります: "+target);
+            if(folder&&!String.Equals(System.IO.Path.GetPathRoot(source),System.IO.Path.GetPathRoot(target),StringComparison.OrdinalIgnoreCase))
+                throw new IOException("別ドライブへのフォルダ移動は、コピーして確認後に削除してください。");
+            move(source,target);
+        }
+    }
+    static void CopyTree(string source,string target){
+        RejectLink(source);
+        Directory.CreateDirectory(target);
+        foreach(string p in Directory.EnumerateFileSystemEntries(source)){
+            string dest=System.IO.Path.Combine(target,System.IO.Path.GetFileName(p));
+            RejectLink(p);
+            if(Directory.Exists(p))CopyTree(p,dest);else File.Copy(p,dest,false);
+        }
+    }
+    internal static void Copy(string source,string target){
+        if(Exists(target)||JobPaths.Overlap(source,target))throw new IOException("同名または重複する場所にはコピーできません: "+target);
+        if(!Directory.Exists(source)){RejectLink(source);File.Copy(source,target,false);return;}
+        // Publish a completed directory atomically; never merge into an existing destination.
+        string temp=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(target),".BATLauncher-copy-"+Guid.NewGuid().ToString("N"));
+        try{CopyTree(source,temp);Directory.Move(temp,target);}catch{if(Directory.Exists(temp))try{Directory.Delete(temp,true);}catch{}throw;}
+    }
+    internal static string Remap(string path,string oldPath,string newPath){
+        if(String.Equals(path,oldPath,StringComparison.OrdinalIgnoreCase))return newPath;
+        string prefix=oldPath.TrimEnd('\\','/')+System.IO.Path.DirectorySeparatorChar;
+        if(path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))return newPath==null?null:System.IO.Path.Combine(newPath,path.Substring(prefix.Length));
+        return path;
+    }
+}
+internal sealed class ExplorerPane:UserControl {
+    static readonly Color Bg=Color.FromArgb(21,26,35),PanelBg=Color.FromArgb(32,40,53),Fg=Color.FromArgb(237,242,250),Accent=Color.FromArgb(47,121,190);
+    readonly Settings settings;
+    readonly Action save;
+    readonly Action<IEnumerable<string>> add;
+    readonly Func<string[],bool> approve;
+    readonly Action<bool> workState;
+    readonly Action<string,string> changed;
+    readonly Dictionary<ExplorerLocation,string> paths=new Dictionary<ExplorerLocation,string>();
+    readonly Dictionary<ExplorerLocation,Stack<string>> back=new Dictionary<ExplorerLocation,Stack<string>>();
+    readonly ListView list=new ListView();
+    readonly TextBox address=new TextBox(),search=new TextBox();
+    readonly Label info=new Label();
+    readonly FlowLayoutPanel tabs=new FlowLayoutPanel();
+    readonly Button[] filters=new Button[5];
+    readonly Button multi,paste;
+    readonly ImageList icons=new ImageList();
+    ExplorerEntry[] entries=new ExplorerEntry[0];
+    int selectedTab,filter,request;
+    bool working,loading,checkMode;
+    string current="";
+    string[] clip=new string[0];
+    bool cut;
+    ExplorerPreview preview;
+    sealed class ViewState {internal string[] Selected;internal string Top;internal int Index;}
+    readonly Dictionary<string,ViewState> views=new Dictionary<string,ViewState>(StringComparer.OrdinalIgnoreCase);
+    ViewState CaptureView(){
+        var t=list.IsHandleCreated&&list.Items.Count>0?list.TopItem:null;
+        return new ViewState{Selected=Selection(),Top=t==null?null:(string)t.Tag,Index=t==null?0:t.Index};
+    }
+    void RestoreView(ViewState view){
+        if(view==null)return;
+        var selected=new HashSet<string>(view.Selected,StringComparer.OrdinalIgnoreCase);
+        ListViewItem top=null;
+        foreach(ListViewItem item in list.Items){
+            if(checkMode)item.Checked=selected.Contains((string)item.Tag);else item.Selected=selected.Contains((string)item.Tag);
+            if(String.Equals((string)item.Tag,view.Top,StringComparison.OrdinalIgnoreCase))top=item;
+        }
+        if(list.IsHandleCreated&&list.Items.Count>0)list.TopItem=top??list.Items[Math.Min(view.Index,list.Items.Count-1)];
+    }
+    internal ExplorerPane(Settings config,Action persist,Action<IEnumerable<string>> append,Func<string[],bool> canChange,Action<bool> busy,Action<string,string> onChange){
+        settings=config;save=persist;add=append;approve=canChange;workState=busy;changed=onChange;
+        Dock=DockStyle.Fill;BackColor=Bg;ForeColor=Fg;Font=new Font("Yu Gothic UI",10F);
+        if(settings.ExplorerLocations==null)settings.ExplorerLocations=new List<ExplorerLocation>();
+        if(settings.ExplorerLocations.Count==0)settings.ExplorerLocations.Add(new ExplorerLocation{Name="ホーム",Path=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)});
+        selectedTab=Math.Max(0,Math.Min(settings.ExplorerTab,settings.ExplorerLocations.Count-1));
+        var frame=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Padding=new Padding(5),Margin=new Padding(0)};
+        frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));frame.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,96));
+        var content=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=new Padding(0)};
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute,38));
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute,80));
+        content.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute,43));
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute,27));
+        var nav=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
+        foreach(int n in new[]{44,44,44})nav.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,n));
+        nav.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));nav.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,54));
+        nav.Controls.Add(Make("←",Back),0,0);nav.Controls.Add(Make("↑",Up),1,0);nav.Controls.Add(Make("↻",delegate{LoadFolder(address.Text);}),2,0);
+        StyleText(address);address.Dock=DockStyle.Fill;address.Margin=new Padding(3,6,3,3);address.KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Navigate(address.Text);}};
+        nav.Controls.Add(address,3,0);nav.Controls.Add(Make("移動",delegate{Navigate(address.Text);}),4,0);content.Controls.Add(nav,0,0);
+        var find=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0)};
+        find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,85));find.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,68));
+        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{Render();};find.Controls.Add(search,1,0);find.Controls.Add(Make("クリア",delegate{search.Clear();}),2,0);content.Controls.Add(find,0,1);
+        var tools=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=2,Margin=new Padding(0)};
+        for(int i=0;i<5;i++)tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
+        tools.RowStyles.Add(new RowStyle(SizeType.Percent,50));tools.RowStyles.Add(new RowStyle(SizeType.Percent,50));
+        tools.Controls.Add(Make("開く",OpenSelected),0,0);tools.Controls.Add(Make("名前変更",Rename),1,0);tools.Controls.Add(Make("一括変更",BulkRename),2,0);
+        multi=Make("複数選択",ToggleMulti);tools.Controls.Add(multi,3,0);var send=Make("Launcherへ追加",AddSelected);send.BackColor=Color.FromArgb(21,126,81);tools.Controls.Add(send,4,0);
+        tools.Controls.Add(Make("コピー",delegate{CopySelect(false);}),0,1);tools.Controls.Add(Make("切り取り",delegate{CopySelect(true);}),1,1);paste=Make("貼り付け",Paste);tools.Controls.Add(paste,2,1);tools.Controls.Add(Make("新規フォルダ",NewFolder),3,1);tools.Controls.Add(Make("削除",DeleteSelected),4,1);
+        content.Controls.Add(tools,0,2);
+        list.Dock=DockStyle.Fill;list.View=View.Details;list.BackColor=PanelBg;list.ForeColor=Fg;list.FullRowSelect=true;list.HideSelection=false;list.MultiSelect=true;list.BorderStyle=BorderStyle.FixedSingle;
+        list.Columns.Add("名前",300);list.Columns.Add("更新日時",131);list.Columns.Add("種類",80);list.Columns.Add("サイズ",78);
+        icons.ImageSize=new Size(22,28);icons.ColorDepth=ColorDepth.Depth32Bit;
+        foreach(var k in new[]{"folder","audio","video","text","file"}){
+            var bmp=new Bitmap(22,28);using(var g=Graphics.FromImage(bmp)){g.Clear(Color.Transparent);using(var brush=new SolidBrush(k=="folder"?Color.Gold:k=="audio"?Color.DeepSkyBlue:k=="video"?Color.MediumPurple:Color.Gainsboro)){g.FillRectangle(brush,3,8,16,15);if(k=="folder")g.FillRectangle(brush,3,5,8,5);}}icons.Images.Add(k,bmp);
+        }
+        list.SmallImageList=icons;
+        list.DoubleClick+=delegate{if(!checkMode)OpenSelected();};
+        list.MouseUp+=delegate(object s,MouseEventArgs e){if(!checkMode||e.Button!=MouseButtons.Left)return;var hit=list.HitTest(e.Location);if(hit.Item!=null&&(hit.Location&ListViewHitTestLocations.StateImage)==0)hit.Item.Checked=!hit.Item.Checked;};
+        list.ItemDrag+=delegate{var rows=Selection();if(rows.Length>0){var d=new DataObject(DataFormats.FileDrop,rows);list.DoDragDrop(d,DragDropEffects.Copy);}};
+        list.KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.F2){e.SuppressKeyPress=true;Rename();}else if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;OpenSelected();}else if(e.Control&&e.KeyCode==Keys.C){CopySelect(false);e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.X){CopySelect(true);e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.V){Paste();e.SuppressKeyPress=true;}};
+        list.Resize+=delegate{list.Columns[0].Width=Math.Max(160,list.ClientSize.Width-320);};
+        content.Controls.Add(list,0,3);
+        var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
+        string[] names={"全て","MP3のみ","MP4のみ","フォルダのみ","テキストのみ"};
+        for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{filter=n;Render();});row.Controls.Add(filters[i],i,0);}
+        content.Controls.Add(row,0,4);info.Dock=DockStyle.Fill;info.TextAlign=ContentAlignment.MiddleLeft;info.AutoEllipsis=true;content.Controls.Add(info,0,5);
+        var right=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(3,0,0,0)};
+        right.RowStyles.Add(new RowStyle(SizeType.Percent,100));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
+        tabs.Dock=DockStyle.Fill;tabs.FlowDirection=FlowDirection.TopDown;tabs.WrapContents=false;tabs.AutoScroll=true;
+        right.Controls.Add(tabs,0,0);right.Controls.Add(Make("＋ タブ",delegate{EditLocation(true);}),0,1);right.Controls.Add(Make("タブ設定",delegate{EditLocation(false);}),0,2);
+        frame.Controls.Add(content,0,0);frame.Controls.Add(right,1,0);Controls.Add(frame);RebuildTabs();Render();
+        Disposed+=delegate{icons.Dispose();};
+    }
+    static void StyleText(TextBox b){b.BackColor=PanelBg;b.ForeColor=Fg;b.BorderStyle=BorderStyle.FixedSingle;}
+    Button Make(string text,Action click){var b=new Button{Text=text,Dock=DockStyle.Fill,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=Color.FromArgb(65,80,98);b.Click+=delegate{if(!working)click();};return b;}
+    ExplorerLocation LocationTab{get{return settings.ExplorerLocations[selectedTab];}}
+    internal void OpenCurrent(){
+        string dest=paths.ContainsKey(LocationTab)?paths[LocationTab]:LocationTab.Path;
+        if(!working&&(loading||!String.Equals(current,dest,StringComparison.OrdinalIgnoreCase)))LoadFolder(dest);
+    }
+    void RebuildTabs(){
+        foreach(Control c in tabs.Controls.Cast<Control>().ToArray())c.Dispose();tabs.Controls.Clear();
+        for(int i=0;i<settings.ExplorerLocations.Count;i++){int n=i;var b=Make(settings.ExplorerLocations[i].Name,delegate{selectedTab=n;settings.ExplorerTab=n;save();RebuildTabs();OpenCurrent();});b.Dock=DockStyle.None;b.Width=76;b.Height=54;b.Margin=new Padding(2);b.BackColor=i==selectedTab?Accent:PanelBg;tabs.Controls.Add(b);}
+    }
+    async void LoadFolder(string path){
+        if(String.IsNullOrWhiteSpace(path)){info.Text="タブ設定でロケーションを指定してください。";return;}
+        if(current!="")views[current]=CaptureView();
+        int id=++request;loading=true;entries=new ExplorerEntry[0];list.Items.Clear();address.Text=path;info.Text="読み込み中…";current="";
+        try{
+            string p=Path.GetFullPath(path.Trim().Trim('"'));
+            var result=await Task.Run(()=>ExplorerFiles.Read(p));
+            if(id!=request||IsDisposed)return;
+            current=p;paths[LocationTab]=p;address.Text=p;entries=result;loading=false;Render();ViewState view;if(views.TryGetValue(p,out view))RestoreView(view);
+        }catch(Exception ex){if(id==request&&!IsDisposed){loading=false;info.Text="開けません: "+ex.Message;}}
+    }
+    void Navigate(string path){
+        if(loading)return;
+        if(current!=""&&!String.Equals(current,path,StringComparison.OrdinalIgnoreCase)){
+            if(!back.ContainsKey(LocationTab))back[LocationTab]=new Stack<string>();
+            back[LocationTab].Push(current);
+        }
+        LoadFolder(path);
+    }
+    void Back(){if(back.ContainsKey(LocationTab)&&back[LocationTab].Count>0)LoadFolder(back[LocationTab].Pop());}
+    void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
+    void Render(){
+        for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=i==filter?Accent:PanelBg;
+        var view=CaptureView();
+        var selected=new HashSet<string>(view.Selected,StringComparer.OrdinalIgnoreCase);
+        var rows=entries.Where(e=>ExplorerFiles.Matches(e,filter,search.Text)).ToArray();
+        list.BeginUpdate();try{list.Items.Clear();foreach(var e in rows){
+            string ext=Path.GetExtension(e.Name).ToLowerInvariant();
+            string icon=e.Folder?"folder":ext==".mp3"||ext==".wav"?"audio":ext==".mp4"?"video":ExplorerFiles.Matches(e,4,"")?"text":"file";
+            var item=new ListViewItem(e.Name,icon){Tag=e.Path};
+            item.SubItems.Add(e.Modified.ToString("yyyy/MM/dd HH:mm"));item.SubItems.Add(e.Folder?"フォルダ":ext.TrimStart('.').ToUpperInvariant());item.SubItems.Add(e.Folder?"":(e.Bytes/1024.0).ToString("N0")+" KB");
+            list.Items.Add(item);if(selected.Contains(e.Path)){if(checkMode)item.Checked=true;else item.Selected=true;}
+        }}finally{list.EndUpdate();}
+        RestoreView(view);
+        if(!loading&&current!="")info.Text=rows.Length+" 件 / "+entries.Length+" 件";
+    }
+    string[] Selection(){return (checkMode?list.CheckedItems.Cast<ListViewItem>():list.SelectedItems.Cast<ListViewItem>()).Select(x=>(string)x.Tag).ToArray();}
+    void ToggleMulti(){var old=Selection();checkMode=!checkMode;list.CheckBoxes=checkMode;multi.BackColor=checkMode?Accent:PanelBg;foreach(ListViewItem x in list.Items){bool selected=old.Contains((string)x.Tag);if(checkMode)x.Checked=selected;else{x.Checked=false;x.Selected=selected;}}}
+    void AddSelected(){var rows=Selection();if(rows.Length>0)add(rows);}
+    void OpenSelected(){var a=Selection();if(a.Length!=1)return;try{
+        if(Directory.Exists(a[0])){Navigate(a[0]);return;}
+        var ext=Path.GetExtension(a[0]);
+        bool text=ExplorerFiles.Matches(new ExplorerEntry{Name=a[0]},4,"");
+        if(text||ext.Equals(".mp3",StringComparison.OrdinalIgnoreCase)||ext.Equals(".mp4",StringComparison.OrdinalIgnoreCase)){
+            if(preview!=null&&!preview.IsDisposed)preview.Close();
+            var owner=FindForm();preview=new ExplorerPreview(a[0],settings,save,text);preview.TopMost=owner!=null&&owner.TopMost;preview.FormClosed+=delegate{if(!IsDisposed&&Visible){if(owner!=null&&!owner.IsDisposed)owner.Activate();list.Focus();}};preview.Show(owner);
+        }else System.Diagnostics.Process.Start(a[0]);
+    }catch(Exception e){Fail(e);}}
+    void Fail(Exception ex){MessageBox.Show(this,ex.Message,"エクスプローラー",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+    bool Confirm(string text){return MessageBox.Show(this,text,"確認",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;}
+    string Ask(string title,string label,string value){
+        using(var d=new Form{Text=title,Width=500,Height=165,StartPosition=FormStartPosition.CenterParent,TopMost=FindForm()!=null&&FindForm().TopMost,FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false}){
+            var t=new TextBox{Text=value,Dock=DockStyle.Top,Font=new Font("Yu Gothic UI",13)};var ok=new Button{Text="確定",Dock=DockStyle.Bottom,Height=42,DialogResult=DialogResult.OK};
+            d.Controls.Add(t);d.Controls.Add(new Label{Text=label,Dock=DockStyle.Top,Height=28});d.Controls.Add(ok);d.AcceptButton=ok;d.Shown+=delegate{t.Focus();t.SelectAll();};
+            return d.ShowDialog(this)==DialogResult.OK?t.Text:null;
+        }
+    }
+    void EditLocation(bool create){
+        using(var d=new Form{Text=create?"タブ追加":"タブ設定",Width=560,Height=235,StartPosition=FormStartPosition.CenterParent,TopMost=FindForm()!=null&&FindForm().TopMost}){
+            var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=4,Padding=new Padding(10)};body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute,25));body.RowStyles.Add(new RowStyle(SizeType.Absolute,38));body.RowStyles.Add(new RowStyle(SizeType.Absolute,38));body.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            var name=new TextBox{Text=create?"":LocationTab.Name,Dock=DockStyle.Fill};var path=new TextBox{Text=create?current:LocationTab.Path,Dock=DockStyle.Fill};
+            var label=new Label{Text="タブ名と固定ロケーションを指定",Dock=DockStyle.Fill};body.Controls.Add(label,0,0);body.SetColumnSpan(label,2);body.Controls.Add(name,0,1);body.SetColumnSpan(name,2);body.Controls.Add(path,0,2);
+            var browse=new Button{Text="参照",Dock=DockStyle.Fill};browse.Click+=delegate{using(var f=new FolderBrowserDialog{SelectedPath=path.Text})if(f.ShowDialog(d)==DialogResult.OK)path.Text=f.SelectedPath;};body.Controls.Add(browse,1,2);
+            var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};var ok=new Button{Text="保存",Height=38,Width=100,DialogResult=DialogResult.OK};bar.Controls.Add(ok);
+            if(!create&&settings.ExplorerLocations.Count>1){var remove=new Button{Text="タブ削除",Height=38,Width=100,DialogResult=DialogResult.Abort};bar.Controls.Add(remove);}
+            body.Controls.Add(bar,0,3);body.SetColumnSpan(bar,2);d.Controls.Add(body);d.AcceptButton=ok;
+            var result=d.ShowDialog(this);
+            if(result==DialogResult.Abort){paths.Remove(LocationTab);back.Remove(LocationTab);settings.ExplorerLocations.RemoveAt(selectedTab);selectedTab=Math.Min(selectedTab,settings.ExplorerLocations.Count-1);}
+            else if(result==DialogResult.OK){try{
+                if(String.IsNullOrWhiteSpace(name.Text))throw new IOException("タブ名が必要です。");string p=Path.GetFullPath(path.Text.Trim().Trim('"'));
+                if(!Directory.Exists(p))throw new IOException("フォルダが見つかりません。");
+                if(create){settings.ExplorerLocations.Add(new ExplorerLocation{Name=name.Text.Trim(),Path=p});selectedTab=settings.ExplorerLocations.Count-1;}
+                else {LocationTab.Name=name.Text.Trim();LocationTab.Path=p;paths.Remove(LocationTab);back.Remove(LocationTab);}
+            }catch(Exception ex){Fail(ex);return;}}else return;
+            settings.ExplorerTab=selectedTab;save();RebuildTabs();OpenCurrent();
+        }
+    }
+    void Rename(){var a=Selection();if(a.Length!=1){if(a.Length>1)BulkRename();return;}
+        string stem=Directory.Exists(a[0])?Path.GetFileName(a[0]):Path.GetFileNameWithoutExtension(a[0]);
+        string name=Ask("名前変更","拡張子は維持されます",stem);if(name==null)return;
+        try{RenameMany(a,new[]{ExplorerFiles.RenameTarget(a[0],name)});}catch(Exception ex){Fail(ex);}
+    }
+    void BulkRename(){
+        var a=Selection();if(a.Length==0)return;
+        if(a.Any(p=>Directory.Exists(p))&&a.Any(p=>File.Exists(p))){Fail(new IOException("ファイルとフォルダを分けて選択してください。"));return;}
+        try{
+            using(var d=new Form{Text="一括リネーム",Width=520,Height=295,StartPosition=FormStartPosition.CenterParent,TopMost=FindForm()!=null&&FindForm().TopMost}){
+                var table=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Padding=new Padding(10)};
+                var replace=new RadioButton{Text="文字列置換",Checked=true,Dock=DockStyle.Fill};var serial=new RadioButton{Text="連番（接頭辞＋01から）",Dock=DockStyle.Fill};
+                var one=new TextBox{Dock=DockStyle.Fill};var two=new TextBox{Dock=DockStyle.Fill};
+                var hint=new Label{Text="検索文字列 / 置換文字列（大文字・小文字を区別）",Dock=DockStyle.Fill};serial.CheckedChanged+=delegate{hint.Text=serial.Checked?"1個目の欄に接頭辞を入力":"検索文字列 / 置換文字列（大文字・小文字を区別）";two.Enabled=!serial.Checked;};
+                var ok=new Button{Text="変更内容を確認",Dock=DockStyle.Fill,DialogResult=DialogResult.OK};foreach(Control c in new Control[]{replace,serial,hint,one,two,ok})table.Controls.Add(c);d.Controls.Add(table);d.AcceptButton=ok;
+                if(d.ShowDialog(this)!=DialogResult.OK)return;
+                if(!serial.Checked&&one.Text.Length==0)throw new IOException("検索文字列を入力してください。");
+                var target=a.Select((p,i)=>ExplorerFiles.RenameTarget(p,serial.Checked?one.Text+(i+1).ToString("D2"):(Directory.Exists(p)?Path.GetFileName(p):Path.GetFileNameWithoutExtension(p)).Replace(one.Text,two.Text))).ToArray();
+                if(Confirm("次の名前に変更します（"+a.Length+"件）:\n"+String.Join("\n",a.Zip(target,(x,y)=>Path.GetFileName(x)+" → "+Path.GetFileName(y)).Take(12))+(a.Length>12?"\nほか "+(a.Length-12)+" 件":"")))RenameMany(a,target);
+            }
+        }catch(Exception ex){Fail(ex);}
+    }
+    void RenameMany(string[] a,string[] b){ExplorerFiles.ValidatePairs(a,b,true);Work(a.Concat(b).ToArray(),results=>{for(int i=0;i<a.Length;i++){ExplorerFiles.Move(a[i],b[i]);if(a[i]!=b[i])results.Add(new KeyValuePair<string,string>(a[i],b[i]));}});}
+    void CopySelect(bool move){var a=Selection();if(a.Length==0)return;clip=a;cut=move;try{var data=new DataObject();data.SetData(DataFormats.FileDrop,a);data.SetData("Preferred DropEffect",new MemoryStream(BitConverter.GetBytes(move?2:1)));Clipboard.SetDataObject(data,true);}catch{}paste.BackColor=Accent;info.Text=(move?"切り取り":"コピー")+" "+a.Length+" 件";}
+    void Paste(){if(current=="")return;string[] a=clip;bool move=cut;
+        try{var data=Clipboard.GetDataObject();if(data!=null&&!data.GetDataPresent(DataFormats.FileDrop))return;if(data!=null&&data.GetDataPresent(DataFormats.FileDrop)){a=(string[])data.GetData(DataFormats.FileDrop);move=false;var m=data.GetData("Preferred DropEffect") as MemoryStream;if(m!=null&&m.Length>=4)move=(BitConverter.ToInt32(m.ToArray(),0)&2)!=0;}}catch{}
+        if(a==null||a.Length==0)return;try{
+            var b=a.Select(p=>Path.Combine(current,Path.GetFileName(p.TrimEnd('\\','/')))).ToArray();ExplorerFiles.ValidatePairs(a,b,false);
+            if(move&&!Confirm("選択した "+a.Length+" 件をこのフォルダに移動しますか？"))return;
+            string[] src=a;bool mv=move;
+            Work(src.Concat(b).ToArray(),results=>{for(int i=0;i<src.Length;i++){if(mv){ExplorerFiles.Move(src[i],b[i]);results.Add(new KeyValuePair<string,string>(src[i],b[i]));}else ExplorerFiles.Copy(src[i],b[i]);}});
+        }catch(Exception ex){Fail(ex);}
+    }
+    void NewFolder(){if(current=="")return;string n=Ask("新規フォルダ","フォルダ名","新しいフォルダ");if(n==null)return;try{string p=Path.Combine(current,ExplorerFiles.SafeName(n));if(ExplorerFiles.Exists(p))throw new IOException("同名の項目があります。");ExplorerFiles.RejectLink(current);Work(new[]{p},r=>{if(ExplorerFiles.Exists(p))throw new IOException("同名の項目があります。");Directory.CreateDirectory(p);});}catch(Exception ex){Fail(ex);}}
+    void DeleteSelected(){var a=Selection();if(a.Length==0)return;if(!Confirm(a.Length+" 件を削除しますか？\n共有フォルダなどではごみ箱に入らず完全削除になる場合があります。\n"+String.Join("\n",a.Select(Path.GetFileName).Take(8))))return;
+        try{foreach(string p in a)ExplorerFiles.RejectLink(p);Work(a,r=>{foreach(string p in a){if(Directory.Exists(p))FileSystem.DeleteDirectory(p,UIOption.OnlyErrorDialogs,RecycleOption.SendToRecycleBin,UICancelOption.ThrowException);else FileSystem.DeleteFile(p,UIOption.OnlyErrorDialogs,RecycleOption.SendToRecycleBin,UICancelOption.ThrowException);r.Add(new KeyValuePair<string,string>(p,null));}});}catch(Exception ex){Fail(ex);}
+    }
+    async void Work(string[] affected,Action<List<KeyValuePair<string,string>>> action){
+        if(working||loading||!approve(affected))return;
+        if(preview!=null&&!preview.IsDisposed&&affected.Any(p=>JobPaths.Overlap(p,preview.SourcePath)))preview.Close();
+        working=true;Enabled=false;workState(true);info.Text="ファイル操作中…";var changes=new List<KeyValuePair<string,string>>();
+        try{await Task.Run(()=>action(changes));}catch(Exception ex){Fail(ex);}
+        finally{
+            foreach(var pair in changes){
+                foreach(var tab in settings.ExplorerLocations){
+                    string p=ExplorerFiles.Remap(tab.Path,pair.Key,pair.Value);if(p!=null)tab.Path=p;
+                    if(paths.ContainsKey(tab)){p=ExplorerFiles.Remap(paths[tab],pair.Key,pair.Value);if(p==null)paths.Remove(tab);else paths[tab]=p;}
+                }
+                changed(pair.Key,pair.Value);
+            }
+            if(changes.Count>0)save();
+            working=false;Enabled=true;workState(false);LoadFolder(paths.ContainsKey(LocationTab)?paths[LocationTab]:LocationTab.Path);
+        }
+    }
+}
