@@ -218,3 +218,46 @@ class GroupedWorkerTests(unittest.IsolatedAsyncioTestCase):
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
+
+
+    async def test_update_drains_active_workers_without_claiming_next_song(self):
+        import asyncio
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            queue = Path(td) / "queue"
+            job = queue / "job-001"
+            job.mkdir(parents=True)
+            (job / "ready").write_text(agent.GROUPED_QUEUE)
+            for n in range(1, 17):
+                (job / f"{n:06d}").mkdir()
+            for n in (1,2):
+                folder = job / "sources" / f"{n:06d}"
+                folder.mkdir(parents=True)
+                (folder / "song.mp3").write_bytes(b"fixture")
+            release, started, drained = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            active = []
+            requested = False
+
+            async def fake_generate(page, source, item, output, timeout):
+                active.append(int(item.name))
+                if len(active) == 8:
+                    started.set()
+                await release.wait()
+                agent.atomic_text(item / agent.TERMINAL, "OK")
+
+            lock, occupied = asyncio.Lock(), set()
+            with patch.object(agent, "generate", fake_generate), patch.object(agent, "update_requested", lambda: requested):
+                workers = [asyncio.create_task(agent.worker(p, queue, Path(td), {"timeout_seconds": 60}, lock, occupied, drained)) for p in range(8)]
+                try:
+                    await asyncio.wait_for(started.wait(), 10)
+                    requested = True
+                    release.set()
+                    await asyncio.wait_for(asyncio.gather(*workers), 10)
+                    self.assertTrue(drained.is_set())
+                    self.assertEqual(sorted(active), list(range(1,9)))
+                    self.assertTrue(all((job / f"{i:06d}" / agent.TERMINAL).exists() for i in range(1,9)))
+                    self.assertTrue(all(not (job / f"{i:06d}" / "claim").exists() for i in range(9,17)))
+                finally:
+                    for task in workers:
+                        task.cancel()
+                    await asyncio.gather(*workers, return_exceptions=True)

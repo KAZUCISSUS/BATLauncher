@@ -524,17 +524,46 @@ async def browser_pages(pw, config):
     return browser, pages, False
 
 
-async def worker(page, queue, output, config, lock, occupied):
+def update_requested():
+    """Honor a stop marker only while the updater actually owns its lock."""
+    marker = LOCAL / "update.request"
+    if not marker.exists():
+        return False
+    import msvcrt
+    with (LOCAL / "update.lock").open("a+b") as handle:
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return True
+        # Updater was interrupted: ignore the stale marker.
+        return False
+
+
+async def worker(page, queue, output, config, lock, occupied, drained=None):
     while True:
         item = job = None
         async with lock:
-            for j, i in pending_items(queue):
-                if i in occupied:
-                    continue
-                if claim_item(j, i):
-                    job, item = j, i
-                    occupied.add(i)
-                    break
+            if drained is not None and drained.is_set():
+                return
+            if update_requested():
+                # Idle workers wait without claiming until active attempts drain.
+                # If the updater cancels before then, the entire pool can resume.
+                if not occupied:
+                    if drained is not None:
+                        drained.set()
+                    return
+            else:
+                for j, i in pending_items(queue):
+                    if i in occupied:
+                        continue
+                    if claim_item(j, i):
+                        job, item = j, i
+                        occupied.add(i)
+                        break
         if item is None:
             await asyncio.sleep(2)
             continue
@@ -593,15 +622,17 @@ async def run_agent(probe=False):
             print("BeatSage 設定確認 OK（生成は未実行）", flush=True)
             if probe:
                 return
-            tasks = [asyncio.create_task(heartbeat(queue))]
+            beat = asyncio.create_task(heartbeat(queue))
             lock, occupied = asyncio.Lock(), set()
-            tasks.extend(asyncio.create_task(worker(p, queue, output, config, lock, occupied)) for p in pages)
+            drained = asyncio.Event()
+            workers = [asyncio.create_task(worker(p, queue, output, config, lock, occupied, drained)) for p in pages]
             try:
-                await asyncio.gather(*tasks)
+                await asyncio.gather(*workers)
+                print("更新要求によりAgentを安全に終了しました。", flush=True)
             finally:
-                for task in tasks:
+                for task in [beat] + workers:
                     task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+                await asyncio.gather(beat, *workers, return_exceptions=True)
         finally:
             if owned:
                 await browser.close()
@@ -636,6 +667,7 @@ def main():
     parser.add_argument("--setup", action="store_true")
     parser.add_argument("--probe", action="store_true")
     args = parser.parse_args()
+    print("BMAX Agent v" + (HERE / "version.txt").read_text(encoding="utf-8-sig").strip(), flush=True)
     if args.setup:
         setup()
         return
