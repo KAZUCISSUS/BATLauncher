@@ -166,23 +166,37 @@ async def check_control(page, label, wanted):
         raise RuntimeError("設定値の確認失敗: " + label) from exc
 
 
-async def choose_option(page, label, value):
-    # Select matching option by exact rendered label, not ordinal position.
+async def find_option(page, label, value):
+    # Match an exact, unique option label across the native selects.
     regex = re.compile(r"^\s*" + re.escape(value) + r"\s*$", re.I)
-    selects = page.locator("select")
     matches = []
-    for select in await selects.all():
-        options = await select.locator("option").all_text_contents()
-        for opt in options:
-            if regex.fullmatch(opt):
-                matches.append((select, opt))
+    for select in await page.locator("select").all():
+        for index, option in enumerate(await select.locator("option").all()):
+            if regex.fullmatch((await option.text_content()) or ""):
+                matches.append((select, option, index))
     if len(matches) != 1:
         raise RuntimeError("設定候補が一意ではありません: " + label + " = " + value)
-    select, opt = matches[0]
-    await select.select_option(label=opt)
-    actual = await select.locator("option:checked").text_content()
-    if not regex.fullmatch(actual or ""):
+    return matches[0]
+
+
+async def verify_option(page, label, value):
+    select, option, index = await find_option(page, label, value)
+    if not await option.evaluate("(el) => el.selected"):
         raise RuntimeError("設定値の確認失敗: " + label)
+
+
+async def choose_option(page, label, value):
+    select, option, index = await find_option(page, label, value)
+    if not await select.is_enabled() or not await option.evaluate(
+        "(el) => !el.disabled && !(el.parentElement.tagName === 'OPTGROUP' && el.parentElement.disabled)"
+    ):
+        raise RuntimeError("設定変更できません: " + label)
+    if not await option.evaluate("(el) => el.selected"):
+        # BeatSage visually replaces its native select with a custom dropdown.
+        # force bypasses visibility only after identifying an enabled unique option.
+        # Playwright still dispatches the normal input/change events.
+        await select.select_option(index=index, force=True, timeout=5000)
+    await verify_option(page, label, value)
 
 
 async def configure(page):
@@ -192,6 +206,8 @@ async def configure(page):
             await check_control(page, label, wanted)
     await choose_option(page, "Environment", "Origins")
     await choose_option(page, "Model Version", "V2-Flow")
+    await verify_option(page, "Environment", "Origins")
+    await verify_option(page, "Model Version", "V2-Flow")
     # Confirm all final states again in case selecting one option changes another.
     for controls in (DIFFICULTIES, MODES, EVENTS):
         for label, wanted in controls.items():

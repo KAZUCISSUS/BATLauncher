@@ -20,7 +20,7 @@ async def main():
         controls="".join('<label><input type="checkbox" '+('checked' if not wanted else '')+'><span class="check"></span>'+label+'</label>'
                          for group in (agent.DIFFICULTIES,agent.MODES,agent.EVENTS) for label,wanted in group.items())
         pagefile=root/"fixture.html"
-        pagefile.write_text('<style>label{display:inline-block;position:relative;margin:5px}label input{margin:0}label .check{position:absolute;left:0;top:0;width:18px;height:18px;background:purple;z-index:2}</style><input type="file">'+controls+'<select><option>Other</option><option>Origins</option></select><select><option>V1</option><option>V2-Flow</option></select>'
+        pagefile.write_text('<style>select{display:none}label{display:inline-block;position:relative;margin:5px}label input{margin:0}label .check{position:absolute;left:0;top:0;width:18px;height:18px;background:purple;z-index:2}</style><input type="file">'+controls+'<select><option>Other</option><option>Origins</option></select><select><option>V1</option><option>V2-Flow</option></select>'
                             +'<button onclick="document.getElementById(\'download\').click()">Generate Level</button>'
                             +'<a id="download" download="sample.zip" href="data:application/zip;base64,'+data+'">ZIP</a>',encoding="utf-8")
         agent.URL=pagefile.as_uri()
