@@ -271,7 +271,7 @@ class Launcher : Form {
         string staged=null;
         if(interactive){updating=true;UpdateState();}
         try{
-            var release=await System.Threading.Tasks.Task.Run<ReleaseInfo>(OnlineUpdate.Check);
+            var release=await System.Threading.Tasks.Task.Run<ReleaseInfo>(new Func<ReleaseInfo>(OnlineUpdate.Check));
             if(IsDisposed)return;
             latestRelease=release;UpdateState();
             if(!interactive){if(OnlineUpdate.IsNewer(release))WriteLog("最新版 "+release.Version+" が利用できます。");return;}
