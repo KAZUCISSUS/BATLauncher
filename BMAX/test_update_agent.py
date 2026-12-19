@@ -23,7 +23,7 @@ class UpdateTests(unittest.TestCase):
             return out.getvalue()
         with tempfile.TemporaryDirectory() as d:
             update_agent.unpack(payload(), Path(d), "1.4.1")
-            self.assertEqual((Path(d)/"agent.py").read_text(),"agent")
+            self.assertEqual((Path(d)/"agent.py").read_text(encoding="utf-8"),"agent")
             with self.assertRaises(ValueError):
                 update_agent.unpack(payload("../agent.py"),Path(d),"1.4.1")
             with self.assertRaises(ValueError):

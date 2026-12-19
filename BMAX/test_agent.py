@@ -57,13 +57,13 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(list(agent.pending_items(queue)), [(job, item)])
         self.assertTrue(agent.claim_item(job, item))
         self.assertFalse(agent.claim_item(job, item))
-        self.assertTrue((item / "result.txt").read_text().startswith("ERROR"))
+        self.assertTrue((item / "result.txt").read_text(encoding="utf-8").startswith("ERROR"))
         self.assertEqual(list(agent.pending_items(queue)), [])
         second = job / "000002"
         second.mkdir()
         (job / "cancel").write_text("")
         self.assertFalse(agent.claim_item(job, second))
-        self.assertTrue((second / "result.txt").read_text().startswith("CANCELED"))
+        self.assertTrue((second / "result.txt").read_text(encoding="utf-8").startswith("CANCELED"))
 
     def test_exact_settings(self):
         self.assertEqual([x for x,y in agent.DIFFICULTIES.items() if y], ["Expert+"])

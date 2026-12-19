@@ -35,7 +35,7 @@ async def main():
                 try:
                     page=await context.new_page()
                     await agent.generate(page,source,item,output,30)
-                    assert (item/"result.txt").read_text().startswith("OK")
+                    assert (item/"result.txt").read_text(encoding="utf-8").startswith("OK")
                     assert (item/"sample.zip").exists()
                 finally:
                     await context.close()
