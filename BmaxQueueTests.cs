@@ -114,12 +114,56 @@ internal static class BmaxQueueTests {
         refused=false;try{ExplorerFiles.ValidatePairs(new[]{folder},new[]{Path.Combine(folder,"child")},false);}catch(IOException){refused=true;}Check(refused,"Reject copy into itself");
         Check(ExplorerFiles.Remap(Path.Combine(folder,"Info.dat"),folder,destination)==Path.Combine(destination,"Info.dat"),"Registered descendant remaps");
         var settings=new Settings{ExplorerExpanded=true,ExplorerTab=0,ExplorerTextApp=@"C:\test.exe"};
-        settings.ExplorerLocations.Add(new ExplorerLocation{Name="音源",Path=dir});
+        settings.ExplorerLocations.Add(new ExplorerLocation{Name="音源",Path=dir,Filter=1,NameFilter="HLD",SortColumn=1,SortDescending=true,ColumnWidths=new[]{315,110,140,90,75},CurrentFolder=dir,SelectedPaths=new[]{renamed},TopPath=renamed,TopIndex=3});
+        settings.ExplorerLocations.Add(new ExplorerLocation{Name="歌詞",Path=dir,Filter=4,NameFilter="歌詞",SortColumn=2,ColumnWidths=new[]{190,80,170,70,90}});
         var ser=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
-        using(var f=new MemoryStream()){ser.Serialize(f,settings);f.Position=0;var saved=(Settings)ser.Deserialize(f);Check(saved.ExplorerExpanded&&saved.ExplorerLocations[0].Path==dir&&saved.ExplorerTextApp==settings.ExplorerTextApp,"Settings round trip");}
-        using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{},delegate{})){Check(panel.Controls.Count>0,"Explorer controls created");}
+        using(var f=new MemoryStream()){ser.Serialize(f,settings);f.Position=0;var saved=(Settings)ser.Deserialize(f);Check(saved.ExplorerExpanded&&saved.ExplorerLocations[0].Path==dir&&saved.ExplorerTextApp==settings.ExplorerTextApp,"Settings round trip");
+            var a=saved.ExplorerLocations[0];var b=saved.ExplorerLocations[1];
+            Check(a.Filter==1&&a.NameFilter=="HLD"&&a.SortColumn==1&&a.SortDescending&&a.ColumnWidths[0]==315&&a.SelectedPaths.SequenceEqual(new[]{renamed})&&a.TopIndex==3&&a.TopPath==renamed,"First tab persisted");
+            Check(b.Filter==4&&b.NameFilter=="歌詞"&&b.SortColumn==2&&!b.SortDescending&&b.ColumnWidths[0]==190,"Same folder, independent second tab");
+        }
+        var ordered=new[]{new ExplorerEntry{Name="B",MapStatus=2,Modified=new DateTime(2020,1,1)},new ExplorerEntry{Name="A",MapStatus=3,Modified=new DateTime(2022,1,1)},new ExplorerEntry{Name="C",MapStatus=0,Modified=new DateTime(2021,1,1)}};
+        Check(ExplorerFiles.Sort(ordered,0,false).Select(e=>e.Name).SequenceEqual(new[]{"A","B","C"}),"Name ascending");
+        Check(ExplorerFiles.Sort(ordered,0,true).Select(e=>e.Name).SequenceEqual(new[]{"C","B","A"}),"Name descending");
+        Check(ExplorerFiles.Sort(ordered,1,false).Select(e=>e.Name).SequenceEqual(new[]{"C","B","A"})&&ExplorerFiles.Sort(ordered,1,true).Select(e=>e.Name).SequenceEqual(new[]{"A","B","C"}),"Status sorting");
+        Check(ExplorerFiles.Sort(ordered,2,false).Select(e=>e.Name).SequenceEqual(new[]{"B","C","A"})&&ExplorerFiles.Sort(ordered,2,true).Select(e=>e.Name).SequenceEqual(new[]{"A","C","B"}),"Date sorting");
+        using(var host=new Form{Width=850,Height=650,ShowInTaskbar=false})
+        using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{},delegate{})){
+            host.Controls.Add(panel);host.Show();Application.DoEvents();
+            var list=Descendants(panel).OfType<ListView>().Single();
+            Check(list.Columns[0].Width==315&&list.Columns[1].Text.EndsWith("▼"),"First tab controls restored");
+            Descendants(panel).OfType<Button>().Single(x=>x.Text=="歌詞").PerformClick();
+            Check(list.Columns[0].Width==190&&list.Columns[2].Text.EndsWith("▲"),"Second tab controls restored");
+            WaitUntil(()=>list.Items.Count==1&&list.Items[0].Text=="歌詞.txt");
+            list.Columns[0].Width=245;
+            list.Items[0].Selected=true;
+            panel.SaveCurrentView();panel.Visible=false;Application.DoEvents();panel.Visible=true;panel.OpenCurrent();
+            Check(list.Columns[0].Width==245&&list.SelectedItems.Count==1,"Fold preserves width and selection");
+            var selected=list.SelectedItems[0].Tag;
+            Descendants(panel).OfType<Button>().Single(x=>x.Text=="開く").PerformClick();
+            Application.DoEvents();
+            var textWindow=Application.OpenForms.OfType<ExplorerPreview>().Single();
+            Check(textWindow.Owner==null&&textWindow.ShowInTaskbar,"Preview is independent");
+            textWindow.Close();Application.DoEvents();
+            Check(list.SelectedItems.Count==1&&Equals(list.SelectedItems[0].Tag,selected),"Preview leaves selection intact");
+            Descendants(panel).OfType<Button>().Single(x=>x.Text=="音源").PerformClick();
+            Check(list.Columns[0].Width==315&&list.Columns[1].Text.EndsWith("▼"),"Original tab width and sort retained");
+            Descendants(panel).OfType<Button>().Single(x=>x.Text=="歌詞").PerformClick();
+            WaitUntil(()=>list.Items.Count==1&&list.Items[0].Text=="歌詞.txt");
+            Check(list.Columns[0].Width==245&&list.SelectedItems.Count==1,"Same-folder tab restores its width and selection");
+            host.Close();
+        }
         using(var preview=new ExplorerPreview(lyrics,settings,delegate{},true)){Check(preview.Controls.Count>0,"Text preview controls created");}
-        Console.WriteLine("Explorer filters, file operations, settings and text preview: PASS");
+        Console.WriteLine("Explorer tab settings, sorting, fold, independent text preview and file operations: PASS");
+    }
+
+    static IEnumerable<Control> Descendants(Control root){
+        foreach(Control child in root.Controls){yield return child;foreach(Control nested in Descendants(child))yield return nested;}
+    }
+    static void WaitUntil(Func<bool> condition){
+        var timer=Stopwatch.StartNew();
+        while(!condition()&&timer.ElapsedMilliseconds<10000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+        Check(condition(),"Explorer asynchronous load completed");
     }
 
     static byte[] EncodeSize(int n,bool sync){

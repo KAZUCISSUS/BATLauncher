@@ -162,7 +162,7 @@ class Launcher : Form {
         ResizeEnd+=delegate{if(!compact&&!adjustingLayout&&WindowState==FormWindowState.Normal)RememberExplorerSize();};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
         Shown+=delegate{if(config.ExplorerExpanded)SetExplorer(true);CheckUpdate(false);};
-        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberExplorerSize();config.Width=leftWidth+Width-ClientSize.Width;config.Height=compact?fullSize.Height:Height;}SaveSettings();};
+        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberExplorerSize();config.Width=leftWidth+Width-ClientSize.Width;config.Height=compact?fullSize.Height:Height;}explorer.SaveCurrentView();};
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
         RefreshFiles();Append(args.Where(p=>File.Exists(p)||Directory.Exists(p)));
     }
@@ -177,7 +177,7 @@ class Launcher : Form {
             if(value){
                 restoreMaximized=WindowState==FormWindowState.Maximized;
                 if(restoreMaximized)WindowState=FormWindowState.Normal;
-                RememberExplorerSize();fullSize=Size;
+                RememberExplorerSize();explorer.SaveCurrentView();fullSize=Size;
                 compact=true;TopMost=true;config.Topmost=true;UpdatePin();
                 normalHost.Visible=false;compactRoot.Visible=true;compactRoot.BringToFront();
                 MinimumSize=System.Drawing.Size.Empty;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
@@ -191,6 +191,7 @@ class Launcher : Form {
                 else{var area=Screen.FromControl(this).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Math.Min(Width,area.Width))),Math.Max(area.Top,Math.Min(Top,area.Bottom-Math.Min(Height,area.Height))));}
             }
         }finally{ResumeLayout(true);}
+        if(!compact&&explorerExpanded)explorer.OpenCurrent();
     }
     void RememberExplorerSize(){
         if(compact||adjustingLayout)return;
@@ -201,7 +202,7 @@ class Launcher : Form {
     void SetExplorer(bool expanded){
         if(compact||expanded==explorerExpanded)return;
         if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
-        RememberExplorerSize();adjustingLayout=true;
+        RememberExplorerSize();if(!expanded)explorer.SaveCurrentView();adjustingLayout=true;
         SuspendLayout();normalHost.SuspendLayout();
         try{
             var area=Screen.FromControl(this).WorkingArea;

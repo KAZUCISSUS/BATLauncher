@@ -12,6 +12,11 @@ using Microsoft.VisualBasic.FileIO;
 public class ExplorerLocation {
     public string Name="ホーム";
     public string Path="";
+    public int Filter=0,SortColumn=0,TopIndex=0;
+    public bool SortDescending=false;
+    public string NameFilter="",CurrentFolder="",TopPath="";
+    public int[] ColumnWidths=new[]{260,95,131,80,78};
+    public string[] SelectedPaths=new string[0];
 }
 internal sealed class ExplorerEntry {
     internal string Path,Name;
@@ -45,6 +50,17 @@ internal static class ExplorerFiles {
             }catch(IOException){}catch(UnauthorizedAccessException){}
         }
         return rows.OrderByDescending(e=>e.Folder).ThenBy(e=>e.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
+    internal static ExplorerEntry[] Sort(IEnumerable<ExplorerEntry> source,int column,bool descending){
+        // Keep directories together, as Explorer does; compare dates and status by their values.
+        var grouped=source.OrderByDescending(e=>e.Folder);
+        IOrderedEnumerable<ExplorerEntry> sorted;
+        if(column==1)sorted=descending?grouped.ThenByDescending(e=>e.MapStatus):grouped.ThenBy(e=>e.MapStatus);
+        else if(column==2)sorted=descending?grouped.ThenByDescending(e=>e.Modified):grouped.ThenBy(e=>e.Modified);
+        else if(column==3)sorted=descending?grouped.ThenByDescending(e=>System.IO.Path.GetExtension(e.Name),StringComparer.CurrentCultureIgnoreCase):grouped.ThenBy(e=>System.IO.Path.GetExtension(e.Name),StringComparer.CurrentCultureIgnoreCase);
+        else if(column==4)sorted=descending?grouped.ThenByDescending(e=>e.Bytes):grouped.ThenBy(e=>e.Bytes);
+        else sorted=descending?grouped.ThenByDescending(e=>e.Name,StringComparer.CurrentCultureIgnoreCase):grouped.ThenBy(e=>e.Name,StringComparer.CurrentCultureIgnoreCase);
+        return sorted.ThenBy(e=>e.Name,StringComparer.CurrentCultureIgnoreCase).ThenBy(e=>e.Path,StringComparer.OrdinalIgnoreCase).ToArray();
     }
     internal static string SafeName(string name){
         if(String.IsNullOrWhiteSpace(name)||name=="."||name==".."||name.EndsWith(".")||name.EndsWith(" ")||name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars())>=0||name.IndexOfAny(new[]{'\\','/',':'})>=0||
@@ -138,9 +154,54 @@ internal sealed class ExplorerPane:UserControl {
     string current="";
     string[] clip=new string[0];
     bool cut;
-    ExplorerPreview preview;
+    readonly List<ExplorerPreview> previews=new List<ExplorerPreview>();
+    readonly System.Windows.Forms.Timer persistTimer=new System.Windows.Forms.Timer{Interval=400};
+    bool applyingTab=true;
+    static readonly string[] columnNames={"名前","譜面状態","更新日時","種類","サイズ"};
     sealed class ViewState {internal string[] Selected;internal string Top;internal int Index;}
-    readonly Dictionary<string,ViewState> views=new Dictionary<string,ViewState>(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<ExplorerLocation,Dictionary<string,ViewState>> views=new Dictionary<ExplorerLocation,Dictionary<string,ViewState>>();
+    ViewState SavedView(string folder){
+        var tab=LocationTab;Dictionary<string,ViewState> folders;ViewState result;
+        if(views.TryGetValue(tab,out folders)&&folders.TryGetValue(folder,out result))return result;
+        if(String.Equals(tab.CurrentFolder,folder,StringComparison.OrdinalIgnoreCase))
+            return new ViewState{Selected=tab.SelectedPaths??new string[0],Top=tab.TopPath,Index=Math.Max(0,tab.TopIndex)};
+        return null;
+    }
+    void RememberView(){
+        if(loading||current==""||!Visible)return;
+        var tab=LocationTab;var state=CaptureView();Dictionary<string,ViewState> folders;
+        if(!views.TryGetValue(tab,out folders))views[tab]=folders=new Dictionary<string,ViewState>(StringComparer.OrdinalIgnoreCase);
+        folders[current]=state;
+        tab.CurrentFolder=current;tab.SelectedPaths=state.Selected;tab.TopPath=state.Top??"";tab.TopIndex=state.Index;
+    }
+    internal void SaveCurrentView(){
+        persistTimer.Stop();RememberView();save();
+    }
+    void ScheduleSave(){if(applyingTab)return;persistTimer.Stop();persistTimer.Start();}
+    void UpdateHeaders(){
+        for(int i=0;i<columnNames.Length;i++)list.Columns[i].Text=columnNames[i]+(i==LocationTab.SortColumn?(LocationTab.SortDescending?" ▼":" ▲"):"");
+    }
+    void ApplyTab(){
+        applyingTab=true;
+        try{
+            var tab=LocationTab;
+            filter=Math.Max(0,Math.Min(4,tab.Filter));
+            tab.SortColumn=Math.Max(0,Math.Min(columnNames.Length-1,tab.SortColumn));
+            if(tab.ColumnWidths==null||tab.ColumnWidths.Length!=columnNames.Length)tab.ColumnWidths=new[]{260,95,131,80,78};
+            for(int i=0;i<columnNames.Length;i++)list.Columns[i].Width=Math.Max(0,Math.Min(10000,tab.ColumnWidths[i]));
+            search.Text=tab.NameFilter??"";UpdateHeaders();
+            for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=i==filter?Accent:PanelBg;
+        }finally{applyingTab=false;}
+    }
+    void SwitchTab(int n){
+        if(n==selectedTab)return;
+        SaveCurrentView();current="";selectedTab=n;settings.ExplorerTab=n;
+        ApplyTab();RebuildTabs();OpenCurrent();save();
+    }
+    void ClosePreviews(string[] affected){
+        foreach(var preview in previews.ToArray())
+            if(!preview.IsDisposed&&(affected==null||affected.Any(p=>JobPaths.Overlap(p,preview.SourcePath))))preview.Close();
+    }
     ViewState CaptureView(){
         var t=list.IsHandleCreated&&list.Items.Count>0?list.TopItem:null;
         return new ViewState{Selected=Selection(),Top=t==null?null:(string)t.Tag,Index=t==null?0:t.Index};
@@ -153,7 +214,7 @@ internal sealed class ExplorerPane:UserControl {
             if(checkMode)item.Checked=selected.Contains((string)item.Tag);else item.Selected=selected.Contains((string)item.Tag);
             if(String.Equals((string)item.Tag,view.Top,StringComparison.OrdinalIgnoreCase))top=item;
         }
-        if(list.IsHandleCreated&&list.Items.Count>0)list.TopItem=top??list.Items[Math.Min(view.Index,list.Items.Count-1)];
+        if(list.IsHandleCreated&&list.Items.Count>0)list.TopItem=top??list.Items[Math.Max(0,Math.Min(view.Index,list.Items.Count-1))];
     }
     internal ExplorerPane(Settings config,Action persist,Action<IEnumerable<string>> append,Func<string[],bool> canChange,Action<bool> busy,Action<string,string> onChange){
         settings=config;save=persist;add=append;approve=canChange;workState=busy;changed=onChange;
@@ -178,7 +239,7 @@ internal sealed class ExplorerPane:UserControl {
         nav.Controls.Add(address,3,0);nav.Controls.Add(Make("移動",delegate{Navigate(address.Text);}),4,0);content.Controls.Add(nav,0,0);
         var find=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0)};
         find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,85));find.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,68));
-        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{Render();};find.Controls.Add(search,1,0);find.Controls.Add(Make("クリア",delegate{search.Clear();}),2,0);content.Controls.Add(find,0,1);
+        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{if(!applyingTab){LocationTab.NameFilter=search.Text;Render();ScheduleSave();}};find.Controls.Add(search,1,0);find.Controls.Add(Make("クリア",delegate{search.Clear();}),2,0);content.Controls.Add(find,0,1);
         var tools=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=2,Margin=new Padding(0)};
         for(int i=0;i<5;i++)tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
         tools.RowStyles.Add(new RowStyle(SizeType.Percent,50));tools.RowStyles.Add(new RowStyle(SizeType.Percent,50));
@@ -206,39 +267,56 @@ internal sealed class ExplorerPane:UserControl {
         };
         list.ItemDrag+=delegate{var rows=Selection();if(rows.Length>0){var d=new DataObject(DataFormats.FileDrop,rows);list.DoDragDrop(d,DragDropEffects.Copy);}};
         list.KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.F2){e.SuppressKeyPress=true;Rename();}else if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;OpenSelected();}else if(e.Control&&e.KeyCode==Keys.C){CopySelect(false);e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.X){CopySelect(true);e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.V){Paste();e.SuppressKeyPress=true;}};
-        list.Resize+=delegate{list.Columns[0].Width=Math.Max(160,list.ClientSize.Width-415);};
+        list.ColumnWidthChanged+=delegate(object s,ColumnWidthChangedEventArgs e){
+            if(applyingTab||!Visible||IsDisposed)return;
+            LocationTab.ColumnWidths[e.ColumnIndex]=list.Columns[e.ColumnIndex].Width;ScheduleSave();
+        };
+        list.ColumnClick+=delegate(object s,ColumnClickEventArgs e){
+            if(working||loading)return;
+            var tab=LocationTab;
+            if(tab.SortColumn==e.Column)tab.SortDescending=!tab.SortDescending;
+            else{tab.SortColumn=e.Column;tab.SortDescending=false;}
+            UpdateHeaders();Render();ScheduleSave();
+        };
         content.Controls.Add(list,0,3);
         var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
         string[] names={"全て","MP3のみ","MP4のみ","フォルダのみ","テキストのみ"};
-        for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{filter=n;Render();});row.Controls.Add(filters[i],i,0);}
+        for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{filter=n;LocationTab.Filter=n;Render();ScheduleSave();});row.Controls.Add(filters[i],i,0);}
         content.Controls.Add(row,0,4);info.Dock=DockStyle.Fill;info.TextAlign=ContentAlignment.MiddleLeft;info.AutoEllipsis=true;content.Controls.Add(info,0,5);
         var right=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(3,0,0,0)};
         right.RowStyles.Add(new RowStyle(SizeType.Percent,100));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         tabs.Dock=DockStyle.Fill;tabs.FlowDirection=FlowDirection.TopDown;tabs.WrapContents=false;tabs.AutoScroll=true;
         right.Controls.Add(tabs,0,0);right.Controls.Add(Make("＋ タブ",delegate{EditLocation(true);}),0,1);right.Controls.Add(Make("タブ設定",delegate{EditLocation(false);}),0,2);
-        frame.Controls.Add(content,0,0);frame.Controls.Add(right,1,0);Controls.Add(frame);RebuildTabs();Render();
-        Disposed+=delegate{icons.Dispose();};
+        frame.Controls.Add(content,0,0);frame.Controls.Add(right,1,0);Controls.Add(frame);ApplyTab();RebuildTabs();Render();
+        persistTimer.Tick+=delegate{SaveCurrentView();};
+        Disposed+=delegate{persistTimer.Stop();persistTimer.Dispose();ClosePreviews(null);icons.Dispose();};
     }
     static void StyleText(TextBox b){b.BackColor=PanelBg;b.ForeColor=Fg;b.BorderStyle=BorderStyle.FixedSingle;}
     Button Make(string text,Action click){var b=new Button{Text=text,Dock=DockStyle.Fill,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=Color.FromArgb(65,80,98);b.Click+=delegate{if(!working)click();};return b;}
     ExplorerLocation LocationTab{get{return settings.ExplorerLocations[selectedTab];}}
     internal void OpenCurrent(){
-        string dest=paths.ContainsKey(LocationTab)?paths[LocationTab]:LocationTab.Path;
+        var tab=LocationTab;
+        string dest=paths.ContainsKey(tab)?paths[tab]:String.IsNullOrWhiteSpace(tab.CurrentFolder)?tab.Path:tab.CurrentFolder;
         if(!working&&(loading||!String.Equals(current,dest,StringComparison.OrdinalIgnoreCase)))LoadFolder(dest);
+        else if(!loading&&current!="")RestoreView(SavedView(current));
     }
     void RebuildTabs(){
         foreach(Control c in tabs.Controls.Cast<Control>().ToArray())c.Dispose();tabs.Controls.Clear();
-        for(int i=0;i<settings.ExplorerLocations.Count;i++){int n=i;var b=Make(settings.ExplorerLocations[i].Name,delegate{selectedTab=n;settings.ExplorerTab=n;save();RebuildTabs();OpenCurrent();});b.Dock=DockStyle.None;b.Width=76;b.Height=54;b.Margin=new Padding(2);b.BackColor=i==selectedTab?Accent:PanelBg;tabs.Controls.Add(b);}
+        for(int i=0;i<settings.ExplorerLocations.Count;i++){int n=i;var b=Make(settings.ExplorerLocations[i].Name,delegate{SwitchTab(n);});b.Dock=DockStyle.None;b.Width=76;b.Height=54;b.Margin=new Padding(2);b.BackColor=i==selectedTab?Accent:PanelBg;tabs.Controls.Add(b);}
     }
     async void LoadFolder(string path){
-        if(String.IsNullOrWhiteSpace(path)){info.Text="タブ設定でロケーションを指定してください。";return;}
-        if(current!="")views[current]=CaptureView();
-        int id=++request;loading=true;entries=new ExplorerEntry[0];list.Items.Clear();address.Text=path;info.Text="読み込み中…";current="";
+        RememberView();
+        int id=++request;
+        if(String.IsNullOrWhiteSpace(path)){loading=false;current="";entries=new ExplorerEntry[0];list.Items.Clear();address.Text="";info.Text="タブ設定でロケーションを指定してください。";return;}
+        loading=true;entries=new ExplorerEntry[0];list.Items.Clear();address.Text=path;info.Text="読み込み中…";current="";
         try{
             string p=Path.GetFullPath(path.Trim().Trim('"'));
             var result=await Task.Run(()=>ExplorerFiles.Read(p));
             if(id!=request||IsDisposed)return;
-            current=p;paths[LocationTab]=p;address.Text=p;entries=result;loading=false;Render();ViewState view;if(views.TryGetValue(p,out view))RestoreView(view);
+            current=p;paths[LocationTab]=p;address.Text=p;entries=result;loading=false;
+            var view=SavedView(p);Render();RestoreView(view);
+            if(!Visible){if(view==null)LocationTab.CurrentFolder=p;}
+            else RememberView();
         }catch(Exception ex){if(id==request&&!IsDisposed){loading=false;info.Text="開けません: "+ex.Message;}}
     }
     void Navigate(string path){
@@ -255,7 +333,7 @@ internal sealed class ExplorerPane:UserControl {
         for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=i==filter?Accent:PanelBg;
         var view=CaptureView();
         var selected=new HashSet<string>(view.Selected,StringComparer.OrdinalIgnoreCase);
-        var rows=entries.Where(e=>ExplorerFiles.Matches(e,filter,search.Text)).ToArray();
+        var rows=ExplorerFiles.Sort(entries.Where(e=>ExplorerFiles.Matches(e,filter,search.Text)),LocationTab.SortColumn,LocationTab.SortDescending);
         list.BeginUpdate();try{list.Items.Clear();foreach(var e in rows){
             string ext=Path.GetExtension(e.Name).ToLowerInvariant();
             string icon=e.Folder?"folder":ext==".mp3"||ext==".wav"?"audio":ext==".mp4"?"video":ExplorerFiles.Matches(e,4,"")?"text":"file";
@@ -276,8 +354,12 @@ internal sealed class ExplorerPane:UserControl {
         var ext=Path.GetExtension(a[0]);
         bool text=ExplorerFiles.Matches(new ExplorerEntry{Name=a[0]},4,"");
         if(text||ext.Equals(".mp3",StringComparison.OrdinalIgnoreCase)||ext.Equals(".mp4",StringComparison.OrdinalIgnoreCase)){
-            if(preview!=null&&!preview.IsDisposed)preview.Close();
-            var owner=FindForm();preview=new ExplorerPreview(a[0],settings,save,text);preview.TopMost=owner!=null&&owner.TopMost;preview.FormClosed+=delegate{if(!IsDisposed&&Visible){if(owner!=null&&!owner.IsDisposed)owner.Activate();list.Focus();}};preview.Show(owner);
+            var existing=previews.FirstOrDefault(p=>!p.IsDisposed&&String.Equals(p.SourcePath,a[0],StringComparison.OrdinalIgnoreCase));
+            if(existing!=null){if(existing.WindowState==FormWindowState.Minimized)existing.WindowState=FormWindowState.Normal;existing.Activate();return;}
+            var owner=FindForm();var preview=new ExplorerPreview(a[0],settings,save,text);
+            preview.StartPosition=FormStartPosition.CenterScreen;
+            preview.TopMost=owner!=null&&owner.TopMost;preview.ShowInTaskbar=true;
+            previews.Add(preview);preview.FormClosed+=delegate{previews.Remove(preview);};preview.Show();
         }else System.Diagnostics.Process.Start(a[0]);
     }catch(Exception e){Fail(e);}}
     void Fail(Exception ex){MessageBox.Show(this,ex.Message,"エクスプローラー",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
@@ -300,14 +382,14 @@ internal sealed class ExplorerPane:UserControl {
             if(!create&&settings.ExplorerLocations.Count>1){var remove=new Button{Text="タブ削除",Height=38,Width=100,DialogResult=DialogResult.Abort};bar.Controls.Add(remove);}
             body.Controls.Add(bar,0,3);body.SetColumnSpan(bar,2);d.Controls.Add(body);d.AcceptButton=ok;
             var result=d.ShowDialog(this);
-            if(result==DialogResult.Abort){paths.Remove(LocationTab);back.Remove(LocationTab);settings.ExplorerLocations.RemoveAt(selectedTab);selectedTab=Math.Min(selectedTab,settings.ExplorerLocations.Count-1);}
+            if(result==DialogResult.Abort){SaveCurrentView();paths.Remove(LocationTab);back.Remove(LocationTab);views.Remove(LocationTab);current="";settings.ExplorerLocations.RemoveAt(selectedTab);selectedTab=Math.Min(selectedTab,settings.ExplorerLocations.Count-1);}
             else if(result==DialogResult.OK){try{
                 if(String.IsNullOrWhiteSpace(name.Text))throw new IOException("タブ名が必要です。");string p=Path.GetFullPath(path.Text.Trim().Trim('"'));
                 if(!Directory.Exists(p))throw new IOException("フォルダが見つかりません。");
-                if(create){settings.ExplorerLocations.Add(new ExplorerLocation{Name=name.Text.Trim(),Path=p});selectedTab=settings.ExplorerLocations.Count-1;}
-                else {LocationTab.Name=name.Text.Trim();LocationTab.Path=p;paths.Remove(LocationTab);back.Remove(LocationTab);}
+                if(create){SaveCurrentView();current="";settings.ExplorerLocations.Add(new ExplorerLocation{Name=name.Text.Trim(),Path=p});selectedTab=settings.ExplorerLocations.Count-1;}
+                else {SaveCurrentView();LocationTab.Name=name.Text.Trim();if(!String.Equals(LocationTab.Path,p,StringComparison.OrdinalIgnoreCase)){LocationTab.Path=p;paths.Remove(LocationTab);back.Remove(LocationTab);views.Remove(LocationTab);LocationTab.CurrentFolder="";LocationTab.TopPath="";LocationTab.TopIndex=0;LocationTab.SelectedPaths=new string[0];current="";}}
             }catch(Exception ex){Fail(ex);return;}}else return;
-            settings.ExplorerTab=selectedTab;save();RebuildTabs();OpenCurrent();
+            settings.ExplorerTab=selectedTab;ApplyTab();save();RebuildTabs();OpenCurrent();
         }
     }
     void Rename(){var a=Selection();if(a.Length!=1){if(a.Length>1)BulkRename();return;}
@@ -335,7 +417,7 @@ internal sealed class ExplorerPane:UserControl {
     async void CycleMapStatus(string path){
         if(working||loading||!approve(new[]{path}))return;
         try{ExplorerFiles.RejectLink(path);}catch(Exception ex){Fail(ex);return;}
-        if(preview!=null&&!preview.IsDisposed&&JobPaths.Overlap(path,preview.SourcePath))preview.Close();
+        ClosePreviews(new[]{path});
         working=true;Enabled=false;workState(true);info.Text="MP3コメント更新中…";
         try{
             var result=await Task.Run(delegate{
@@ -345,7 +427,8 @@ internal sealed class ExplorerPane:UserControl {
             });
             var e=entries.FirstOrDefault(x=>String.Equals(x.Path,path,StringComparison.OrdinalIgnoreCase));
             if(e!=null){e.MapStatus=result.MapStatus;e.Modified=result.Modified;e.Bytes=result.Bytes;}
-            // No reload or redraw of other rows: preserve the exact scroll position.
+            // Re-sort only if the edited value determines the current order.
+            if(LocationTab.SortColumn==1||LocationTab.SortColumn==2||LocationTab.SortColumn==4)Render();
             foreach(ListViewItem item in list.Items)if(String.Equals((string)item.Tag,path,StringComparison.OrdinalIgnoreCase)){
                 item.SubItems[1].Text=Mp3MapStatus.Label(result.MapStatus);
                 item.SubItems[1].ForeColor=result.MapStatus==3?Color.OrangeRed:result.MapStatus==2?Color.LightGreen:result.MapStatus==1?Color.DeepSkyBlue:Fg;
@@ -373,7 +456,7 @@ internal sealed class ExplorerPane:UserControl {
     }
     async void Work(string[] affected,Action<List<KeyValuePair<string,string>>> action){
         if(working||loading||!approve(affected))return;
-        if(preview!=null&&!preview.IsDisposed&&affected.Any(p=>JobPaths.Overlap(p,preview.SourcePath)))preview.Close();
+        ClosePreviews(affected);
         working=true;Enabled=false;workState(true);info.Text="ファイル操作中…";var changes=new List<KeyValuePair<string,string>>();
         try{await Task.Run(()=>action(changes));}catch(Exception ex){Fail(ex);}
         finally{
@@ -381,6 +464,10 @@ internal sealed class ExplorerPane:UserControl {
                 foreach(var tab in settings.ExplorerLocations){
                     string p=ExplorerFiles.Remap(tab.Path,pair.Key,pair.Value);if(p!=null)tab.Path=p;
                     if(paths.ContainsKey(tab)){p=ExplorerFiles.Remap(paths[tab],pair.Key,pair.Value);if(p==null)paths.Remove(tab);else paths[tab]=p;}
+                    views.Remove(tab);
+                    tab.CurrentFolder=ExplorerFiles.Remap(tab.CurrentFolder??"",pair.Key,pair.Value)??"";
+                    tab.TopPath=ExplorerFiles.Remap(tab.TopPath??"",pair.Key,pair.Value)??"";
+                    tab.SelectedPaths=(tab.SelectedPaths??new string[0]).Select(x=>ExplorerFiles.Remap(x,pair.Key,pair.Value)).Where(x=>x!=null).ToArray();
                 }
                 changed(pair.Key,pair.Value);
             }
