@@ -1,0 +1,10 @@
+dist/
+*.exe
+*.bak
+*.previous*
+__pycache__/
+*.pyc
+.venv/
+settings.xml
+config.json
+*.zip

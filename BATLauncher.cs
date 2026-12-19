@@ -1,0 +1,376 @@
+﻿using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Collections.Generic;
+using System.Xml.Serialization;
+using System.Globalization;
+
+public class Preset {
+    public string Name = "新しい処理";
+    public string Bat = "";
+    public string Extensions = "*";
+    public string WorkingDirectory = "";
+    public string Before = "";
+    public string After = "";
+    public string Input = "";
+    public bool Automatic = false;
+    public bool PerFile = false;
+    public bool Bmax = false;
+}
+public class Settings {
+    public List<Preset> Presets = new List<Preset>();
+    public int X = -1, Y = -1, Width = 480, Height = 780;
+    public bool Topmost = true;
+    public int MenuRevision = 0;
+    public string BmaxQueue = "";
+}
+static class Program {
+    [STAThread] static void Main(string[] args) {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        if(args.Length>0&&args[0]=="--apply-update"){OnlineUpdate.Apply(args);return;}
+        Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e) {
+            MessageBox.Show(e.Exception.Message, "BAT Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        };
+        Application.Run(new Launcher(args));
+    }
+}
+class Launcher : Form {
+    static readonly Color Bg = Color.FromArgb(21,26,35), PanelBg = Color.FromArgb(32,40,53),
+        Fg = Color.FromArgb(237,242,250), Muted = Color.FromArgb(160,177,195),
+        Accent = Color.FromArgb(47,121,190), Green = Color.FromArgb(21,126,81);
+    readonly string configDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BATLauncher");
+    string ConfigFile { get { return Path.Combine(configDir,"settings.xml"); } }
+    Settings config;
+    List<string> files = new List<string>();
+    ListBox fileList = new ListBox();
+    FlowLayoutPanel buttons = new FlowLayoutPanel();
+    Label status = new Label(), count = new Label(), selected = new Label();
+    TextBox log = new TextBox();
+    Button run, edit, delete, clear, remove, addFiles, addFolder, newPreset, stop, showConsole;
+    readonly List<LauncherJob> running = new List<LauncherJob>();
+    readonly List<LauncherJob> history = new List<LauncherJob>();
+    JobWindow jobWindow;
+    int nextJobId = 1;
+    bool busy { get { return running.Count > 0; } }
+    TableLayoutPanel root, compactRoot;
+    Label compactDrop;
+    Button pin, collapse;
+    bool compact, restoreMaximized;
+    Size fullSize;
+    readonly Size normalMinimum = new Size(355, 600);
+    Preset active;
+    bool refreshingFiles;
+    bool updating;
+    ReleaseInfo latestRelease;
+    Button updateButton;
+    
+    string startupWarning = "";
+    public Launcher(string[] args) {
+        LoadSettings();
+        if(config.MenuRevision<2){UpgradePresets();config.MenuRevision=2;SaveSettings();}
+        if(config.MenuRevision<3){
+            config.Presets.Add(new Preset{Name="BeatSage BMAX（8画面）",Extensions=".mp3",Bmax=true});
+            config.MenuRevision=3;SaveSettings();
+        }
+        Text = "BAT Launcher";
+        BackColor = Bg; ForeColor = Fg; Font = new Font("Yu Gothic UI", 10F);
+        MinimumSize = normalMinimum; Size = new Size(config.Width,config.Height);
+        TopMost = config.Topmost; AllowDrop = true;
+        if(config.X!=-1 && Screen.AllScreens.Any(s=>s.WorkingArea.IntersectsWith(new Rectangle(config.X,config.Y,80,80)))) {
+            StartPosition=FormStartPosition.Manual; Location=new Point(config.X,config.Y);
+        } else StartPosition = FormStartPosition.CenterScreen;
+        root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=9,Padding=new Padding(12),BackColor=Bg};
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,77));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,34));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,210));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent,35));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,65));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent,30));
+        Controls.Add(root);
+        var top=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0),BackColor=Bg};
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,92));
+        top.Controls.Add(new Label{Text="BAT Launcher",AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Font.FontFamily,13,FontStyle.Bold)},0,0);
+        pin=Make("",delegate{TopMost=!TopMost;config.Topmost=TopMost;UpdatePin();SaveSettings();},36);pin.AutoSize=false;pin.Dock=DockStyle.Fill;top.Controls.Add(pin,1,0);UpdatePin();
+        collapse=Make("折りたたむ",delegate{SetCompact(true);},36);collapse.AutoSize=false;collapse.Dock=DockStyle.Fill;top.Controls.Add(collapse,2,0);
+        root.Controls.Add(top,0,0);
+        var drop=new Label{Text="ここへドラッグ＆ドロップ\nWAV / MP3 / ZIP / 動画 / フォルダ",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill,BackColor=Accent,Font=new Font(Font.FontFamily,12,FontStyle.Bold),Margin=new Padding(0,3,0,5)};
+        root.Controls.Add(drop,0,1);
+        var fileBar=Bar();count.AutoSize=true;count.Margin=new Padding(0,7,8,0);fileBar.Controls.Add(count);
+        addFiles=Make("＋ファイル",delegate{using(var d=new OpenFileDialog{Multiselect=true,Filter="すべてのファイル|*.*"})if(d.ShowDialog(this)==DialogResult.OK)Append(d.FileNames);},30);
+        addFolder=Make("＋フォルダ",delegate{using(var d=new FolderBrowserDialog())if(d.ShowDialog(this)==DialogResult.OK)Append(new[]{d.SelectedPath});},30);
+        fileBar.Controls.Add(addFiles);fileBar.Controls.Add(addFolder);root.Controls.Add(fileBar,0,2);
+        fileList.Dock=DockStyle.Fill;fileList.BackColor=PanelBg;fileList.ForeColor=Fg;fileList.BorderStyle=BorderStyle.None;fileList.SelectionMode=SelectionMode.MultiExtended;fileList.HorizontalScrollbar=true;fileList.IntegralHeight=false;root.Controls.Add(fileList,0,3);
+        FixFileListHeight();fileList.FontChanged+=delegate{FixFileListHeight();};Shown+=delegate{FixFileListHeight();};
+        var controls=Bar();remove=Make("選択解除",delegate{foreach(string p in fileList.SelectedItems.Cast<string>().ToArray())files.Remove(p);RefreshFiles();},34);
+        clear=Make("全クリア",delegate{files.Clear();RefreshFiles();},34);
+        newPreset=Make("＋処理登録",delegate{EditPreset(null);},34);
+        controls.Controls.Add(remove);controls.Controls.Add(clear);controls.Controls.Add(newPreset);root.Controls.Add(controls,0,4);
+        buttons.Dock=DockStyle.Fill;buttons.AutoScroll=true;buttons.WrapContents=false;buttons.FlowDirection=FlowDirection.TopDown;buttons.BackColor=PanelBg;root.Controls.Add(buttons,0,5);
+        buttons.SizeChanged+=delegate{SizeButtons();};
+        var bottom=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=2,Margin=new Padding(0)};
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,48));bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,26));bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,26));
+        selected.Dock=DockStyle.Fill;selected.AutoEllipsis=true;selected.ForeColor=Muted;bottom.Controls.Add(selected,0,0);bottom.SetColumnSpan(selected,3);
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute,24));bottom.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        run=Make("処理開始",delegate{StartRun();},38);run.BackColor=Green;run.Dock=DockStyle.Fill;
+        edit=Make("設定",delegate{if(active!=null)EditPreset(active);},38);edit.Dock=DockStyle.Fill;
+        delete=Make("登録削除",delegate{DeletePreset();},38);delete.Dock=DockStyle.Fill;
+        bottom.Controls.Add(run,0,1);bottom.Controls.Add(edit,1,1);bottom.Controls.Add(delete,2,1);root.Controls.Add(bottom,0,6);
+        var statBar=Bar();status.AutoSize=true;status.ForeColor=Muted;status.Margin=new Padding(0,7,5,0);statBar.Controls.Add(status);
+        stop=Make("ジョブ一覧",delegate{ShowJobs();},28);statBar.Controls.Add(stop);
+        showConsole=Make("操作パネル",delegate{ShowJobs();},28);showConsole.Visible=false;statBar.Controls.Add(showConsole);
+        updateButton=Make("更新",delegate{CheckUpdate(true);},28);statBar.Controls.Add(updateButton);root.Controls.Add(statBar,0,7);
+        log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=PanelBg;log.ForeColor=Fg;log.BorderStyle=BorderStyle.None;log.Font=new Font("Yu Gothic UI",9F);root.Controls.Add(log,0,8);
+        compactRoot=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Padding=new Padding(6),BackColor=Bg,Visible=false};
+        compactRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));compactRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,104));
+        compactDrop=new Label{Dock=DockStyle.Fill,BackColor=Accent,ForeColor=Fg,TextAlign=ContentAlignment.MiddleCenter,Font=new Font(Font.FontFamily,11,FontStyle.Bold),Margin=new Padding(0,0,4,0)};
+        compactRoot.Controls.Add(compactDrop,0,0);
+        var expand=Make("元に戻す",delegate{SetCompact(false);},42);expand.AutoSize=false;expand.Dock=DockStyle.Fill;expand.Margin=new Padding(0);compactRoot.Controls.Add(expand,1,0);
+        Controls.Add(compactRoot);BindDrop(this);
+        fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
+        Shown+=delegate{CheckUpdate(false);};
+        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;config.Width=compact?fullSize.Width:Width;config.Height=compact?fullSize.Height:Height;}SaveSettings();};
+        if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
+        RefreshFiles();Append(args.Where(p=>File.Exists(p)||Directory.Exists(p)));
+    }
+    void FixFileListHeight(){
+        if(root!=null&&root.RowStyles.Count>3)root.RowStyles[3].Height=fileList.ItemHeight*10+SystemInformation.HorizontalScrollBarHeight+fileList.Margin.Vertical+2;
+    }
+    void UpdatePin(){pin.Text=TopMost?"最前面 ON":"最前面 OFF";pin.BackColor=TopMost?Accent:PanelBg;}
+    void SetCompact(bool value){
+        if(value==compact)return;
+        SuspendLayout();
+        try{
+            if(value){
+                restoreMaximized=WindowState==FormWindowState.Maximized;
+                if(restoreMaximized)WindowState=FormWindowState.Normal;
+                fullSize=Size;
+                compact=true;TopMost=true;config.Topmost=true;UpdatePin();
+                root.Visible=false;compactRoot.Visible=true;compactRoot.BringToFront();
+                MinimumSize=System.Drawing.Size.Empty;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
+                Size=new Size(fullSize.Width,52+Height-ClientSize.Height);
+                UpdateCompactText();SaveSettings();
+            }else{
+                compact=false;compactRoot.Visible=false;
+                FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;MinimumSize=normalMinimum;
+                Size=fullSize;root.Visible=true;root.BringToFront();FixFileListHeight();
+                if(restoreMaximized)WindowState=FormWindowState.Maximized;
+                else{var area=Screen.FromControl(this).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Math.Min(Width,area.Width))),Math.Max(area.Top,Math.Min(Top,area.Bottom-Math.Min(Height,area.Height))));}
+            }
+        }finally{ResumeLayout(true);}
+    }
+    void UpdateCompactText(){if(compactDrop!=null)compactDrop.Text=busy?"実行中 "+running.Count+"ジョブ · "+files.Count+"件":"ここへドラッグ＆ドロップ · "+files.Count+"件";}
+    void LoadSettings(){
+        try{if(File.Exists(ConfigFile))using(var f=File.OpenRead(ConfigFile))config=(Settings)new XmlSerializer(typeof(Settings)).Deserialize(f);}
+        catch(Exception e){startupWarning="設定読み込み失敗: "+e.Message+" (元の設定はバックアップします)";try{File.Copy(ConfigFile,ConfigFile+".broken-"+DateTime.Now.ToString("yyyyMMddHHmmss"),false);}catch{}}
+        if(config==null){config=new Settings();config.Presets.Add(new Preset{Name="WAV → MP3変換",Extensions=".wav"});config.Presets.Add(new Preset{Name="AviUtl2 プロジェクト生成",Extensions=".mp3"});}
+    }
+    void UpgradePresets(){
+        string[] names={"Beat Saber 初期設定・位置水平修正","Beat Saber Expert生成・方向修正・採点・ライティング","YouTube 春夏秋冬 (A)","YouTube 音藝 (B)","YouTube 動画 (C)"};
+        string[] bats={"1. 初期設定・位置水平修正 [Beatmap Analysis System].bat","2. Expert 生成・方向修正・採点・ライティング.bat","YouTube_Upload_春夏秋冬.bat","YouTube_Upload_音藝.bat","YouTube_Upload_動画.bat"};
+        var dirs=config.Presets.Where(x=>!String.IsNullOrWhiteSpace(x.Bat)).Select(x=>Path.GetDirectoryName(x.Bat)).Where(x=>!String.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        // Empty legacy placeholders can be replaced; preserve every configured custom preset.
+        config.Presets.RemoveAll(x=>String.IsNullOrWhiteSpace(x.Bat)&&(x.Name=="Beat Saber 譜面処理"||x.Name=="YouTube アップロード"));
+        for(int i=0;i<names.Length;i++){
+            var existing=config.Presets.FirstOrDefault(x=>String.Equals(Path.GetFileName(x.Bat),bats[i],StringComparison.OrdinalIgnoreCase)||x.Name==names[i]);
+            if(existing!=null){
+                if(existing.Name=="Beat Saber 譜面処理"||existing.Name=="YouTube アップロード"){existing.Name=names[i];existing.Extensions=i<2?"folder":".mp4,.mkv,.avi,.mov,.webm";}
+                continue;
+            }
+            var paths=dirs.Select(d=>Path.Combine(d,bats[i])).Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            config.Presets.Add(new Preset{Name=names[i],Extensions=i<2?"folder":".mp4,.mkv,.avi,.mov,.webm",Bat=paths.Length==1?paths[0]:""});
+        }
+    }
+    void SaveSettings(){try{Directory.CreateDirectory(configDir);string tmp=ConfigFile+".tmp";using(var f=File.Create(tmp))new XmlSerializer(typeof(Settings)).Serialize(f,config);if(File.Exists(ConfigFile))File.Replace(tmp,ConfigFile,ConfigFile+".bak",true);else File.Move(tmp,ConfigFile);}catch(Exception e){MessageBox.Show(this,"設定保存失敗: "+e.Message);}}
+    FlowLayoutPanel Bar(){return new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(0),BackColor=Bg};}
+    Button Make(string t,Action a,int h){var b=new Button{Text=t,Height=h,AutoSize=true,FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=Color.FromArgb(65,80,98);b.Click+=delegate{a();};return b;}
+    void BindDrop(Control c){c.AllowDrop=true;c.DragEnter+=DragCheck;c.DragOver+=DragCheck;c.DragDrop+=delegate(object s,DragEventArgs e){if(e.Data.GetDataPresent(DataFormats.FileDrop)){var p=e.Data.GetData(DataFormats.FileDrop) as string[];if(p!=null)Append(p);}};foreach(Control x in c.Controls)BindDrop(x);}
+    void DragCheck(object s,DragEventArgs e){e.Effect=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;}
+    void Append(IEnumerable<string> paths){bool valid=false;foreach(string p in paths)if(File.Exists(p)||Directory.Exists(p)){valid=true;if(!files.Contains(p,StringComparer.OrdinalIgnoreCase))files.Add(p);}RefreshFiles();if(compact&&valid)SetCompact(false);}
+    bool Matches(Preset p,string f){var ex=(p.Extensions??"*").Split(new[]{',',';',' '},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.ToLowerInvariant()).ToArray();if(ex.Length==0||ex.Contains("*")||ex.Contains("*.*"))return true;if(Directory.Exists(f))return ex.Contains("folder");string ext=Path.GetExtension(f).ToLowerInvariant();return ex.Any(x=>x==ext||"."+x==ext||x=="*"+ext);}
+    // Snapshot only selected rows; an empty selection retains the original all-files behavior.
+    string[] TargetInputs(){
+        var chosen=fileList.SelectedItems.Cast<string>().ToArray();
+        return chosen.Length>0?chosen:files.ToArray();
+    }
+    void RefreshFiles(){
+        var chosen=new HashSet<string>(fileList.SelectedItems.Cast<string>(),StringComparer.OrdinalIgnoreCase);
+        refreshingFiles=true;
+        fileList.BeginUpdate();
+        try{
+            fileList.Items.Clear();fileList.Items.AddRange(files.Cast<object>().ToArray());
+            for(int i=0;i<fileList.Items.Count;i++)if(chosen.Contains((string)fileList.Items[i]))fileList.SetSelected(i,true);
+        }finally{fileList.EndUpdate();refreshingFiles=false;}
+        var inputs=TargetInputs();
+        if(active==null||!inputs.All(x=>Matches(active,x)))active=config.Presets.FirstOrDefault(p=>inputs.Length>0&&inputs.All(x=>Matches(p,x)));
+        RebuildButtons();UpdateState();
+    }
+    void RebuildButtons(){foreach(Control c in buttons.Controls.Cast<Control>().ToArray())c.Dispose();buttons.Controls.Clear();foreach(var p in config.Presets){Preset item=p;bool ok=TargetInputs().All(x=>Matches(item,x));var b=Make(item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):String.IsNullOrEmpty(item.Bat))?"  [未設定]":""),delegate{active=item;RebuildButtons();UpdateState();},43);b.AutoSize=false;b.TextAlign=ContentAlignment.MiddleLeft;b.BackColor=active==item?Accent:PanelBg;b.ForeColor=ok?Fg:Muted;b.Tag=item;b.Enabled=true;buttons.Controls.Add(b);BindDrop(b);}SizeButtons();}
+    void SizeButtons(){foreach(Control c in buttons.Controls)c.Width=Math.Max(100,buttons.ClientSize.Width-23);}
+    void ShowJobs(){
+        if(jobWindow==null||jobWindow.IsDisposed)jobWindow=new JobWindow(history);
+        jobWindow.Show();jobWindow.WindowState=FormWindowState.Normal;jobWindow.Activate();
+    }
+    void UpdateState(){
+        selected.Text=active==null?"処理を選択":active.Name+"   "+(active.Bmax?"BMAX":active.Automatic?"自動入力":"コンソール表示");
+        var inputs=TargetInputs();
+        count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
+        run.Text="処理開始"+(inputs.Length>0?" ("+inputs.Length+"件)":"");
+        foreach(Control c in buttons.Controls){var p=c.Tag as Preset;if(p!=null)c.ForeColor=inputs.All(x=>Matches(p,x))?Fg:Muted;}
+        if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
+        run.Enabled=inputs.Length>0&&active!=null&&!updating;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax;
+        clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
+        status.Text=busy?"実行中 "+running.Count+"件":"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
+    }
+    bool Available(Preset p,string[] inputs){
+        foreach(var j in running){
+            if(!p.Bmax&&!j.Preset.Bmax&&JobPaths.Overlap(p.Bat,j.Preset.Bat)){
+                MessageBox.Show(this,"同じBATの実行中です。設定や出力の競合を避けるため終了後に実行してください。");return false;
+            }
+            if(inputs.Any(f=>j.Inputs.Any(g=>JobPaths.Overlap(f,g)))){
+                MessageBox.Show(this,"実行中のジョブとファイルまたは親子フォルダが重複しています。");return false;
+            }
+        }
+        return true;
+    }
+    LauncherJob BeginJob(Preset p,string[] inputs){
+        var j=new LauncherJob{Id=nextJobId++,Preset=p,Inputs=inputs,Status="開始",Running=true};
+        running.Add(j);history.Add(j);UpdateState();JobLog(j,"開始 / "+inputs.Length+"件");return j;
+    }
+    void EndJob(LauncherJob j,string result){
+        j.Status=result;j.Running=false;running.Remove(j);UpdateState();JobLog(j,result);
+    }
+    void JobLog(LauncherJob j,string message){WriteLog("#"+j.Id+" "+j.Preset.Name+": "+message);}
+    void ConfigureBmax(){
+        using(var d=new Form{Text="BMAX 共有キュー設定",Width=560,Height=180,StartPosition=FormStartPosition.CenterParent,TopMost=true}){
+            var t=new TextBox{Text=config.BmaxQueue,Dock=DockStyle.Top};
+            var label=new Label{Text="BMAX Agentと共通の共有フォルダ（UNCパス）",Dock=DockStyle.Top,Height=35};
+            var save=new Button{Text="保存",Dock=DockStyle.Bottom,Height=40,DialogResult=DialogResult.OK};
+            d.Controls.Add(t);d.Controls.Add(label);d.Controls.Add(save);d.AcceptButton=save;
+            if(d.ShowDialog(this)==DialogResult.OK){string path=t.Text.Trim().Trim('"');if(!path.StartsWith(@"\\")||path.Split(new[]{'\\'},StringSplitOptions.RemoveEmptyEntries).Length<2){MessageBox.Show(this,"UNC形式の共有パスを指定してください。");return;}config.BmaxQueue=path;SaveSettings();RebuildButtons();UpdateState();}
+        }
+    }
+    void WriteLog(string s){if(IsDisposed)return;if(InvokeRequired){try{BeginInvoke(new Action<string>(WriteLog),s);}catch{}return;}if(log.TextLength>45000)log.Text=log.Text.Substring(log.TextLength-30000);log.AppendText("["+DateTime.Now.ToString("HH:mm:ss")+"] "+s+Environment.NewLine);}
+    void EditPreset(Preset p){if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else config.Presets[config.Presets.IndexOf(p)]=n;active=n;
+        if(p!=null&&String.IsNullOrEmpty(p.Bat)&&!String.IsNullOrEmpty(n.Bat)&&(p.Extensions==".wav"||p.Extensions==".mp3")){var other=config.Presets.FirstOrDefault(x=>x!=n&&!x.Bmax&&String.IsNullOrEmpty(x.Bat)&&x.Extensions==(p.Extensions==".wav"?".mp3":".wav"));if(other!=null&&MessageBox.Show(this,"WAV変換とMP3プロジェクト生成に同じBATを登録しますか？","共通BAT",MessageBoxButtons.YesNo)==DialogResult.Yes)other.Bat=n.Bat;}
+        SaveSettings();RebuildButtons();UpdateState();}}
+    void DeletePreset(){if(active==null)return;if(active.Bmax){MessageBox.Show(this,"BMAX組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
+    static string[] Lines(string s){return (s??"").Replace("\r","").Split('\n').Where(x=>x.Length>0).ToArray();}
+    static bool ValidArgument(string s){return s.IndexOfAny(new[]{'"','\r','\n','\0'})<0;}
+    async void CheckUpdate(bool interactive){
+        if(updating||(interactive&&busy))return;
+        string staged=null;
+        if(interactive){updating=true;UpdateState();}
+        try{
+            var release=await System.Threading.Tasks.Task.Run<ReleaseInfo>(OnlineUpdate.Check);
+            if(IsDisposed)return;
+            latestRelease=release;UpdateState();
+            if(!interactive){if(OnlineUpdate.IsNewer(release))WriteLog("最新版 "+release.Version+" が利用できます。");return;}
+            if(!OnlineUpdate.IsNewer(release)){MessageBox.Show(this,"最新版です: "+OnlineUpdate.CurrentVersion);return;}
+            if(MessageBox.Show(this,OnlineUpdate.CurrentVersion+" → "+release.Version+"\n更新して再起動しますか？ 登録済みの設定は保持されます。現在のファイル一覧は再起動時にクリアされます。","オンライン更新",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            staged=await System.Threading.Tasks.Task.Run<string>(delegate{return OnlineUpdate.Stage(release);});
+            if(busy)throw new InvalidOperationException("ジョブ実行中は更新できません。");
+            OnlineUpdate.StartHelper(staged,release.LauncherHash);staged=null;
+            updating=false;Close();
+        }catch(Exception ex){if(!IsDisposed&&interactive)MessageBox.Show(this,"更新できません: "+ex.Message);}
+        finally{if(staged!=null)OnlineUpdate.TryDelete(staged);if(interactive)updating=false;if(!IsDisposed)UpdateState();}
+    }
+    async void StartRun(){
+        if(active==null||updating)return;
+        var inputs=TargetInputs();
+        if(inputs.Length==0)return;
+        if(active.Bmax){StartBmax(active,inputs);return;}
+        if(String.IsNullOrWhiteSpace(active.Bat)){EditPreset(active);return;}
+        Preset p=active;
+        if(!File.Exists(p.Bat)||!(p.Bat.EndsWith(".bat",StringComparison.OrdinalIgnoreCase)||p.Bat.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase))){MessageBox.Show(this,"BAT/CMDのパスを設定し直してください。");return;}
+        if(!inputs.All(f=>Matches(p,f))){MessageBox.Show(this,"選択した処理に対象外ファイルが含まれています。\n対象拡張子: "+p.Extensions);return;}
+        if(inputs.Any(f=>!File.Exists(f)&&!Directory.Exists(f))){MessageBox.Show(this,"存在しないファイルがあります。再登録してください。");return;}
+        if(!Available(p,inputs))return;
+        var jobs=p.PerFile?inputs.Select(f=>new[]{f}).ToArray():new[]{inputs};
+        string wd=String.IsNullOrWhiteSpace(p.WorkingDirectory)?Path.GetDirectoryName(p.Bat):p.WorkingDirectory;
+        if(!Directory.Exists(wd)){MessageBox.Show(this,"作業フォルダが存在しません。");return;}
+        foreach(var job in jobs){var argv=Lines(p.Before).Concat(job).Concat(Lines(p.After)).ToArray();if(!ValidArgument(p.Bat)||argv.Any(x=>!ValidArgument(x))){MessageBox.Show(this,"引数に使用できない引用符または改行が含まれています。");return;}if(p.Bat.Length+argv.Sum(x=>x.Length+3)+64>7900){MessageBox.Show(this,"BATのコマンド長上限に達します。対象を分割するか「1件ずつ実行」を設定してください。");return;}}
+        if(p.Name.StartsWith("YouTube",StringComparison.OrdinalIgnoreCase)||Path.GetFileName(p.Bat).StartsWith("YouTube_Upload_",StringComparison.OrdinalIgnoreCase)){
+            if(MessageBox.Show(this,"アップロード先："+p.Name+"\nBAT: "+Path.GetFileName(p.Bat)+"\n対象："+inputs.Length+"件\nこのアカウントで開始しますか？","アップロード先確認",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        }
+        var state=BeginJob(p,inputs);
+        int done=0;bool error=false;
+        try{foreach(var batch in jobs){
+            if(state.Stop)break;
+            state.Status="実行中 "+done+" / "+inputs.Length;
+            int code=await Execute(state,p,wd,batch);
+            if(code!=0){JobLog(state,"終了コード "+code+"。以降の処理は停止しました。");error=true;break;}
+            done+=batch.Length;state.Status="完了 "+done+" / "+inputs.Length;JobLog(state,state.Status);
+        }}
+        catch(Exception e){error=true;JobLog(state,"エラー: "+e.Message);}
+        finally{EndJob(state,error?"エラー／要確認":state.Stop?"停止 "+done+"件":"処理終了 "+done+"件");}
+    }
+    async void StartBmax(Preset p,string[] inputs){
+        if(String.IsNullOrWhiteSpace(config.BmaxQueue)){ConfigureBmax();return;}
+        if(inputs.Any(f=>!File.Exists(f)||!Matches(p,f))){MessageBox.Show(this,"MP3ファイルのみ選択してください。");return;}
+        if(!Available(p,inputs))return;
+        var j=BeginJob(p,inputs);string queue=config.BmaxQueue;
+        try{
+            string result=await BmaxClient.Run(j,queue,delegate(string msg){JobLog(j,msg);});
+            EndJob(j,result);
+        }catch(Exception ex){EndJob(j,"BMAX エラー: "+ex.Message);}
+    }
+    async System.Threading.Tasks.Task<int> Execute(LauncherJob state,Preset p,string wd,string[] job){
+        var argv=Lines(p.Before).Concat(job).Concat(Lines(p.After)).ToArray();
+        // cmd expands each environment placeholder once. Quoted paths preserve spaces and shell metacharacters.
+        var start=new ProcessStartInfo{FileName=Environment.GetEnvironmentVariable("ComSpec")??"cmd.exe",WorkingDirectory=wd,UseShellExecute=false,CreateNoWindow=p.Automatic,RedirectStandardInput=p.Automatic,RedirectStandardOutput=p.Automatic,RedirectStandardError=p.Automatic};
+        start.EnvironmentVariables["BL_BATCH"]=p.Bat;
+        var parts=new List<string>(); for(int i=0;i<argv.Length;i++){string key="BL_ARG_"+i;start.EnvironmentVariables[key]=argv[i];parts.Add("\"%"+key+"%\"");}
+        start.Arguments="/d /v:off /s /c \"\"%BL_BATCH%\" "+String.Join(" ",parts)+"\"";
+        if(start.Arguments.Length>7900)throw new InvalidOperationException("コマンド長上限に達しました。");
+        if(p.Automatic){var enc=Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);start.StandardOutputEncoding=enc;start.StandardErrorEncoding=enc;}
+        using(var process=new Process{StartInfo=start}){
+            if(p.Automatic){process.OutputDataReceived+=delegate(object s,DataReceivedEventArgs e){if(e.Data!=null)JobLog(state,e.Data);};process.ErrorDataReceived+=delegate(object s,DataReceivedEventArgs e){if(e.Data!=null)JobLog(state,"stderr: "+e.Data);};}
+            process.Start();
+            if(p.Automatic){process.BeginOutputReadLine();process.BeginErrorReadLine();try{if(!String.IsNullOrEmpty(p.Input))process.StandardInput.Write(p.Input.Replace("\r","").Replace("\n","\r\n").TrimEnd('\r','\n')+"\r\n");process.StandardInput.Close();}catch(IOException){JobLog(state,"標準入力が早期に閉じられました。");}}
+            ConsolePanel console=null;
+            try{
+                if(!p.Automatic){console=new ConsolePanel(process,"#"+state.Id+" "+p.Name);state.Console=console;console.Show();UpdateState();}
+                return await System.Threading.Tasks.Task.Run<int>(delegate{process.WaitForExit();return process.ExitCode;});
+            }finally{
+                if(console!=null&&!console.IsDisposed){console.Finish();console.Dispose();}
+                state.Console=null;UpdateState();
+            }
+        }
+    }
+}
+class PresetDialog:Form{
+    public Preset Result;
+    TextBox name,bat,ext,dir,before,after,input;
+    CheckBox automatic,perFile;
+    public PresetDialog(Preset p,Color fg,Color bg,Color panel){
+        Text="処理設定";Font=new Font("Yu Gothic UI",10F);BackColor=bg;ForeColor=fg;Size=new Size(525,710);MinimumSize=new Size(410,480);StartPosition=FormStartPosition.CenterParent;TopMost=true;
+        var body=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(12)};Controls.Add(body);
+        name=Field(body,"ボタン名",p.Name,false,panel,fg);
+        bat=Field(body,"BAT/CMDの絶対パス",p.Bat,false,panel,fg);
+        var browse=new Button{Text="BATを参照…",AutoSize=true,Height=34};browse.Click+=delegate{using(var d=new OpenFileDialog{Filter="BAT / CMD|*.bat;*.cmd"})if(d.ShowDialog(this)==DialogResult.OK)bat.Text=d.FileName;};body.Controls.Add(browse);
+        ext=Field(body,"対象拡張子（例 .wav,.mp3 / folder / *）",p.Extensions,false,panel,fg);
+        dir=Field(body,"作業フォルダ（空欄＝BATのフォルダ）",p.WorkingDirectory,false,panel,fg);
+        before=Field(body,"ファイルより前に渡す引数（1行＝1引数）",p.Before,true,panel,fg);
+        after=Field(body,"ファイルより後に渡す引数（1行＝1引数）",p.After,true,panel,fg);
+        automatic=new CheckBox{Text="自動入力モード（コンソール非表示、ログ取得）",Checked=p.Automatic,AutoSize=true};body.Controls.Add(automatic);
+        input=Field(body,"自動入力する回答（例：1、次の行に2）",p.Input,true,panel,fg);
+        input.Enabled=automatic.Checked;automatic.CheckedChanged+=delegate{input.Enabled=automatic.Checked;};
+        perFile=new CheckBox{Text="1件ずつ順番に実行（既定は全件まとめて渡す）",Checked=p.PerFile,AutoSize=true};body.Controls.Add(perFile);
+        var save=new Button{Text="保存",Width=200,Height=40};save.Click+=delegate{
+            if(String.IsNullOrWhiteSpace(name.Text)){MessageBox.Show(this,"名前を入力してください。");return;}
+            string b=bat.Text.Trim().Trim('"');if(b.Length>0&&(!File.Exists(b)||!(b.EndsWith(".bat",StringComparison.OrdinalIgnoreCase)||b.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase)))){MessageBox.Show(this,"有効なBAT/CMDを選んでください。");return;}
+            Result=new Preset{Name=name.Text.Trim(),Bat=b,Extensions=ext.Text.Trim(),WorkingDirectory=dir.Text.Trim().Trim('"'),Before=before.Text,After=after.Text,Input=input.Text,Automatic=automatic.Checked,PerFile=perFile.Checked};DialogResult=DialogResult.OK;Close();
+        };body.Controls.Add(save);body.SizeChanged+=delegate{foreach(Control c in body.Controls)if(c is TextBox)c.Width=Math.Max(180,body.ClientSize.Width-45);};
+    }
+    TextBox Field(FlowLayoutPanel body,string label,string value,bool multi,Color panel,Color fg){body.Controls.Add(new Label{Text=label,AutoSize=true,Margin=new Padding(0,7,0,0)});var t=new TextBox{Text=value??"",Width=455,Height=multi?54:28,Multiline=multi,ScrollBars=multi?ScrollBars.Vertical:ScrollBars.None,BackColor=panel,ForeColor=fg};body.Controls.Add(t);return t;}
+}

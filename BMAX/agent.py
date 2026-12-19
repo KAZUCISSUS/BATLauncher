@@ -1,0 +1,419 @@
+"""BMAX BeatSage worker. Only consumes ready jobs in the configured private SMB queue."""
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import tempfile
+import threading
+import time
+import uuid
+import zipfile
+
+URL = "https://beatsage.com/"
+HERE = Path(__file__).resolve().parent
+LOCAL = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "BATLauncher" / "BMAX"
+DIFFICULTIES = {"Normal": False, "Hard": False, "Expert": False, "Expert+": True}
+MODES = {"Standard": True, "No Arrows": False, "One Saber": False, "90 Degrees": False, "360 Degrees": False}
+EVENTS = {"Bombs": False, "Dot Blocks": False, "Obstacles": False, "Dynamic Light Show": False}
+TERMINAL = "result.txt"
+EXTRACT_LOCK = threading.Lock()
+
+
+def atomic_text(path, value):
+    tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        tmp.write_text(str(value), encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(.1)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def archive_name(name):
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(name).stem).strip(" .")[:120]
+    if not name or re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", name, re.I):
+        name = "_" + (name or "BeatSage")
+    return name
+
+
+def extract_archive(zippath, target, name):
+    with EXTRACT_LOCK:
+        return _extract_archive(zippath, target, name)
+
+def _extract_archive(zippath, target, name):
+    """Validate all entries; extract into a staging folder, then publish non-destructively."""
+    target = Path(target)
+    if not target.is_dir():
+        raise ValueError("解凍先が存在しません: " + str(target))
+    staging = Path(tempfile.mkdtemp(prefix=".beatsage-", dir=target))
+    try:
+        seen = set()
+        with zipfile.ZipFile(zippath) as z:
+            entries = z.infolist()
+            if len(entries) > 5000 or sum(i.file_size for i in entries) > 2 * 1024**3:
+                raise ValueError("ZIPが安全上限を超えています")
+            for i in entries:
+                raw = i.filename.replace("\\", "/")
+                parts = raw.rstrip("/").split("/")
+                if any(not p or p in (".", "..") or re.search(r'[<>:"|?*\x00-\x1f]', p)
+                       or p.endswith((" ", ".")) or re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", p, re.I)
+                       for p in parts) or stat.S_ISLNK(i.external_attr >> 16):
+                    raise ValueError("危険なZIPのパス: " + raw)
+                key = "/".join(parts).casefold()
+                if key in seen:
+                    raise ValueError("ZIP内の重複パス: " + raw)
+                seen.add(key)
+                dest = staging.joinpath(*parts)
+                if i.is_dir():
+                    dest.mkdir(parents=True, exist_ok=True)
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(i) as src, dest.open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
+        infos = [p for p in staging.rglob("*") if p.is_file() and p.name.lower() == "info.dat"]
+        if len(infos) != 1:
+            raise ValueError("ZIP内のInfo.datが1個ではありません")
+        root = infos[0].parent
+        base = archive_name(name)
+        for index in range(1, 10000):
+            final = target / (base if index == 1 else base + " (" + str(index) + ")")
+            if final.exists():
+                continue
+            # On Windows rename refuses existing target; the agent is single-instance.
+            try:
+                root.rename(final)
+                return str(final)
+            except FileExistsError:
+                continue
+        raise ValueError("解凍先の連番上限")
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def pending_items(queue):
+    for job in sorted(queue.glob("job-*")):
+        if not job.is_dir() or not (job / "ready").is_file():
+            continue
+        for item in sorted(job.iterdir()):
+            if item.is_dir() and re.fullmatch(r"\d{6}", item.name) and not (item / TERMINAL).exists():
+                yield job, item
+
+
+def claim_item(job, item):
+    if (job / "cancel").exists():
+        atomic_text(item / TERMINAL, "CANCELED\n未開始分を停止")
+        return False
+    try:
+        (item / "claim").mkdir()
+        return True
+    except FileExistsError:
+        # Never resubmit an uncertain previous generation automatically.
+        atomic_text(item / TERMINAL, "ERROR\n前回中断。再生成前にZIPと解凍先を確認してください")
+        return False
+
+
+async def heartbeat(queue):
+    while True:
+        try:
+            atomic_text(queue / "agent-heartbeat.txt", time.strftime("%Y-%m-%d %H:%M:%S"))
+        except OSError as e:
+            print("Heartbeat:", e, flush=True)
+        await asyncio.sleep(10)
+
+
+async def unique(loc, name):
+    if await loc.count() != 1:
+        raise RuntimeError("画面の要素を一意に特定できません: " + name)
+    return loc
+
+
+async def find_checkbox(page, label):
+    # Text suffixes such as (🧪) are allowed only for the listed controls.
+    regex = re.compile(r"^\s*" + re.escape(label) + r"(?:\s*\([^)]*\))?\s*$", re.I)
+    loc = page.get_by_role("checkbox", name=regex)
+    if await loc.count() == 0:
+        loc = page.get_by_label(regex)
+    return await unique(loc, label)
+
+
+async def check_control(page, label, wanted):
+    from playwright.async_api import expect
+    loc = await find_checkbox(page, label)
+    if await loc.is_checked() != wanted:
+        if not await loc.is_enabled():
+            raise RuntimeError("設定変更できません: " + label)
+        # BeatSage's decorative span.check intercepts physical pointer clicks.
+        # Activate only the uniquely resolved native input; do not write .checked
+        # directly, so normal click/input/change handlers still run.
+        await loc.evaluate("""(el) => {
+            if (!(el instanceof HTMLInputElement) || el.type !== 'checkbox' || el.matches(':disabled'))
+                throw new Error('Not an enabled native checkbox');
+            el.click();
+        }""")
+    try:
+        await expect(loc).to_be_checked(checked=wanted, timeout=5000)
+    except AssertionError as exc:
+        raise RuntimeError("設定値の確認失敗: " + label) from exc
+
+
+async def choose_option(page, label, value):
+    # Select matching option by exact rendered label, not ordinal position.
+    regex = re.compile(r"^\s*" + re.escape(value) + r"\s*$", re.I)
+    selects = page.locator("select")
+    matches = []
+    for select in await selects.all():
+        options = await select.locator("option").all_text_contents()
+        for opt in options:
+            if regex.fullmatch(opt):
+                matches.append((select, opt))
+    if len(matches) != 1:
+        raise RuntimeError("設定候補が一意ではありません: " + label + " = " + value)
+    select, opt = matches[0]
+    await select.select_option(label=opt)
+    actual = await select.locator("option:checked").text_content()
+    if not regex.fullmatch(actual or ""):
+        raise RuntimeError("設定値の確認失敗: " + label)
+
+
+async def configure(page):
+    for controls in (DIFFICULTIES, MODES, EVENTS):
+        # Enable required choices first; a site may require at least one choice.
+        for label, wanted in sorted(controls.items(), key=lambda item: not item[1]):
+            await check_control(page, label, wanted)
+    await choose_option(page, "Environment", "Origins")
+    await choose_option(page, "Model Version", "V2-Flow")
+    # Confirm all final states again in case selecting one option changes another.
+    for controls in (DIFFICULTIES, MODES, EVENTS):
+        for label, wanted in controls.items():
+            loc = await find_checkbox(page, label)
+            if await loc.is_checked() != wanted:
+                raise RuntimeError("最終設定値の確認失敗: " + label)
+
+
+async def prepare(page, source=None):
+    await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+    upload = page.locator("input[type=file]")
+    await upload.first.wait_for(state="attached", timeout=30000)
+    await unique(upload, "Audio upload")
+    if source is not None:
+        await upload.set_input_files(str(source))
+    await configure(page)
+
+
+async def generate(page, source, item, output, timeout):
+    await prepare(page, source)
+    # Match only an explicit, unique Generate/Download control; refuse ambiguous pages.
+    pattern = re.compile(r"^\s*(?:Generate(?:\s+(?:Level|Map|Beatmap|Beat Saber Level|Song))?|Slash to Download!?|Download(?:\s+(?:Level|Map|Beatmap))?)\s*$", re.I)
+    button = page.get_by_role("button", name=pattern)
+    if await button.count() == 0:
+        button = page.get_by_text(pattern, exact=True)
+    button = await unique(button, "Generate/Download")
+    await button.wait_for(state="visible", timeout=30000)
+    if (item.parent / "cancel").exists():
+        atomic_text(item / TERMINAL, "CANCELED\n生成送信前に停止")
+        return
+    atomic_text(item / "status.txt", "生成・ダウンロード待ち")
+    # Never click generate twice. If there is a separate Download button, click it only
+    # when it appears after explicit Generate and only if no download event arrived.
+    event = asyncio.get_running_loop().create_future()
+    def on_download(download):
+        if not event.done():
+            event.set_result(download)
+    page.on("download", on_download)
+    started = time.monotonic()
+    try:
+        original = (await button.text_content() or "").strip()
+        await button.click(timeout=30000)
+        clicked_download = False
+        while not event.done():
+            if time.monotonic() - started > timeout:
+                raise TimeoutError("生成/ZIP待機タイムアウト（自動再生成なし）")
+            if re.search("generate", original, re.I) and not clicked_download:
+                download_button = page.get_by_role("button", name=re.compile(r"^\s*Download(?:\s+(?:Level|Map|Beatmap|ZIP))?\s*$", re.I))
+                if await download_button.count() == 1 and await download_button.is_visible() and await download_button.is_enabled():
+                    await download_button.click(timeout=30000)
+                    clicked_download = True
+            await asyncio.sleep(1)
+        download = event.result()
+        if not download.suggested_filename.lower().endswith(".zip"):
+            raise RuntimeError("ZIP以外のダウンロードを検出しました")
+        zipname = archive_name(download.suggested_filename) + ".zip"
+        zip_path = item / zipname
+        await asyncio.wait_for(download.save_as(str(zip_path)), timeout=180)
+        atomic_text(item / "status.txt", "書庫別解凍中")
+        final = await asyncio.to_thread(extract_archive, zip_path, output, zipname)
+        atomic_text(item / TERMINAL, "OK\n" + final)
+    finally:
+        page.remove_listener("download", on_download)
+
+
+async def browser_pages(pw, config):
+    endpoint = config.get("cdp_endpoint", "").strip()
+    if endpoint:
+        if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):\d+", endpoint):
+            raise ValueError("CDPはローカルホストのみ指定可能")
+        browser = await pw.chromium.connect_over_cdp(endpoint)
+        pages = [p for c in browser.contexts for p in c.pages if p.url.startswith(URL)]
+        if len(pages) < config["slots"]:
+            raise RuntimeError("CDP接続したEdgeにBeatSageページが必要数ありません")
+        return browser, pages[:config["slots"]], False
+    # One independent Edge application window per slot, no alteration of existing Edge profile.
+    browser = await pw.chromium.launch(channel="msedge", headless=False)
+    pages = []
+    for _ in range(config["slots"]):
+        ctx = await browser.new_context(accept_downloads=True, no_viewport=True)
+        pages.append(await ctx.new_page())
+    # Tile dedicated windows on the primary work area; existing CDP windows are untouched.
+    for i, page in enumerate(pages):
+        try:
+            cdp = await page.context.new_cdp_session(page)
+            screen = await page.evaluate("() => ({w:screen.availWidth,h:screen.availHeight,x:screen.availLeft||0,y:screen.availTop||0})")
+            window = await cdp.send("Browser.getWindowForTarget")
+            cols = 4
+            rows = (len(pages) + cols - 1) // cols
+            width, height = max(300, screen["w"] // cols), max(320, screen["h"] // rows)
+            await cdp.send("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds": {"windowState":"normal"}})
+            await cdp.send("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds":{"left":screen["x"]+(i%cols)*width,"top":screen["y"]+(i//cols)*height,"width":width,"height":height}})
+            await cdp.detach()
+        except Exception as e:
+            print("Window placement:", e, flush=True)
+    return browser, pages, True
+
+
+async def worker(page, queue, output, config, lock, occupied):
+    while True:
+        item = job = None
+        async with lock:
+            for j, i in pending_items(queue):
+                if i in occupied:
+                    continue
+                if claim_item(j, i):
+                    job, item = j, i
+                    occupied.add(i)
+                    break
+        if item is None:
+            await asyncio.sleep(2)
+            continue
+        try:
+            sources = [p for p in item.iterdir() if p.is_file() and p.suffix.lower() == ".mp3"]
+            if len(sources) != 1:
+                raise ValueError("MP3が1個ではありません")
+            atomic_text(item / "status.txt", "ブラウザ準備中")
+            # Avoid browser issues with network paths; only one selected MP3 is copied.
+            with tempfile.TemporaryDirectory(prefix="beatsage-") as temp:
+                source = Path(temp) / sources[0].name
+                await asyncio.to_thread(shutil.copy2, sources[0], source)
+                await generate(page, source, item, output, config["timeout_seconds"])
+        except Exception as e:
+            message = type(e).__name__ + ": " + str(e)
+            print(item, message, flush=True)
+            atomic_text(item / TERMINAL, "ERROR\n" + message)
+            try:
+                await page.screenshot(path=str(item / "error.png"), timeout=5000)
+            except Exception:
+                pass
+        finally:
+            occupied.discard(item)
+
+
+def load_config():
+    config = json.loads((LOCAL / "config.json").read_text(encoding="utf-8-sig"))
+    if not 1 <= int(config["slots"]) <= 8 or not 60 <= int(config["timeout_seconds"]) <= 7200:
+        raise ValueError("slots=1～8 / timeout_seconds=60～7200")
+    queue, output = Path(config["queue"]), Path(config["output"])
+    if not queue.is_dir() or not output.is_dir():
+        raise ValueError("共有キューまたは解凍先が存在しません")
+    if queue.resolve() == output.resolve() or queue.resolve() in output.resolve().parents or output.resolve() in queue.resolve().parents:
+        raise ValueError("キューと解凍先は独立したフォルダにしてください")
+    return config, queue, output
+
+
+async def run_agent(probe=False):
+    from playwright.async_api import async_playwright
+    config, queue, output = load_config()
+    async with async_playwright() as pw:
+        browser, pages, owned = await browser_pages(pw, config)
+        try:
+            # Fail closed: no queued track may submit before all settings are confirmed.
+            try:
+                await prepare(pages[0])
+            except Exception:
+                LOCAL.mkdir(parents=True, exist_ok=True)
+                try:
+                    await pages[0].screenshot(path=str(LOCAL / "probe-error.png"), timeout=5000)
+                except Exception:
+                    pass
+                raise
+            print("BeatSage 設定確認 OK（生成は未実行）", flush=True)
+            if probe:
+                return
+            tasks = [asyncio.create_task(heartbeat(queue))]
+            lock, occupied = asyncio.Lock(), set()
+            tasks.extend(asyncio.create_task(worker(p, queue, output, config, lock, occupied)) for p in pages)
+            try:
+                await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            if owned:
+                await browser.close()
+
+
+def setup():
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    print("BMAXとメインPCの両方から読み書きできる、専用のSMB共有キューを指定してください。")
+    queue = input("共有キューのUNCパス: ").strip().strip('"')
+    output = input("メインPCの書庫別解凍先UNCパス: ").strip().strip('"')
+    if not queue.startswith("\\\\") or not output.startswith("\\\\"):
+        raise ValueError("UNCパスを指定してください")
+    endpoint = input("既存Edge CDP URL（未使用なら空欄）: ").strip()
+    cfg = {"queue": queue, "output": output, "slots": 8, "timeout_seconds": 1800, "cdp_endpoint": endpoint}
+    for p in (Path(queue), Path(output)):
+        if not p.is_dir():
+            raise ValueError("先に共有フォルダを作成してください: " + str(p))
+        test = p / (".bmax-test-" + uuid.uuid4().hex)
+        test.write_text("ok")
+        test.unlink()
+    atomic_text(LOCAL / "config.json", json.dumps(cfg, ensure_ascii=False, indent=2))
+    print("保存:", LOCAL / "config.json")
+
+
+def main():
+    import sys
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--setup", action="store_true")
+    parser.add_argument("--probe", action="store_true")
+    args = parser.parse_args()
+    if args.setup:
+        setup()
+        return
+    # Windows per-user singleton. File is released automatically on process exit.
+    import msvcrt
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    with (LOCAL / "agent.lock").open("a+b") as handle:
+        if handle.tell()==0:
+            handle.write(b"0");handle.flush()
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            raise SystemExit("BMAX Agentは起動済みです")
+        asyncio.run(run_agent(args.probe))
+
+
+if __name__ == "__main__":
+    main()

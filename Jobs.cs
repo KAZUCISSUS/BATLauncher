@@ -1,0 +1,119 @@
+﻿using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+internal static class JobPaths {
+    static string Normalize(string p){return Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);}
+    internal static bool Overlap(string a,string b){
+        if(String.IsNullOrWhiteSpace(a)||String.IsNullOrWhiteSpace(b))return false;
+        a=Normalize(a);b=Normalize(b);
+        return String.Equals(a,b,StringComparison.OrdinalIgnoreCase)
+            ||a.StartsWith(b+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
+            ||b.StartsWith(a+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
+    }
+}
+internal sealed class LauncherJob {
+    internal int Id;
+    internal Preset Preset;
+    internal string[] Inputs;
+    internal volatile bool Stop,Running;
+    internal volatile string Status;
+    internal volatile string QueueFolder;
+    internal ConsolePanel Console;
+    public override string ToString(){return "#"+Id+"  "+Preset.Name+"  |  "+Status;}
+}
+internal sealed class JobWindow:Form {
+    readonly List<LauncherJob> jobs;
+    readonly ListBox list=new ListBox();
+    readonly TextBox detail=new TextBox();
+    readonly Button openConsole=new Button{Text="操作パネル",AutoSize=true};
+    readonly Button stop=new Button{Text="未開始分を停止",AutoSize=true};
+    readonly Button folder=new Button{Text="キューを開く",AutoSize=true};
+    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=500};
+    internal JobWindow(List<LauncherJob> source){
+        jobs=source;Text="BAT Launcher - ジョブ一覧";Size=new Size(670,430);MinimumSize=new Size(390,300);
+        var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(8)};
+        body.RowStyles.Add(new RowStyle(SizeType.Percent,55));body.RowStyles.Add(new RowStyle(SizeType.Percent,45));body.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
+        list.Dock=DockStyle.Fill;list.HorizontalScrollbar=true;body.Controls.Add(list,0,0);
+        detail.Dock=DockStyle.Fill;detail.Multiline=true;detail.ReadOnly=true;detail.ScrollBars=ScrollBars.Both;detail.WordWrap=false;body.Controls.Add(detail,0,1);
+        var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};bar.Controls.Add(openConsole);bar.Controls.Add(stop);bar.Controls.Add(folder);body.Controls.Add(bar,0,2);Controls.Add(body);
+        list.SelectedIndexChanged+=delegate{UpdateDetails();};
+        openConsole.Click+=delegate{var j=Selected();if(j!=null&&j.Console!=null&&!j.Console.IsDisposed){j.Console.Show();j.Console.WindowState=FormWindowState.Normal;j.Console.Activate();}};
+        stop.Click+=delegate{var j=Selected();if(j!=null&&j.Running&&!j.Stop){j.Stop=true; j.Status="停止要求（未開始分）";UpdateDetails();}};
+        folder.Click+=delegate{var j=Selected();if(j!=null&&!String.IsNullOrEmpty(j.QueueFolder))try{System.Diagnostics.Process.Start("explorer.exe","\""+j.QueueFolder+"\"");}catch(Exception ex){MessageBox.Show(ex.Message);}};
+        timer.Tick+=delegate{RefreshRows();};timer.Start();FormClosed+=delegate{timer.Dispose();};RefreshRows();
+    }
+    LauncherJob Selected(){return list.SelectedIndex>=0&&list.SelectedIndex<jobs.Count?jobs[list.SelectedIndex]:null;}
+    void RefreshRows(){
+        int i=list.SelectedIndex;var rows=jobs.Select(j=>j.ToString()).ToArray();
+        if(!list.Items.Cast<string>().SequenceEqual(rows)){
+            list.BeginUpdate();list.Items.Clear();list.Items.AddRange(rows);if(rows.Length>0)list.SelectedIndex=i>=0&&i<rows.Length?i:rows.Length-1;list.EndUpdate();
+        }UpdateDetails();
+    }
+    void UpdateDetails(){
+        var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);
+        if(detail.Text!=value)detail.Text=value;
+        openConsole.Enabled=j!=null&&j.Console!=null&&!j.Console.IsDisposed;
+        stop.Enabled=j!=null&&j.Running&&!j.Stop&&(j.Preset.PerFile||j.Preset.Bmax);
+        folder.Enabled=j!=null&&!String.IsNullOrEmpty(j.QueueFolder);
+    }
+}
+internal static class BmaxClient {
+    static readonly Encoding Utf8=new UTF8Encoding(false);
+    internal static Task<string> Run(LauncherJob job,string queue,Action<string> log){
+        return Task.Run<string>(delegate{
+            // Only publish the job after all files have been copied successfully.
+            if(!Directory.Exists(queue))throw new IOException("共有キューが見つかりません。BMAX Agentと同じ共有パスを設定してください。");
+            string name="job-"+DateTime.UtcNow.ToString("yyyyMMddHHmmss")+"-"+Guid.NewGuid().ToString("N");
+            string path=Path.Combine(queue,name);
+            Directory.CreateDirectory(path);job.QueueFolder=path;
+            var items=new List<string>();
+            try{
+                for(int i=0;i<job.Inputs.Length;i++){
+                    if(job.Stop){Directory.Delete(path,true);job.QueueFolder=null;return "送信前に停止";}
+                    job.Status="音源転送 "+(i+1)+" / "+job.Inputs.Length;
+                    string item=Path.Combine(path,(i+1).ToString("D6"));Directory.CreateDirectory(item);items.Add(item);
+                    File.Copy(job.Inputs[i],Path.Combine(item,Path.GetFileName(job.Inputs[i])));
+                }
+                File.WriteAllText(Path.Combine(path,"ready"),"BATLauncher/1",Utf8);
+            }catch{if(!File.Exists(Path.Combine(path,"ready")))try{Directory.Delete(path,true);}catch{}throw;}
+            log("BMAXへ送信: "+name);
+            bool cancelSent=false;string last="";
+            var reported=new HashSet<string>();
+            DateTime lastContact=DateTime.UtcNow;
+            while(true){
+                try{
+                    if(!Directory.Exists(path))throw new IOException("キューフォルダが見つかりません");
+                    if(job.Stop&&!cancelSent){File.WriteAllText(Path.Combine(path,"cancel"),"stop pending",Utf8);cancelSent=true;}
+                    int done=0,failed=0,canceled=0,running=0;
+                    foreach(string item in items){
+                        string result=Path.Combine(item,"result.txt");
+                        if(File.Exists(result)){
+                            string value=File.ReadAllText(result,Utf8);
+                            if(value.StartsWith("OK"))done++;else if(value.StartsWith("CANCELED"))canceled++;else failed++;
+                            if(reported.Add(item))log(Path.GetFileName(item)+": "+value.Replace("\r","").Replace("\n"," / "));
+                        }else if(Directory.Exists(Path.Combine(item,"claim")))running++;
+                    }
+                    DateTime heartbeat=File.GetLastWriteTimeUtc(Path.Combine(queue,"agent-heartbeat.txt"));
+                    string status="完了 "+done+"/"+items.Count+" / 実行 "+running+" / 失敗 "+failed+" / 停止 "+canceled;
+                    if(DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))status+=" / Agent未接続";
+                    if(cancelSent)status+=" / 停止要求済";
+                    job.Status=status;
+                    if(status!=last){log(status);last=status;}
+                    lastContact=DateTime.UtcNow;
+                    if(done+failed+canceled==items.Count)return "BMAX "+status;
+                    if(cancelSent&&DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))return "停止要求を保存（Agent未接続・既実行分は未確認）: "+path;
+                }catch(IOException ex){job.Status="共有再接続待ち: "+ex.Message;}
+                catch(UnauthorizedAccessException ex){job.Status="共有へのアクセス不可: "+ex.Message;}
+                if(DateTime.UtcNow-lastContact>TimeSpan.FromMinutes(10))return "監視中断（BMAX側の処理は継続する可能性あり）: "+path;
+                Thread.Sleep(2000);
+            }
+        });
+    }
+}
