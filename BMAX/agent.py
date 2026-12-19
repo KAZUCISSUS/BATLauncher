@@ -100,13 +100,45 @@ def _extract_archive(zippath, target, name):
         shutil.rmtree(staging, ignore_errors=True)
 
 
+PATTERNS_PER_SONG = 8
+GROUPED_QUEUE = "BATLauncher/2"
+
+
+def grouped_job(job):
+    return (job / "ready").read_text(encoding="utf-8-sig").strip() == GROUPED_QUEUE
+
+
+def song_number(item):
+    return (int(item.name) - 1) // PATTERNS_PER_SONG + 1
+
+
 def pending_items(queue):
+    # Global FIFO barrier: do not assign another song (or a later job) until
+    # every attempt in the active song has a terminal result. Occupied attempts
+    # still count as pending here; the worker skips them under its shared lock.
     for job in sorted(queue.glob("job-*")):
         if not job.is_dir() or not (job / "ready").is_file():
             continue
-        for item in sorted(job.iterdir()):
-            if item.is_dir() and re.fullmatch(r"\d{6}", item.name) and not (item / TERMINAL).exists():
-                yield job, item
+        pending = [i for i in sorted(job.iterdir())
+                   if i.is_dir() and re.fullmatch(r"\d{6}", i.name)
+                   and not (i / TERMINAL).exists()]
+        if not pending:
+            continue
+        if grouped_job(job) and not (job / "cancel").exists():
+            group = song_number(pending[0])
+            pending = [i for i in pending if song_number(i) == group]
+        for item in pending:
+            yield job, item
+        return
+
+
+def audio_source(job, item):
+    # v2 stages one source file per song. Legacy v1 jobs remain readable.
+    folder = job / "sources" / f"{song_number(item):06d}" if grouped_job(job) else item
+    sources = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".mp3"]
+    if len(sources) != 1:
+        raise ValueError("MP3が1個ではありません")
+    return sources[0]
 
 
 def claim_item(job, item):
@@ -450,14 +482,12 @@ async def worker(page, queue, output, config, lock, occupied):
             await asyncio.sleep(2)
             continue
         try:
-            sources = [p for p in item.iterdir() if p.is_file() and p.suffix.lower() == ".mp3"]
-            if len(sources) != 1:
-                raise ValueError("MP3が1個ではありません")
+            original = audio_source(job, item)
             atomic_text(item / "status.txt", "ブラウザ準備中")
             # Avoid browser issues with network paths; only one selected MP3 is copied.
             with tempfile.TemporaryDirectory(prefix="beatsage-") as temp:
-                source = Path(temp) / sources[0].name
-                await asyncio.to_thread(shutil.copy2, sources[0], source)
+                source = Path(temp) / original.name
+                await asyncio.to_thread(shutil.copy2, original, source)
                 await generate(page, source, item, output, config["timeout_seconds"])
         except Exception as e:
             message = type(e).__name__ + ": " + str(e)

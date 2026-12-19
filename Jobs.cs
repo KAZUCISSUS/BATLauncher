@@ -66,6 +66,32 @@ internal sealed class JobWindow:Form {
 }
 internal static class BmaxClient {
     static readonly Encoding Utf8=new UTF8Encoding(false);
+    internal const int PatternsPerSong=8;
+    internal static int PatternCount(int songs){return checked(songs*PatternsPerSong);}
+    // One audio copy per song; each distinct attempt has its own claim/result/ZIP.
+    internal static List<string> StageItems(LauncherJob job,string path){
+        var items=new List<string>();
+        string sources=Path.Combine(path,"sources");
+        Directory.CreateDirectory(sources);
+        for(int i=0;i<job.Inputs.Length;i++){
+            if(job.Stop)return null;
+            job.Status="音源転送 "+(i+1)+" / "+job.Inputs.Length;
+            string song=Path.Combine(sources,(i+1).ToString("D6"));
+            Directory.CreateDirectory(song);
+            File.Copy(job.Inputs[i],Path.Combine(song,Path.GetFileName(job.Inputs[i])));
+            for(int n=0;n<PatternsPerSong;n++){
+                string item=Path.Combine(path,(items.Count+1).ToString("D6"));
+                Directory.CreateDirectory(item);
+                items.Add(item);
+            }
+        }
+        if(job.Stop)return null;
+        string ready=Path.Combine(path,"ready");
+        string temp=Path.Combine(path,"ready.tmp");
+        File.WriteAllText(temp,"BATLauncher/2",Utf8);
+        File.Move(temp,ready);
+        return items;
+    }
     internal static Task<string> Run(LauncherJob job,string queue,Action<string> log){
         return Task.Run<string>(delegate{
             // Only publish the job after all files have been copied successfully.
@@ -73,17 +99,12 @@ internal static class BmaxClient {
             string name="job-"+DateTime.UtcNow.ToString("yyyyMMddHHmmss")+"-"+Guid.NewGuid().ToString("N");
             string path=Path.Combine(queue,name);
             Directory.CreateDirectory(path);job.QueueFolder=path;
-            var items=new List<string>();
+            List<string> items;
             try{
-                for(int i=0;i<job.Inputs.Length;i++){
-                    if(job.Stop){Directory.Delete(path,true);job.QueueFolder=null;return "送信前に停止";}
-                    job.Status="音源転送 "+(i+1)+" / "+job.Inputs.Length;
-                    string item=Path.Combine(path,(i+1).ToString("D6"));Directory.CreateDirectory(item);items.Add(item);
-                    File.Copy(job.Inputs[i],Path.Combine(item,Path.GetFileName(job.Inputs[i])));
-                }
-                File.WriteAllText(Path.Combine(path,"ready"),"BATLauncher/1",Utf8);
+                items=StageItems(job,path);
+                if(items==null){Directory.Delete(path,true);job.QueueFolder=null;return "送信前に停止";}
             }catch{if(!File.Exists(Path.Combine(path,"ready")))try{Directory.Delete(path,true);}catch{}throw;}
-            log("BMAXへ送信: "+name);
+            log("BMAXへ送信: "+job.Inputs.Length+"曲 / "+items.Count+"パターン（曲ごとに8画面）: "+name);
             bool cancelSent=false;string last="";
             var reported=new HashSet<string>();
             DateTime lastContact=DateTime.UtcNow;

@@ -224,7 +224,7 @@ class Launcher : Form {
         selected.Text=active==null?"処理を選択":active.Name+"   "+(active.Bmax?"BMAX":active.Automatic?"自動入力":"コンソール表示");
         var inputs=TargetInputs();
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
-        run.Text="処理開始"+(inputs.Length>0?" ("+inputs.Length+"件)":"");
+        run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
         foreach(Control c in buttons.Controls){var p=c.Tag as Preset;if(p!=null)c.ForeColor=inputs.All(x=>Matches(p,x))?Fg:Muted;}
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
         run.Enabled=inputs.Length>0&&active!=null&&!updating;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax;
@@ -244,7 +244,7 @@ class Launcher : Form {
     }
     LauncherJob BeginJob(Preset p,string[] inputs){
         var j=new LauncherJob{Id=nextJobId++,Preset=p,Inputs=inputs,Status="開始",Running=true};
-        running.Add(j);history.Add(j);UpdateState();JobLog(j,"開始 / "+inputs.Length+"件");return j;
+        running.Add(j);history.Add(j);UpdateState();JobLog(j,p.Bmax?"開始 / "+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面":"開始 / "+inputs.Length+"件");return j;
     }
     void EndJob(LauncherJob j,string result){
         j.Status=result;j.Running=false;running.Remove(j);UpdateState();JobLog(j,result);

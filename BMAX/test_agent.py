@@ -65,6 +65,51 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(agent.claim_item(job, second))
         self.assertTrue((second / "result.txt").read_text(encoding="utf-8").startswith("CANCELED"))
 
+    def test_grouped_queue_waits_for_all_eight_before_next_song(self):
+        queue = self.root / "queue"
+        job = queue / "job-001"
+        job.mkdir(parents=True)
+        (job / "ready").write_text(agent.GROUPED_QUEUE)
+        items = [job / f"{n:06d}" for n in range(1, 17)]
+        for item in items:
+            item.mkdir()
+        for n in (1, 2):
+            folder = job / "sources" / f"{n:06d}"
+            folder.mkdir(parents=True)
+            (folder / f"song{n}.mp3").write_bytes(b"test source")
+        later = queue / "job-002"
+        later_item = later / "000001"
+        later_item.mkdir(parents=True)
+        (later / "ready").write_text("BATLauncher/1")
+        self.assertEqual([i for _, i in agent.pending_items(queue)], items[:8])
+        for item in items[:8]:
+            self.assertEqual(agent.audio_source(job, item).name, "song1.mp3")
+            self.assertTrue(agent.claim_item(job, item))
+        # Seven finished, one still running: no second song or other job.
+        for item in items[:7]:
+            (item / agent.TERMINAL).write_text("OK")
+        self.assertEqual(list(agent.pending_items(queue)), [(job, items[7])])
+        (items[7] / agent.TERMINAL).write_text("OK")
+        self.assertEqual([i for _, i in agent.pending_items(queue)], items[8:])
+        for item in items[8:]:
+            self.assertEqual(agent.audio_source(job, item).name, "song2.mp3")
+            (item / agent.TERMINAL).write_text("OK")
+        self.assertEqual(list(agent.pending_items(queue)), [(later, later_item)])
+
+    def test_grouped_cancel_exposes_all_pending_without_starting(self):
+        queue = self.root / "queue"
+        job = queue / "job-001"
+        job.mkdir(parents=True)
+        (job / "ready").write_text(agent.GROUPED_QUEUE)
+        items = [job / f"{n:06d}" for n in range(1, 17)]
+        for item in items:
+            item.mkdir()
+        (job / "cancel").write_text("")
+        self.assertEqual([i for _, i in agent.pending_items(queue)], items)
+        for item in items:
+            self.assertFalse(agent.claim_item(job, item))
+        self.assertEqual(list(agent.pending_items(queue)), [])
+
     def test_exact_settings(self):
         self.assertEqual([x for x,y in agent.DIFFICULTIES.items() if y], ["Expert+"])
         self.assertEqual([x for x,y in agent.MODES.items() if y], ["Standard"])
@@ -123,3 +168,53 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
             await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":"http://example.com:9222"})
         pw.chromium.connect_over_cdp.assert_not_awaited()
         pw.chromium.launch.assert_not_awaited()
+
+
+class GroupedWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_eight_workers_keep_song_barrier(self):
+        import asyncio
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            queue = Path(td) / "queue"
+            job = queue / "job-001"
+            job.mkdir(parents=True)
+            (job / "ready").write_text(agent.GROUPED_QUEUE)
+            for n in range(1, 17):
+                (job / f"{n:06d}").mkdir()
+            for n in (1, 2):
+                folder = job / "sources" / f"{n:06d}"
+                folder.mkdir(parents=True)
+                (folder / f"song{n}.mp3").write_bytes(b"fixture")
+            gates = [asyncio.Event() for _ in range(16)]
+            first_started, second_started = asyncio.Event(), asyncio.Event()
+            starts = []
+
+            async def fake_generate(page, source, item, output, timeout):
+                index = int(item.name) - 1
+                starts.append((index, page, source.name))
+                if sum(i < 8 for i, _, _ in starts) == 8:
+                    first_started.set()
+                if sum(i >= 8 for i, _, _ in starts) == 8:
+                    second_started.set()
+                await gates[index].wait()
+                agent.atomic_text(item / agent.TERMINAL, "OK")
+
+            lock, occupied = asyncio.Lock(), set()
+            with patch.object(agent, "generate", fake_generate):
+                tasks = [asyncio.create_task(agent.worker(p, queue, Path(td), {"timeout_seconds": 60}, lock, occupied)) for p in range(8)]
+                try:
+                    await asyncio.wait_for(first_started.wait(), 10)
+                    self.assertEqual({p for i,p,s in starts}, set(range(8)))
+                    self.assertEqual({s for i,p,s in starts}, {"song1.mp3"})
+                    for gate in gates[:7]:
+                        gate.set()
+                    await asyncio.sleep(2.2)
+                    self.assertEqual(len(starts), 8)
+                    gates[7].set()
+                    await asyncio.wait_for(second_started.wait(), 10)
+                    self.assertEqual({p for i,p,s in starts if i >= 8}, set(range(8)))
+                    self.assertEqual({s for i,p,s in starts if i >= 8}, {"song2.mp3"})
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)

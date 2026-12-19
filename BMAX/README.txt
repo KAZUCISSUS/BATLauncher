@@ -77,3 +77,5 @@ GitHub ActionsのWindows環境で実行・検証します。
 【オンライン更新】
 BMAX Agent停止中にUpdateAgent.batを起動。更新後はProbe.batで確認。
 設定ファイル、音源、共有キュー、解凍先は更新対象外。
+
+v1.4.6: MP3 1曲を8画面でそれぞれ生成し、8件すべて終了してから次の曲を開始します。メインPCとBMAX Agentを両方更新してください。
