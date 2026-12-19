@@ -18,6 +18,7 @@ internal sealed class ExplorerEntry {
     internal bool Folder;
     internal DateTime Modified;
     internal long Bytes;
+    internal int MapStatus=-2; // -2 = not MP3, -1 = unreadable
 }
 internal static class ExplorerFiles {
     internal static bool Matches(ExplorerEntry e,int filter,string text){
@@ -40,7 +41,7 @@ internal static class ExplorerFiles {
             try{
                 var attrs=File.GetAttributes(path);
                 bool folder=(attrs&FileAttributes.Directory)!=0;
-                rows.Add(new ExplorerEntry{Path=path,Name=System.IO.Path.GetFileName(path),Folder=folder,Modified=File.GetLastWriteTime(path),Bytes=folder?0:new FileInfo(path).Length});
+                rows.Add(new ExplorerEntry{Path=path,Name=System.IO.Path.GetFileName(path),Folder=folder,Modified=File.GetLastWriteTime(path),Bytes=folder?0:new FileInfo(path).Length,MapStatus=!folder&&System.IO.Path.GetExtension(path).Equals(".mp3",StringComparison.OrdinalIgnoreCase)?Mp3MapStatus.ReadState(path):-2});
             }catch(IOException){}catch(UnauthorizedAccessException){}
         }
         return rows.OrderByDescending(e=>e.Folder).ThenBy(e=>e.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
@@ -186,17 +187,26 @@ internal sealed class ExplorerPane:UserControl {
         tools.Controls.Add(Make("コピー",delegate{CopySelect(false);}),0,1);tools.Controls.Add(Make("切り取り",delegate{CopySelect(true);}),1,1);paste=Make("貼り付け",Paste);tools.Controls.Add(paste,2,1);tools.Controls.Add(Make("新規フォルダ",NewFolder),3,1);tools.Controls.Add(Make("削除",DeleteSelected),4,1);
         content.Controls.Add(tools,0,2);
         list.Dock=DockStyle.Fill;list.View=View.Details;list.BackColor=PanelBg;list.ForeColor=Fg;list.FullRowSelect=true;list.HideSelection=false;list.MultiSelect=true;list.BorderStyle=BorderStyle.FixedSingle;
-        list.Columns.Add("名前",300);list.Columns.Add("更新日時",131);list.Columns.Add("種類",80);list.Columns.Add("サイズ",78);
+        list.Columns.Add("名前",260);list.Columns.Add("譜面状態",95);list.Columns.Add("更新日時",131);list.Columns.Add("種類",80);list.Columns.Add("サイズ",78);
         icons.ImageSize=new Size(22,28);icons.ColorDepth=ColorDepth.Depth32Bit;
         foreach(var k in new[]{"folder","audio","video","text","file"}){
             var bmp=new Bitmap(22,28);using(var g=Graphics.FromImage(bmp)){g.Clear(Color.Transparent);using(var brush=new SolidBrush(k=="folder"?Color.Gold:k=="audio"?Color.DeepSkyBlue:k=="video"?Color.MediumPurple:Color.Gainsboro)){g.FillRectangle(brush,3,8,16,15);if(k=="folder")g.FillRectangle(brush,3,5,8,5);}}icons.Images.Add(k,bmp);
         }
         list.SmallImageList=icons;
-        list.DoubleClick+=delegate{if(!checkMode)OpenSelected();};
-        list.MouseUp+=delegate(object s,MouseEventArgs e){if(!checkMode||e.Button!=MouseButtons.Left)return;var hit=list.HitTest(e.Location);if(hit.Item!=null&&(hit.Location&ListViewHitTestLocations.StateImage)==0)hit.Item.Checked=!hit.Item.Checked;};
+        list.MouseDoubleClick+=delegate(object s,MouseEventArgs e){var hit=list.HitTest(e.Location);if(!checkMode&&hit.Item!=null&&hit.SubItem==hit.Item.SubItems[0])OpenSelected();};
+        list.MouseUp+=delegate(object s,MouseEventArgs e){
+            if(e.Button!=MouseButtons.Left||working||loading)return;
+            var hit=list.HitTest(e.Location);
+            if(hit.Item==null)return;
+            if(hit.SubItem==hit.Item.SubItems[1]){
+                if(Path.GetExtension((string)hit.Item.Tag).Equals(".mp3",StringComparison.OrdinalIgnoreCase)&&File.Exists((string)hit.Item.Tag))CycleMapStatus((string)hit.Item.Tag);
+                return;
+            }
+            if(checkMode&&(hit.Location&ListViewHitTestLocations.StateImage)==0)hit.Item.Checked=!hit.Item.Checked;
+        };
         list.ItemDrag+=delegate{var rows=Selection();if(rows.Length>0){var d=new DataObject(DataFormats.FileDrop,rows);list.DoDragDrop(d,DragDropEffects.Copy);}};
         list.KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.F2){e.SuppressKeyPress=true;Rename();}else if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;OpenSelected();}else if(e.Control&&e.KeyCode==Keys.C){CopySelect(false);e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.X){CopySelect(true);e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.V){Paste();e.SuppressKeyPress=true;}};
-        list.Resize+=delegate{list.Columns[0].Width=Math.Max(160,list.ClientSize.Width-320);};
+        list.Resize+=delegate{list.Columns[0].Width=Math.Max(160,list.ClientSize.Width-415);};
         content.Controls.Add(list,0,3);
         var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
         string[] names={"全て","MP3のみ","MP4のみ","フォルダのみ","テキストのみ"};
@@ -250,11 +260,13 @@ internal sealed class ExplorerPane:UserControl {
             string ext=Path.GetExtension(e.Name).ToLowerInvariant();
             string icon=e.Folder?"folder":ext==".mp3"||ext==".wav"?"audio":ext==".mp4"?"video":ExplorerFiles.Matches(e,4,"")?"text":"file";
             var item=new ListViewItem(e.Name,icon){Tag=e.Path};
+            item.SubItems.Add(e.MapStatus==-2?"":Mp3MapStatus.Label(e.MapStatus));item.SubItems[1].ForeColor=e.MapStatus==3?Color.OrangeRed:e.MapStatus==2?Color.LightGreen:e.MapStatus==1?Color.DeepSkyBlue:Fg;item.UseItemStyleForSubItems=false;
             item.SubItems.Add(e.Modified.ToString("yyyy/MM/dd HH:mm"));item.SubItems.Add(e.Folder?"フォルダ":ext.TrimStart('.').ToUpperInvariant());item.SubItems.Add(e.Folder?"":(e.Bytes/1024.0).ToString("N0")+" KB");
+            for(int i=0;i<item.SubItems.Count;i++){if(i!=1)item.SubItems[i].ForeColor=Fg;item.SubItems[i].BackColor=PanelBg;}
             list.Items.Add(item);if(selected.Contains(e.Path)){if(checkMode)item.Checked=true;else item.Selected=true;}
         }}finally{list.EndUpdate();}
         RestoreView(view);
-        if(!loading&&current!="")info.Text=rows.Length+" 件 / "+entries.Length+" 件";
+        if(!loading&&current!="")info.Text=rows.Length+" 件 / "+entries.Length+" 件  |  MP3の譜面状態をクリックで変更";
     }
     string[] Selection(){return (checkMode?list.CheckedItems.Cast<ListViewItem>():list.SelectedItems.Cast<ListViewItem>()).Select(x=>(string)x.Tag).ToArray();}
     void ToggleMulti(){var old=Selection();checkMode=!checkMode;list.CheckBoxes=checkMode;multi.BackColor=checkMode?Accent:PanelBg;foreach(ListViewItem x in list.Items){bool selected=old.Contains((string)x.Tag);if(checkMode)x.Checked=selected;else{x.Checked=false;x.Selected=selected;}}}
@@ -319,6 +331,30 @@ internal sealed class ExplorerPane:UserControl {
                 if(Confirm("次の名前に変更します（"+a.Length+"件）:\n"+String.Join("\n",a.Zip(target,(x,y)=>Path.GetFileName(x)+" → "+Path.GetFileName(y)).Take(12))+(a.Length>12?"\nほか "+(a.Length-12)+" 件":"")))RenameMany(a,target);
             }
         }catch(Exception ex){Fail(ex);}
+    }
+    async void CycleMapStatus(string path){
+        if(working||loading||!approve(new[]{path}))return;
+        try{ExplorerFiles.RejectLink(path);}catch(Exception ex){Fail(ex);return;}
+        if(preview!=null&&!preview.IsDisposed&&JobPaths.Overlap(path,preview.SourcePath))preview.Close();
+        working=true;Enabled=false;workState(true);info.Text="MP3コメント更新中…";
+        try{
+            var result=await Task.Run(delegate{
+                string value=Mp3MapStatus.Cycle(path);
+                var file=new FileInfo(path);
+                return new ExplorerEntry{Path=path,MapStatus=Mp3MapStatus.State(value),Modified=file.LastWriteTime,Bytes=file.Length};
+            });
+            var e=entries.FirstOrDefault(x=>String.Equals(x.Path,path,StringComparison.OrdinalIgnoreCase));
+            if(e!=null){e.MapStatus=result.MapStatus;e.Modified=result.Modified;e.Bytes=result.Bytes;}
+            // No reload or redraw of other rows: preserve the exact scroll position.
+            foreach(ListViewItem item in list.Items)if(String.Equals((string)item.Tag,path,StringComparison.OrdinalIgnoreCase)){
+                item.SubItems[1].Text=Mp3MapStatus.Label(result.MapStatus);
+                item.SubItems[1].ForeColor=result.MapStatus==3?Color.OrangeRed:result.MapStatus==2?Color.LightGreen:result.MapStatus==1?Color.DeepSkyBlue:Fg;
+                item.SubItems[2].Text=result.Modified.ToString("yyyy/MM/dd HH:mm");
+                item.SubItems[4].Text=(result.Bytes/1024.0).ToString("N0")+" KB";break;
+            }
+            info.Text="コメント更新: "+Path.GetFileName(path)+" / "+Mp3MapStatus.Label(result.MapStatus);
+        }catch(Exception ex){Fail(ex);info.Text="コメントを更新できませんでした。";}
+        finally{working=false;Enabled=true;workState(false);}
     }
     void RenameMany(string[] a,string[] b){ExplorerFiles.ValidatePairs(a,b,true);Work(a.Concat(b).ToArray(),results=>{for(int i=0;i<a.Length;i++){ExplorerFiles.Move(a[i],b[i]);if(a[i]!=b[i])results.Add(new KeyValuePair<string,string>(a[i],b[i]));}});}
     void CopySelect(bool move){var a=Selection();if(a.Length==0)return;clip=a;cut=move;try{var data=new DataObject();data.SetData(DataFormats.FileDrop,a);data.SetData("Preferred DropEffect",new MemoryStream(BitConverter.GetBytes(move?2:1)));Clipboard.SetDataObject(data,true);}catch{}paste.BackColor=Accent;info.Text=(move?"切り取り":"コピー")+" "+a.Length+" 件";}

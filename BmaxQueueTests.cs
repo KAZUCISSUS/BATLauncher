@@ -28,6 +28,7 @@ internal static class BmaxQueueTests {
             TestScheduling(root);
             TestManualFallback();
             TestExplorer(root);
+            TestMp3Status(root);
             return 0;
         } finally {Directory.Delete(root,true);}
     }
@@ -119,6 +120,53 @@ internal static class BmaxQueueTests {
         using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{},delegate{})){Check(panel.Controls.Count>0,"Explorer controls created");}
         using(var preview=new ExplorerPreview(lyrics,settings,delegate{},true)){Check(preview.Controls.Count>0,"Text preview controls created");}
         Console.WriteLine("Explorer filters, file operations, settings and text preview: PASS");
+    }
+
+    static byte[] EncodeSize(int n,bool sync){
+        var b=new byte[4];for(int i=3;i>=0;i--){b[i]=(byte)(n&(sync?127:255));n>>=sync?7:8;}return b;
+    }
+    static byte[] RawFrame(string id,byte[] data,bool sync){
+        return System.Text.Encoding.ASCII.GetBytes(id).Concat(EncodeSize(data.Length,sync)).Concat(new byte[2]).Concat(data).ToArray();
+    }
+    static byte[] AudioAndTail(string path){
+        var bytes=File.ReadAllBytes(path);
+        int offset=10+((bytes[6]<<21)|(bytes[7]<<14)|(bytes[8]<<7)|bytes[9]);
+        return bytes.Skip(offset).ToArray();
+    }
+    static void TestMp3Status(string root){
+        // Synthetic audio segment plus ID3v1 trailer: verify all byte ranges
+        // outside the selected COMM are preserved, not an audio decode test.
+        var audio=new byte[]{255,251,144,100}.Concat(Enumerable.Range(0,650).Select(x=>(byte)(x%256))).Concat(new byte[128]).ToArray();
+        Check(Mp3MapStatus.Next("日本語メモ")==": 日本語メモ","Initial marker");
+        Check(Mp3MapStatus.Next(": 日本語メモ")==":: 日本語メモ","Second marker");
+        Check(Mp3MapStatus.Next(":: 日本語メモ")=="☠ 日本語メモ","Skull marker");
+        Check(Mp3MapStatus.Next("☠ 日本語メモ")=="日本語メモ","Reset marker only");
+        foreach(int version in new[]{3,4}){
+            string path=Path.Combine(root,"status-v"+version+".mp3");
+            var title=RawFrame("TIT2",new byte[]{0}.Concat(System.Text.Encoding.ASCII.GetBytes("Keep title")).ToArray(),version==4);
+            var art=RawFrame("APIC",Enumerable.Range(0,500).Select(x=>(byte)(x%256)).ToArray(),version==4);
+            var named=RawFrame("COMM",new byte[]{0,101,110,103}.Concat(System.Text.Encoding.ASCII.GetBytes("iTunNORM\0unchanged")).ToArray(),version==4);
+            var comment=RawFrame("COMM",new byte[]{1,106,112,110,255,254,0,0,255,254}.Concat(System.Text.Encoding.Unicode.GetBytes("日本語メモ")).ToArray(),version==4);
+            var data=title.Concat(art).Concat(named).Concat(comment).Concat(new byte[100]).ToArray();
+            File.WriteAllBytes(path,new byte[]{73,68,51,(byte)version,0,0}.Concat(EncodeSize(data.Length,true)).Concat(data).Concat(audio).ToArray());
+            var expected=new[]{": 日本語メモ",":: 日本語メモ","☠ 日本語メモ","日本語メモ"};
+            for(int i=0;i<expected.Length;i++){
+                Check(Mp3MapStatus.Cycle(path)==expected[i],"Cycle return v"+version);
+                Check(Mp3MapStatus.ReadComment(path)==expected[i],"Cycle persistence v"+version);
+                Check(Mp3MapStatus.ReadState(path)==(i+1)%4,"Saved state");
+                Check(AudioAndTail(path).SequenceEqual(audio),"Audio bytes unchanged");
+                Check(File.ReadAllBytes(path).Skip(10).Take(title.Length+art.Length+named.Length).SequenceEqual(title.Concat(art).Concat(named)),"Noncomment frames retained exactly");
+            }
+        }
+        string untagged=Path.Combine(root,"untagged.mp3");File.WriteAllBytes(untagged,audio);
+        Check(Mp3MapStatus.Cycle(untagged)==": ","Create ID3 comment");
+        Check(AudioAndTail(untagged).SequenceEqual(audio),"Tagless audio preserved");
+        string unsupported=Path.Combine(root,"unsupported.mp3");
+        var original=new byte[]{73,68,51,4,0,128,0,0,0,0}.Concat(audio).ToArray();
+        File.WriteAllBytes(unsupported,original);bool rejected=false;
+        try{Mp3MapStatus.Cycle(unsupported);}catch(IOException){rejected=true;}
+        Check(rejected&&File.ReadAllBytes(unsupported).SequenceEqual(original),"Unsupported tag untouched");
+        Console.WriteLine("MP3 map status cycle, ID3v2.3/v2.4, Japanese comment and lossless bytes: PASS");
     }
 
 }
