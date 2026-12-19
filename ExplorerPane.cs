@@ -137,6 +137,7 @@ internal sealed class ExplorerPane:UserControl {
     readonly Action save;
     readonly Action<IEnumerable<string>> add;
     readonly Func<string[],bool> approve;
+    readonly Func<string,bool> approveMapStatus;
     readonly Action<bool> workState;
     readonly Action<string,string> changed;
     readonly Dictionary<ExplorerLocation,string> paths=new Dictionary<ExplorerLocation,string>();
@@ -216,8 +217,8 @@ internal sealed class ExplorerPane:UserControl {
         }
         if(list.IsHandleCreated&&list.Items.Count>0)list.TopItem=top??list.Items[Math.Max(0,Math.Min(view.Index,list.Items.Count-1))];
     }
-    internal ExplorerPane(Settings config,Action persist,Action<IEnumerable<string>> append,Func<string[],bool> canChange,Action<bool> busy,Action<string,string> onChange){
-        settings=config;save=persist;add=append;approve=canChange;workState=busy;changed=onChange;
+    internal ExplorerPane(Settings config,Action persist,Action<IEnumerable<string>> append,Func<string[],bool> canChange,Func<string,bool> canChangeMapStatus,Action<bool> busy,Action<string,string> onChange){
+        settings=config;save=persist;add=append;approve=canChange;approveMapStatus=canChangeMapStatus;workState=busy;changed=onChange;
         Dock=DockStyle.Fill;BackColor=Bg;ForeColor=Fg;Font=new Font("Yu Gothic UI",10F);
         if(settings.ExplorerLocations==null)settings.ExplorerLocations=new List<ExplorerLocation>();
         if(settings.ExplorerLocations.Count==0)settings.ExplorerLocations.Add(new ExplorerLocation{Name="ホーム",Path=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)});
@@ -415,7 +416,7 @@ internal sealed class ExplorerPane:UserControl {
         }catch(Exception ex){Fail(ex);}
     }
     async void CycleMapStatus(string path){
-        if(working||loading||!approve(new[]{path}))return;
+        if(working||loading||!approveMapStatus(path))return;
         try{ExplorerFiles.RejectLink(path);}catch(Exception ex){Fail(ex);return;}
         ClosePreviews(new[]{path});
         working=true;Enabled=false;workState(true);info.Text="MP3コメント更新中…";

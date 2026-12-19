@@ -71,7 +71,19 @@ internal static class BmaxQueueTests {
         Check(JobScheduling.NextReady(waiting,running)==b,"Child resumes after parent");
         b.Stop=true;
         Check(JobScheduling.NextReady(waiting,running)==null,"Canceled waiting job never launched");
-        Console.WriteLine("Conflict queue, FIFO and cancellation: PASS");
+        string mp3=Path.Combine(root,"song.mp3"),mp4=Path.Combine(root,"song.mp4"),other=Path.Combine(root,"other","song.mp3");
+        var videoJob=new LauncherJob{Preset=new Preset{Bat=third},Inputs=new[]{mp4},WorkingDirectory=root};
+        Check(!JobScheduling.MapStatusConflicts(videoJob,mp3),"Same stem MP4 and shared working folder allow MP3 tag edit");
+        videoJob.Inputs=new[]{other};
+        Check(!JobScheduling.MapStatusConflicts(videoJob,mp3),"Same filename in different folder allows MP3 tag edit");
+        videoJob.Inputs=new[]{mp3};
+        Check(JobScheduling.MapStatusConflicts(videoJob,mp3),"Actual active MP3 remains protected");
+        var bmax=new LauncherJob{Preset=new Preset{Bmax=true},Inputs=new[]{mp3},QueueFolder=Path.Combine(root,"queue-job")};
+        Check(JobScheduling.MapStatusConflicts(bmax,mp3),"BMAX source protected during copy");
+        bmax.SourcesStaged=true;
+        Check(!JobScheduling.MapStatusConflicts(bmax,mp3),"BMAX original MP3 editable after copy");
+        Check(JobScheduling.MapStatusConflicts(bmax,Path.Combine(bmax.QueueFolder,"sources","song.mp3")),"BMAX staged source remains protected");
+        Console.WriteLine("Conflict queue, FIFO, cancellation and MP3 tag edit locks: PASS");
     }
     static void TestManualFallback(){
         using(var process=Process.GetCurrentProcess())
@@ -128,7 +140,7 @@ internal static class BmaxQueueTests {
         Check(ExplorerFiles.Sort(ordered,1,false).Select(e=>e.Name).SequenceEqual(new[]{"C","B","A"})&&ExplorerFiles.Sort(ordered,1,true).Select(e=>e.Name).SequenceEqual(new[]{"A","B","C"}),"Status sorting");
         Check(ExplorerFiles.Sort(ordered,2,false).Select(e=>e.Name).SequenceEqual(new[]{"B","C","A"})&&ExplorerFiles.Sort(ordered,2,true).Select(e=>e.Name).SequenceEqual(new[]{"A","C","B"}),"Date sorting");
         using(var host=new Form{Width=850,Height=650,ShowInTaskbar=false})
-        using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{},delegate{})){
+        using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{return true;},delegate{},delegate{})){
             host.Controls.Add(panel);host.Show();Application.DoEvents();
             var list=Descendants(panel).OfType<ListView>().Single();
             Check(list.Columns[0].Width==315&&list.Columns[1].Text.EndsWith("▼"),"First tab controls restored");

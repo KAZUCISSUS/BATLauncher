@@ -36,6 +36,15 @@ internal static class JobScheduling {
         if(!a.Preset.Bmax&&!b.Preset.Bmax&&JobPaths.Overlap(a.Preset.Bat,b.Preset.Bat))return true;
         return a.Inputs.Any(f=>b.Inputs.Any(g=>JobPaths.Overlap(f,g)));
     }
+    // ID3-only edits are not destructive folder operations. Protect actual
+    // live inputs, but not unrelated files sharing a name stem or work directory.
+    internal static bool MapStatusConflicts(LauncherJob job,string path){
+        if(job.Preset.Bmax){
+            if(!String.IsNullOrWhiteSpace(job.QueueFolder)&&JobPaths.Overlap(job.QueueFolder,path))return true;
+            if(job.SourcesStaged)return false;
+        }
+        return job.Inputs.Any(input=>JobPaths.Overlap(input,path));
+    }
     // Independent work may pass blocked work, but conflicting requests stay FIFO.
     internal static LauncherJob NextReady(IList<LauncherJob> waiting,IList<LauncherJob> running){
         for(int i=0;i<waiting.Count;i++){
@@ -51,7 +60,7 @@ internal sealed class LauncherJob {
     internal int Id;
     internal Preset Preset;
     internal string[] Inputs;
-    internal volatile bool Stop,Running,Waiting;
+    internal volatile bool Stop,Running,Waiting,SourcesStaged;
     internal string WorkingDirectory,BmaxQueue;
     internal volatile string Status;
     internal volatile string QueueFolder;
@@ -134,6 +143,8 @@ internal static class BmaxClient {
             try{
                 items=StageItems(job,path);
                 if(items==null){Directory.Delete(path,true);job.QueueFolder=null;return "送信前に停止";}
+                // All eight workers use the staged audio, not the original.
+                job.SourcesStaged=true;
             }catch{if(!File.Exists(Path.Combine(path,"ready")))try{Directory.Delete(path,true);}catch{}throw;}
             log("BMAXへ送信: "+job.Inputs.Length+"曲 / "+items.Count+"パターン（曲ごとに8画面）: "+name);
             bool cancelSent=false;string last="";

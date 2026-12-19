@@ -157,7 +157,7 @@ class Launcher : Form {
         var expand=Make("元に戻す",delegate{SetCompact(false);},42);expand.AutoSize=false;expand.Dock=DockStyle.Fill;expand.Margin=new Padding(0);compactRoot.Controls.Add(expand,1,0);
         Controls.Add(compactRoot);BindDrop(normalHost);BindDrop(compactRoot);
         // The explorer has its own drag source. Do not bind its children as Launcher drop targets.
-        explorer=new ExplorerPane(config,SaveSettings,Append,ApproveExplorerChange,SetExplorerBusy,ExplorerChanged);
+        explorer=new ExplorerPane(config,SaveSettings,Append,ApproveExplorerChange,ApproveMapStatusChange,SetExplorerBusy,ExplorerChanged);
         explorer.Visible=false;normalHost.Controls.Add(explorer,2,0);
         ResizeEnd+=delegate{if(!compact&&!adjustingLayout&&WindowState==FormWindowState.Normal)RememberExplorerSize();};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
@@ -235,6 +235,13 @@ class Launcher : Form {
         var locked=running.Concat(waiting).SelectMany(j=>j.Inputs.Concat(new[]{j.Preset.Bat,j.WorkingDirectory,j.BmaxQueue})).Where(x=>!String.IsNullOrWhiteSpace(x)).ToArray();
         if(paths.Any(p=>locked.Any(q=>JobPaths.Overlap(p,q)))){
             MessageBox.Show(this,"実行中・待機中のジョブと重複しています。ジョブ終了後に操作してください。");return false;
+        }
+        return true;
+    }
+    bool ApproveMapStatusChange(string path){
+        if(updating||explorerBusy)return false;
+        if(running.Any(j=>JobScheduling.MapStatusConflicts(j,path))){
+            MessageBox.Show(this,"このMP3自体が処理に使用されています。音源転送またはBAT終了後に変更してください。");return false;
         }
         return true;
     }
