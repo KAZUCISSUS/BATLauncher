@@ -310,3 +310,22 @@ class RetryGenerationTests(unittest.IsolatedAsyncioTestCase):
                 await agent.generate(page,Path("song.mp3"),item,Path(td),60)
             attempt.assert_awaited_once()
             self.assertTrue((item/agent.TERMINAL).read_text(encoding="utf-8").startswith("CANCELED"))
+
+
+
+class ProgressWatchTests(unittest.TestCase):
+    def test_five_loops_counted_once_each(self):
+        watch=agent.ProgressWatch()
+        for i in range(5):
+            for value in (10,15,45,72,90,99,95,89):
+                self.assertFalse(watch.observe(value))
+            self.assertTrue(watch.observe(10))
+            self.assertEqual(watch.loops,i+1)
+            self.assertFalse(watch.observe(10))
+        self.assertEqual(watch.loops,agent.MAX_PROGRESS_LOOPS)
+
+    def test_estimate_time_fallback(self):
+        self.assertEqual(agent.estimated_loop_limit("Based on your track length and selected options, your map should take around 0.9 minutes."),270)
+        self.assertEqual(agent.estimated_loop_limit("should take around 2 minutes"),600)
+        self.assertIsNone(agent.estimated_loop_limit("Generating Level"))
+        self.assertIsNone(agent.estimated_loop_limit("should take around 0 minutes"))

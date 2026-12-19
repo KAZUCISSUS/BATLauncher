@@ -43,6 +43,20 @@ async def main():
           if(start===null || e.clientX-start<50 || !document.querySelector('[aria-label="Song Title"]').value || !document.querySelector('[aria-label="Song Artist"]').value) return;
           document.getElementById('modal').classList.add('is-active');
           document.getElementById('modal').hidden=false;
+          if(['#progress-loop','#estimate-loop'].includes(location.hash) && window.name!=='failed-once'){
+            window.name='failed-once';
+            if(location.hash==='#progress-loop'){
+              let high=false;
+              setInterval(()=>{
+                high=!high;
+                document.querySelector('progress').value=high?95:10;
+              },200);
+            }else{
+              document.getElementById('estimate').textContent='Based on your track length, your map should take around 0.01 minutes.';
+              document.querySelector('progress').value=95;
+            }
+            return;
+          }
           if(['#retry-toast','#reset-song'].includes(location.hash) && window.name!=='failed-once'){
             window.name='failed-once';
             setTimeout(()=>{
@@ -64,7 +78,7 @@ async def main():
           },400);
         });
         </script>"""
-        modal = '<div id="error-toast" hidden>Something weird happened. Try again?</div><div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><progress max="100" value="15"></progress><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
+        modal = '<div id="error-toast" hidden>Something weird happened. Try again?</div><div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><p id="estimate"></p><progress max="100" value="15"></progress><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
         pagefile.write_text('<style>select{display:none}label{display:inline-block;position:relative;margin:5px}label input{margin:0}label .check{position:absolute;left:0;top:0;width:18px;height:18px;background:purple;z-index:2}</style><input id="cover" type="file" accept="image/*"><input id="extension" type="file" accept="audio/*"><label class="upload control"><span>Or Upload Song</span><input id="song" type="file" accept=".mp3,.aiff,.aac,.ogg,.wav,.flac,audio/*"></label>'+tracks+controls+'<select><option value="DefaultEnvironment">Default</option><option value="Origins">Origins</option></select><select><option value="v2">V2</option><option value="v2-flow"> V2-Flow (Better flow, less creative) </option><option value="v1">V1 (More unpredictable, fewer modes)</option></select>'
                             +'<nav class="slash-level"><h2>Step 6. Slash to Download!</h2><svg id="red" width="160" height="160"><rect width="160" height="160" fill="orange"/></svg></nav><nav class="slash-level"><h2>Step 7. Give Feedback</h2><svg id="blue" width="120" height="120"><rect width="120" height="120" fill="blue"/></svg></nav>'
                             +modal+script,encoding="utf-8")
@@ -87,7 +101,7 @@ async def main():
                     assert await (await agent.find_audio_upload(page)).get_attribute("id") == "song"
                     # Use same fixture for simultaneous tracks; auto-download checks
                     # gesture, file choice, and required metadata.
-                    await agent.generate(page,source,item,output,30)
+                    await asyncio.wait_for(agent.generate(page,source,item,output,30),timeout=90)
                     assert await page.get_by_role("textbox",name="Song Title").input_value() == "sample"
                     assert await page.get_by_role("textbox",name="Song Artist").input_value() == "Unknown Artist"
                     assert await page.locator("#song").evaluate("(el) => el.files.length") == 1
@@ -109,6 +123,12 @@ async def main():
             await track(4)
             agent.URL=pagefile.as_uri()+"#reset-song"
             await track(5)
+            agent.GENERATION_POLL_SECONDS=.05
+            agent.MIN_LOOP_WATCH_SECONDS=1
+            agent.URL=pagefile.as_uri()+"#progress-loop"
+            await track(6)
+            agent.URL=pagefile.as_uri()+"#estimate-loop"
+            await track(7)
             page=await browser.new_page()
             try:
                 await page.set_content('<input type="file" accept=".mp3,.wav,.flac,audio/*" id="fallback"><input type="file" accept="image/*">')
@@ -125,7 +145,7 @@ async def main():
             finally:
                 await page.close()
             await browser.close()
-        assert len(list(output.glob("*/Info.dat")))==6
-        print("Two concurrent offline browser fixture tracks, ZIP fallback, file chooser retry, toast and song reset recovery: PASS")
+        assert len(list(output.glob("*/Info.dat")))==8
+        print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops and estimated timeout: PASS")
 if __name__=="__main__":
     asyncio.run(main())

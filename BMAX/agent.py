@@ -298,6 +298,34 @@ class RetryableSiteError(RuntimeError):
 RETRY_RESET_GRACE = 12
 RETRY_TOAST_GRACE = 3
 RETRY_START_GRACE = 25
+GENERATION_POLL_SECONDS = 1
+MAX_PROGRESS_LOOPS = 5
+MIN_LOOP_WATCH_SECONDS = 30
+
+
+class ProgressWatch:
+    """Count full-looking progress resets, not minor fluctuations."""
+    def __init__(self):
+        self.peak = 0
+        self.loops = 0
+
+    def observe(self, percent):
+        if self.peak >= 75 and self.peak - percent >= 40:
+            self.loops += 1
+            self.peak = percent
+            return True
+        self.peak = max(self.peak, percent)
+        return False
+
+
+def estimated_loop_limit(text):
+    match = re.search(r"should take around\s+(\d+(?:\.\d+)?)\s+minutes?", text, re.I)
+    if not match:
+        return None
+    seconds = float(match.group(1)) * 60
+    if seconds <= 0:
+        return None
+    return max(MIN_LOOP_WATCH_SECONDS, seconds * MAX_PROGRESS_LOOPS)
 
 
 async def selected_file_details(upload):
@@ -444,6 +472,9 @@ async def generate_once(page, source, item, timeout, event, state):
     modal = page.locator(".modal.is-active").filter(has_text=re.compile(r"Generating Level:", re.I))
     progress = modal.locator("progress")
     confirmed = False
+    confirmed_at = None
+    loop_limit = None
+    watch = ProgressWatch()
     completed_at = None
     last_percent = -10
     reset_since = toast_since = None
@@ -464,23 +495,38 @@ async def generate_once(page, source, item, timeout, event, state):
                 if not confirmed:
                     report(item, "BeatSage生成開始確認 OK")
                     confirmed = True
-                if await progress.count() == 1:
-                    value = await progress.get_attribute("value")
-                    if value is not None:
-                        percent = int(float(value))
-                        if percent >= last_percent + 10 or (percent == 100 and last_percent != 100):
-                            report(item, f"BeatSage生成中 {percent}%")
-                            last_percent = percent
-                        if percent >= 100:
-                            if completed_at is None:
-                                completed_at = time.monotonic()
-                                report(item, "生成完了・ZIP受信待ち")
-                            if not clicked_download and time.monotonic() - completed_at >= 8:
-                                retry = modal.get_by_text(re.compile(r"^Click here if the download didn.t begin$", re.I))
-                                if await retry.count() == 1 and await retry.is_visible() and await retry.is_enabled() and not event.done():
-                                    clicked_download = True
-                                    report(item, "生成済みZIPの再取得（再生成なし）")
-                                    await retry.click(timeout=10000)
+                    confirmed_at = now
+                if loop_limit is None:
+                    loop_limit = estimated_loop_limit(await modal.inner_text(timeout=5000))
+                # The bar can reach 100 repeatedly without actual completion.
+                # Only the real ZIP link (or download event) is completion evidence.
+                retry = modal.get_by_text(re.compile(r"^Click here if the download didn.t begin$", re.I))
+                download_ready = await retry.count() == 1 and await retry.is_visible() and await retry.is_enabled()
+                if download_ready:
+                    if completed_at is None:
+                        completed_at = now
+                        report(item, "生成完了・ZIP受信待ち")
+                    if not clicked_download and now - completed_at >= 8 and not event.done():
+                        clicked_download = True
+                        report(item, "生成済みZIPの再取得（再生成なし）")
+                        await retry.click(timeout=10000)
+                else:
+                    completed_at = None
+                    if await progress.count() == 1:
+                        value = await progress.get_attribute("value")
+                        if value is not None:
+                            maximum = await progress.get_attribute("max")
+                            percent = int(100 * float(value) / float(maximum or 100))
+                            if watch.observe(percent):
+                                report(item, f"進捗バー巻き戻り {watch.loops}/{MAX_PROGRESS_LOOPS} 周")
+                                last_percent = -10
+                                if watch.loops >= MAX_PROGRESS_LOOPS and not event.done():
+                                    raise RetryableSiteError("進捗バーが5周したため曲選択からやり直します")
+                            if percent >= last_percent + 10 or (percent == 100 and last_percent != 100):
+                                report(item, f"BeatSage生成中 {percent}%")
+                                last_percent = percent
+                    if loop_limit is not None and now - confirmed_at >= loop_limit and not event.done():
+                        raise RetryableSiteError(f"予想生成時間の5倍（{loop_limit:.0f}秒）を超過したため曲選択からやり直します")
             else:
                 song = page.get_by_text(source.name, exact=True)
                 song_present = await song.count() > 0 and await song.first.is_visible()
@@ -497,7 +543,7 @@ async def generate_once(page, source, item, timeout, event, state):
             if await download_button.count() == 1 and await download_button.is_visible() and await download_button.is_enabled():
                 await download_button.click(timeout=30000)
                 clicked_download = True
-        await asyncio.sleep(1)
+        await asyncio.sleep(GENERATION_POLL_SECONDS)
 
 
 async def store_download(download, item, output):
