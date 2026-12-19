@@ -330,6 +330,7 @@ internal sealed class ExplorerPane:UserControl {
     }
     void Back(){if(back.ContainsKey(LocationTab)&&back[LocationTab].Count>0)LoadFolder(back[LocationTab].Pop());}
     void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
+    static Color MapStatusColor(int state){return state==4?Color.OrangeRed:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;}
     void Render(){
         for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=i==filter?Accent:PanelBg;
         var view=CaptureView();
@@ -339,7 +340,7 @@ internal sealed class ExplorerPane:UserControl {
             string ext=Path.GetExtension(e.Name).ToLowerInvariant();
             string icon=e.Folder?"folder":ext==".mp3"||ext==".wav"?"audio":ext==".mp4"?"video":ExplorerFiles.Matches(e,4,"")?"text":"file";
             var item=new ListViewItem(e.Name,icon){Tag=e.Path};
-            item.SubItems.Add(e.MapStatus==-2?"":Mp3MapStatus.Label(e.MapStatus));item.SubItems[1].ForeColor=e.MapStatus==3?Color.OrangeRed:e.MapStatus==2?Color.LightGreen:e.MapStatus==1?Color.DeepSkyBlue:Fg;item.UseItemStyleForSubItems=false;
+            item.SubItems.Add(e.MapStatus==-2?"":Mp3MapStatus.Label(e.MapStatus));item.SubItems[1].ForeColor=MapStatusColor(e.MapStatus);item.UseItemStyleForSubItems=false;
             item.SubItems.Add(e.Modified.ToString("yyyy/MM/dd HH:mm"));item.SubItems.Add(e.Folder?"フォルダ":ext.TrimStart('.').ToUpperInvariant());item.SubItems.Add(e.Folder?"":(e.Bytes/1024.0).ToString("N0")+" KB");
             for(int i=0;i<item.SubItems.Count;i++){if(i!=1)item.SubItems[i].ForeColor=Fg;item.SubItems[i].BackColor=PanelBg;}
             list.Items.Add(item);if(selected.Contains(e.Path)){if(checkMode)item.Checked=true;else item.Selected=true;}
@@ -432,7 +433,7 @@ internal sealed class ExplorerPane:UserControl {
             if(LocationTab.SortColumn==1||LocationTab.SortColumn==2||LocationTab.SortColumn==4)Render();
             foreach(ListViewItem item in list.Items)if(String.Equals((string)item.Tag,path,StringComparison.OrdinalIgnoreCase)){
                 item.SubItems[1].Text=Mp3MapStatus.Label(result.MapStatus);
-                item.SubItems[1].ForeColor=result.MapStatus==3?Color.OrangeRed:result.MapStatus==2?Color.LightGreen:result.MapStatus==1?Color.DeepSkyBlue:Fg;
+                item.SubItems[1].ForeColor=MapStatusColor(result.MapStatus);
                 item.SubItems[2].Text=result.Modified.ToString("yyyy/MM/dd HH:mm");
                 item.SubItems[4].Text=(result.Bytes/1024.0).ToString("N0")+" KB";break;
             }

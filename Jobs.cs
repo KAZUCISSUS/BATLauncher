@@ -31,10 +31,42 @@ internal static class PresetTargets {
     }
 }
 internal static class JobScheduling {
-    internal static bool Conflicts(LauncherJob a,LauncherJob b){
-        if(a.Preset.Bmax&&b.Preset.Bmax)return true;
-        if(!a.Preset.Bmax&&!b.Preset.Bmax&&JobPaths.Overlap(a.Preset.Bat,b.Preset.Bat))return true;
-        return a.Inputs.Any(f=>b.Inputs.Any(g=>JobPaths.Overlap(f,g)));
+    internal static string ConflictReason(LauncherJob a,LauncherJob b){
+        if(a.Preset.Bmax&&b.Preset.Bmax){
+            // The agent already serializes songs globally. Serialize only the
+            // publication of queue jobs so a later job cannot overtake a copy.
+            return a.SourcesStaged||b.SourcesStaged?null:"BMAX音源転送待ち";
+        }
+        if(a.Preset.Bmax||b.Preset.Bmax){
+            var remote=a.Preset.Bmax?a:b;
+            var local=a.Preset.Bmax?b:a;
+            // A staged BMAX song never reads the original MP3 again.
+            // Keep the actual shared job folder protected from local BATs.
+            if(!String.IsNullOrWhiteSpace(remote.QueueFolder)&&local.Inputs.Any(f=>JobPaths.Overlap(f,remote.QueueFolder)))
+                return "BMAX共有ジョブフォルダ重複";
+            if(remote.SourcesStaged)return null;
+            foreach(var song in remote.Inputs)foreach(var target in local.Inputs){
+                if(!JobPaths.Overlap(song,target))continue;
+                // The supplied Expert BAT enumerates map directories, not
+                // loose MP3s directly in a non-map parent folder.
+                bool expert=String.Equals(Path.GetFileName(local.Preset.Bat),"2. Expert 生成・方向修正・採点・ライティング.bat",StringComparison.OrdinalIgnoreCase);
+                bool looseAudio=expert&&Directory.Exists(target)&&!File.Exists(Path.Combine(target,"Info.dat"))&&
+                    String.Equals(Path.GetDirectoryName(Path.GetFullPath(song)),Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar),StringComparison.OrdinalIgnoreCase);
+                if(!looseAudio)return "音源転送前の対象重複: "+song;
+            }
+            return null;
+        }
+        if(JobPaths.Overlap(a.Preset.Bat,b.Preset.Bat))return "同一BAT";
+        foreach(var f in a.Inputs)foreach(var g in b.Inputs)if(JobPaths.Overlap(f,g))return "対象重複: "+f;
+        return null;
+    }
+    internal static bool Conflicts(LauncherJob a,LauncherJob b){return ConflictReason(a,b)!=null;}
+    internal static string WaitingReason(LauncherJob job,IList<LauncherJob> waiting,IList<LauncherJob> running){
+        foreach(var prior in running.Concat(waiting.TakeWhile(x=>x!=job).Where(x=>!x.Stop))){
+            string reason=ConflictReason(job,prior);
+            if(reason!=null)return "#"+prior.Id+" "+prior.Preset.Name+" / "+reason;
+        }
+        return null;
     }
     // ID3-only edits are not destructive folder operations. Protect actual
     // live inputs, but not unrelated files sharing a name stem or work directory.
@@ -132,11 +164,11 @@ internal static class BmaxClient {
         File.Move(temp,ready);
         return items;
     }
-    internal static Task<string> Run(LauncherJob job,string queue,Action<string> log){
+    internal static Task<string> Run(LauncherJob job,string queue,Action<string> log,Action staged){
         return Task.Run<string>(delegate{
             // Only publish the job after all files have been copied successfully.
             if(!Directory.Exists(queue))throw new IOException("共有キューが見つかりません。BMAX Agentと同じ共有パスを設定してください。");
-            string name="job-"+DateTime.UtcNow.ToString("yyyyMMddHHmmss")+"-"+Guid.NewGuid().ToString("N");
+            string name="job-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfffffff")+"-"+Guid.NewGuid().ToString("N");
             string path=Path.Combine(queue,name);
             Directory.CreateDirectory(path);job.QueueFolder=path;
             List<string> items;
@@ -147,6 +179,9 @@ internal static class BmaxClient {
                 job.SourcesStaged=true;
             }catch{if(!File.Exists(Path.Combine(path,"ready")))try{Directory.Delete(path,true);}catch{}throw;}
             log("BMAXへ送信: "+job.Inputs.Length+"曲 / "+items.Count+"パターン（曲ごとに8画面）: "+name);
+            // The queue's ready marker is published; let another submission
+            // start without waiting for the eight browser windows to finish.
+            if(staged!=null)staged();
             bool cancelSent=false;string last="";
             var reported=new HashSet<string>();
             DateTime lastContact=DateTime.UtcNow;

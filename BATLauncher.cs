@@ -334,7 +334,8 @@ class Launcher : Form {
     void EnqueueJob(Preset p,string[] inputs,string wd,string queue){
         var j=new LauncherJob{Id=nextJobId++,Preset=p.Snapshot(),Inputs=(string[])inputs.Clone(),Status="順番待ち",Waiting=true,WorkingDirectory=wd,BmaxQueue=queue};
         waiting.Add(j);history.Add(j);
-        if(JobScheduling.NextReady(waiting,running)!=j)JobLog(j,"順番待ち登録 / "+inputs.Length+"件");
+        string reason=JobScheduling.WaitingReason(j,waiting,running);
+        if(reason!=null){j.Status="順番待ち: "+reason;JobLog(j,j.Status+" / "+inputs.Length+"件");}
         PumpJobs();
     }
     void PumpJobs(){
@@ -350,6 +351,11 @@ class Launcher : Form {
                 running.Add(next);
                 JobLog(next,next.Preset.Bmax?"開始 / "+next.Inputs.Length+"曲 / "+BmaxClient.PatternCount(next.Inputs.Length)+"譜面":"開始 / "+next.Inputs.Length+"件");
                 RunQueuedJob(next);
+            }
+            foreach(var j in waiting){
+                string reason=JobScheduling.WaitingReason(j,waiting,running);
+                string status=reason==null?"順番待ち":"順番待ち: "+reason;
+                if(j.Status!=status){j.Status=status;JobLog(j,status);}
             }
         }finally{pumping=false;UpdateState();}
     }
@@ -424,7 +430,9 @@ class Launcher : Form {
             if(inputs.Any(f=>!File.Exists(f)&&!Directory.Exists(f)))throw new IOException("待機中に対象がなくなりました。再登録してください。");
             if(!inputs.All(f=>Matches(p,f)))throw new IOException("待機中に対象の種類が変わりました。");
             if(p.Bmax){
-                result=await BmaxClient.Run(state,state.BmaxQueue,delegate(string msg){JobLog(state,msg);});
+                result=await BmaxClient.Run(state,state.BmaxQueue,delegate(string msg){JobLog(state,msg);},delegate{
+                    if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(new Action(PumpJobs));}catch(InvalidOperationException){}
+                });
             }else{
                 if(!File.Exists(p.Bat)||!Directory.Exists(state.WorkingDirectory))throw new IOException("待機中にBATまたは作業フォルダがなくなりました。");
                 var jobs=p.PerFile?inputs.Select(f=>new[]{f}).ToArray():new[]{inputs};

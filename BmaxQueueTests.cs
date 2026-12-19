@@ -83,7 +83,25 @@ internal static class BmaxQueueTests {
         bmax.SourcesStaged=true;
         Check(!JobScheduling.MapStatusConflicts(bmax,mp3),"BMAX original MP3 editable after copy");
         Check(JobScheduling.MapStatusConflicts(bmax,Path.Combine(bmax.QueueFolder,"sources","song.mp3")),"BMAX staged source remains protected");
-        Console.WriteLine("Conflict queue, FIFO, cancellation and MP3 tag edit locks: PASS");
+        string maps=Path.Combine(root,"maps");Directory.CreateDirectory(maps);
+        var expert=new LauncherJob{Id=20,Preset=new Preset{Name="Expert",Bat=Path.Combine(root,"2. Expert 生成・方向修正・採点・ライティング.bat")},Inputs=new[]{maps}};
+        var secondBmax=new LauncherJob{Id=21,Preset=new Preset{Name="BMAX",Bmax=true},Inputs=new[]{mp3}};
+        Check(!JobScheduling.Conflicts(expert,secondBmax),"Expert and BMAX independent source run together");
+        secondBmax.Inputs=new[]{Path.Combine(maps,"loose.mp3")};
+        Check(!JobScheduling.Conflicts(expert,secondBmax),"Expert parent ignores loose audio file");
+        File.WriteAllText(Path.Combine(maps,"Info.dat"),"map");
+        Check(JobScheduling.Conflicts(expert,secondBmax),"Actual map folder protected before copy");
+        secondBmax.Inputs=new[]{mp3};
+        bmax.SourcesStaged=false;
+        Check(JobScheduling.Conflicts(secondBmax,bmax),"Serialize queue publication only");
+        bmax.SourcesStaged=true;
+        Check(!JobScheduling.Conflicts(secondBmax,bmax),"Prior BMAX generating does not delay new queue submission");
+        Check(JobScheduling.NextReady(new[]{secondBmax},new[]{expert,bmax})==secondBmax,"BMAX can submit while Expert and earlier BMAX generation run");
+        secondBmax.Inputs=new[]{Path.Combine(maps,"loose.mp3")};
+        Check(JobScheduling.WaitingReason(secondBmax,new[]{secondBmax},new[]{expert}).Contains("音源転送前の対象重複"),"Waiting explains actual overlap");
+        secondBmax.SourcesStaged=true;
+        Check(!JobScheduling.Conflicts(expert,secondBmax),"Staged audio no longer conflicts with its original path");
+        Console.WriteLine("Independent Expert/BMAX dispatch, FIFO staging, waiting reasons and MP3 tag edit locks: PASS");
     }
     static void TestManualFallback(){
         using(var process=Process.GetCurrentProcess())
@@ -193,7 +211,9 @@ internal static class BmaxQueueTests {
         // Synthetic audio segment plus ID3v1 trailer: verify all byte ranges
         // outside the selected COMM are preserved, not an audio decode test.
         var audio=new byte[]{255,251,144,100}.Concat(Enumerable.Range(0,650).Select(x=>(byte)(x%256))).Concat(new byte[128]).ToArray();
-        Check(Mp3MapStatus.Next("日本語メモ")==": 日本語メモ","Initial marker");
+        Check(Mp3MapStatus.Next("日本語メモ")=="; 日本語メモ","New planned marker");
+        Check(Mp3MapStatus.Next("; 日本語メモ")==": 日本語メモ","Planned to created");
+        Check(Mp3MapStatus.State(": 日本語メモ")==2&&Mp3MapStatus.State(":: 日本語メモ")==3&&Mp3MapStatus.State("☠ 日本語メモ")==4,"Legacy markers retain original meaning");
         Check(Mp3MapStatus.Next(": 日本語メモ")==":: 日本語メモ","Second marker");
         Check(Mp3MapStatus.Next(":: 日本語メモ")=="☠ 日本語メモ","Skull marker");
         Check(Mp3MapStatus.Next("☠ 日本語メモ")=="日本語メモ","Reset marker only");
@@ -205,17 +225,17 @@ internal static class BmaxQueueTests {
             var comment=RawFrame("COMM",new byte[]{1,106,112,110,255,254,0,0,255,254}.Concat(System.Text.Encoding.Unicode.GetBytes("日本語メモ")).ToArray(),version==4);
             var data=title.Concat(art).Concat(named).Concat(comment).Concat(new byte[100]).ToArray();
             File.WriteAllBytes(path,new byte[]{73,68,51,(byte)version,0,0}.Concat(EncodeSize(data.Length,true)).Concat(data).Concat(audio).ToArray());
-            var expected=new[]{": 日本語メモ",":: 日本語メモ","☠ 日本語メモ","日本語メモ"};
+            var expected=new[]{"; 日本語メモ",": 日本語メモ",":: 日本語メモ","☠ 日本語メモ","日本語メモ"};
             for(int i=0;i<expected.Length;i++){
                 Check(Mp3MapStatus.Cycle(path)==expected[i],"Cycle return v"+version);
                 Check(Mp3MapStatus.ReadComment(path)==expected[i],"Cycle persistence v"+version);
-                Check(Mp3MapStatus.ReadState(path)==(i+1)%4,"Saved state");
+                Check(Mp3MapStatus.ReadState(path)==(i+1)%5,"Saved state");
                 Check(AudioAndTail(path).SequenceEqual(audio),"Audio bytes unchanged");
                 Check(File.ReadAllBytes(path).Skip(10).Take(title.Length+art.Length+named.Length).SequenceEqual(title.Concat(art).Concat(named)),"Noncomment frames retained exactly");
             }
         }
         string untagged=Path.Combine(root,"untagged.mp3");File.WriteAllBytes(untagged,audio);
-        Check(Mp3MapStatus.Cycle(untagged)==": ","Create ID3 comment");
+        Check(Mp3MapStatus.Cycle(untagged)=="; ","Create ID3 comment");
         Check(AudioAndTail(untagged).SequenceEqual(audio),"Tagless audio preserved");
         string unsupported=Path.Combine(root,"unsupported.mp3");
         var original=new byte[]{73,68,51,4,0,128,0,0,0,0}.Concat(audio).ToArray();
