@@ -253,12 +253,55 @@ async def configure(page):
                 raise RuntimeError("最終設定値の確認失敗: " + label)
 
 
-async def prepare(page, source=None):
+def report(item, message):
+    if item is not None:
+        atomic_text(item / "status.txt", message)
+        print(f"[{item.parent.name}/{item.name}] {message}", flush=True)
+
+
+async def prepare(page, source=None, item=None):
+    report(item, "既存画面を準備中")
     await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
     upload = await find_audio_upload(page, timeout=30)
     if source is not None:
-        await upload.set_input_files(str(source))
+        report(item, "音源選択中")
+        await upload.set_input_files(str(source), timeout=30000)
+        # The real page renders track details asynchronously. A successful file
+        # input operation alone does not prove that the application accepted it.
+        title = page.get_by_role("textbox", name="Song Title", exact=True)
+        artist = page.get_by_role("textbox", name="Song Artist", exact=True)
+        await title.wait_for(state="visible", timeout=30000)
+        await artist.wait_for(state="visible", timeout=30000)
+        await page.get_by_text(source.name, exact=True).first.wait_for(state="visible", timeout=30000)
+        if not (await title.input_value()).strip():
+            await title.fill(source.stem)
+        if not (await artist.input_value()).strip():
+            await artist.fill("Unknown Artist")
+        if not (await title.input_value()).strip() or not (await artist.input_value()).strip():
+            raise RuntimeError("曲名またはアーティスト名の入力確認失敗")
+        report(item, "音源・曲情報確認 OK")
     await configure(page)
+    report(item, "生成設定確認 OK")
+
+
+async def slash_block(page, control):
+    # BeatSage requires a left-to-right mouse gesture, not a click.
+    # The painted block occupies the middle half of its SVG viewBox.
+    await control.scroll_into_view_if_needed(timeout=15000)
+    box = await control.bounding_box()
+    viewport = await page.evaluate("() => ({width: innerWidth, height: innerHeight})")
+    if not box or box["width"] < 40 or box["height"] < 40:
+        raise RuntimeError("スラッシュブロックの座標を取得できません")
+    x1, x2 = box["x"] + box["width"] * .15, box["x"] + box["width"] * .85
+    y = box["y"] + box["height"] * .5
+    if not (0 <= x1 < x2 < viewport["width"] and 0 <= y < viewport["height"]):
+        raise RuntimeError("スラッシュブロックが画面内に収まっていません")
+    await page.mouse.move(x1, y)
+    await page.mouse.down()
+    try:
+        await page.mouse.move(x2, y, steps=16)
+    finally:
+        await page.mouse.up()
 
 
 async def find_generate_control(page):
@@ -274,13 +317,13 @@ async def find_generate_control(page):
 
 
 async def generate(page, source, item, output, timeout):
-    await prepare(page, source)
+    await prepare(page, source, item)
     button, is_slash = await find_generate_control(page)
     await button.wait_for(state="visible", timeout=30000)
     if (item.parent / "cancel").exists():
         atomic_text(item / TERMINAL, "CANCELED\n生成送信前に停止")
         return
-    atomic_text(item / "status.txt", "生成・ダウンロード待ち")
+    report(item, "生成開始操作中")
     # Never click generate twice. If there is a separate Download button, click it only
     # when it appears after explicit Generate and only if no download event arrived.
     event = asyncio.get_running_loop().create_future()
@@ -291,26 +334,60 @@ async def generate(page, source, item, output, timeout):
     started = time.monotonic()
     try:
         original = (await button.text_content() or "").strip()
-        await button.click(timeout=30000)
+        if is_slash:
+            await slash_block(page, button)
+        else:
+            await button.click(timeout=30000)
         clicked_download = False
+        modal = page.locator(".modal.is-active").filter(has_text=re.compile(r"Generating Level:", re.I))
+        progress = modal.locator("progress")
+        confirmed = False
+        completed_at = None
+        last_percent = -10
         while not event.done():
             if time.monotonic() - started > timeout:
                 raise TimeoutError("生成/ZIP待機タイムアウト（自動再生成なし）")
+            if is_slash:
+                if await modal.count() == 1 and await modal.is_visible():
+                    if not confirmed:
+                        report(item, "BeatSage生成開始確認 OK")
+                        confirmed = True
+                    if await progress.count() == 1:
+                        value = await progress.get_attribute("value")
+                        if value is not None:
+                            percent = int(float(value))
+                            if percent >= last_percent + 10 or (percent == 100 and last_percent != 100):
+                                report(item, f"BeatSage生成中 {percent}%")
+                                last_percent = percent
+                            if percent >= 100:
+                                if completed_at is None:
+                                    completed_at = time.monotonic()
+                                    report(item, "生成完了・ZIP受信待ち")
+                                if not clicked_download and time.monotonic() - completed_at >= 8:
+                                    retry = modal.get_by_text(re.compile(r"^Click here if the download didn.t begin$", re.I))
+                                    if await retry.count() == 1 and await retry.is_visible() and await retry.is_enabled() and not event.done():
+                                        clicked_download = True
+                                        report(item, "生成済みZIPの再取得（再生成なし）")
+                                        await retry.click(timeout=10000)
+                if not confirmed and time.monotonic() - started > 25:
+                    raise RuntimeError("スラッシュ操作後に生成開始を確認できません（自動再生成なし）")
             if not is_slash and re.search("generate", original, re.I) and not clicked_download:
                 download_button = page.get_by_role("button", name=re.compile(r"^\s*Download(?:\s+(?:Level|Map|Beatmap|ZIP))?\s*$", re.I))
                 if await download_button.count() == 1 and await download_button.is_visible() and await download_button.is_enabled():
                     await download_button.click(timeout=30000)
                     clicked_download = True
             await asyncio.sleep(1)
+        report(item, "ZIPダウンロード検知")
         download = event.result()
         if not download.suggested_filename.lower().endswith(".zip"):
             raise RuntimeError("ZIP以外のダウンロードを検出しました")
         zipname = archive_name(download.suggested_filename) + ".zip"
         zip_path = item / zipname
         await asyncio.wait_for(download.save_as(str(zip_path)), timeout=180)
-        atomic_text(item / "status.txt", "書庫別解凍中")
+        report(item, "書庫別解凍中")
         final = await asyncio.to_thread(extract_archive, zip_path, output, zipname)
         atomic_text(item / TERMINAL, "OK\n" + final)
+        report(item, "完了")
     finally:
         page.remove_listener("download", on_download)
 

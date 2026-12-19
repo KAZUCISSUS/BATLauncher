@@ -1,4 +1,4 @@
-﻿BAT Launcher 更新版 1.4.4
+﻿BAT Launcher 更新版 1.4.5
 =====================
 
 Windows 10 / 11 用。標準の .NET Framework 4.5 以上を使用。

@@ -20,9 +20,35 @@ async def main():
         controls="".join('<label><input type="checkbox" '+('checked' if not wanted else '')+'><span class="check"></span>'+label+'</label>'
                          for group in (agent.DIFFICULTIES,agent.MODES,agent.EVENTS) for label,wanted in group.items())
         pagefile=root/"fixture.html"
-        pagefile.write_text('<style>select{display:none}label{display:inline-block;position:relative;margin:5px}label input{margin:0}label .check{position:absolute;left:0;top:0;width:18px;height:18px;background:purple;z-index:2}</style><input id="cover" type="file" accept="image/*"><input id="extension" type="file" accept="audio/*"><label class="upload control"><input id="song" type="file" accept=".mp3,.aiff,.aac,.ogg,.wav,.flac,audio/*"></label>'+controls+'<select><option value="DefaultEnvironment">Default</option><option value="Origins">Origins</option></select><select><option value="v2">V2</option><option value="v2-flow"> V2-Flow (Better flow, less creative) </option><option value="v1">V1 (More unpredictable, fewer modes)</option></select>'
-                            +'<nav class="slash-level"><h2>Step 6. Slash to Download!</h2><svg id="red" width="120" height="120" onclick="document.getElementById(\'download\').click()"><rect width="120" height="120" fill="red"/></svg></nav><nav class="slash-level"><h2>Step 7. Give Feedback</h2><svg id="blue" width="120" height="120"><rect width="120" height="120" fill="blue"/></svg></nav>'
-                            +'<a id="download" download="sample.zip" href="data:application/zip;base64,'+data+'">ZIP</a>',encoding="utf-8")
+        # Mimic real asynchronous metadata and a gesture-only SVG. One parallel
+        # job auto-downloads; the other needs the completed-modal fallback.
+        tracks = '<div id="details" hidden><p>Your track details:</p><p id="filename"></p><input aria-label="Song Title"><input aria-label="Song Artist"></div>'
+        script = """<script>
+        let start = null;
+        const song = document.getElementById('song');
+        song.addEventListener('change', () => {
+          setTimeout(() => {
+            document.getElementById('filename').textContent=song.files[0].name;
+            document.getElementById('details').hidden=false;
+          }, 200);
+        });
+        const red=document.getElementById('red');
+        red.addEventListener('mousedown', e=>{start=e.clientX;});
+        red.addEventListener('mouseup', e=>{
+          if(start===null || e.clientX-start<50 || !document.querySelector('[aria-label="Song Title"]').value || !document.querySelector('[aria-label="Song Artist"]').value) return;
+          document.getElementById('modal').classList.add('is-active');
+          document.getElementById('modal').hidden=false;
+          setTimeout(()=>{
+            document.querySelector('progress').value=100;
+            document.getElementById('download').hidden=false;
+            if(!location.hash) document.getElementById('download').click();
+          },400);
+        });
+        </script>"""
+        modal = '<div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><progress max="100" value="15"></progress><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
+        pagefile.write_text('<style>select{display:none}label{display:inline-block;position:relative;margin:5px}label input{margin:0}label .check{position:absolute;left:0;top:0;width:18px;height:18px;background:purple;z-index:2}</style><input id="cover" type="file" accept="image/*"><input id="extension" type="file" accept="audio/*"><label class="upload control"><input id="song" type="file" accept=".mp3,.aiff,.aac,.ogg,.wav,.flac,audio/*"></label>'+tracks+controls+'<select><option value="DefaultEnvironment">Default</option><option value="Origins">Origins</option></select><select><option value="v2">V2</option><option value="v2-flow"> V2-Flow (Better flow, less creative) </option><option value="v1">V1 (More unpredictable, fewer modes)</option></select>'
+                            +'<nav class="slash-level"><h2>Step 6. Slash to Download!</h2><svg id="red" width="160" height="160"><rect width="160" height="160" fill="orange"/></svg></nav><nav class="slash-level"><h2>Step 7. Give Feedback</h2><svg id="blue" width="120" height="120"><rect width="120" height="120" fill="blue"/></svg></nav>'
+                            +modal+script,encoding="utf-8")
         agent.URL=pagefile.as_uri()
         output=root/"out";output.mkdir()
         source=root/"sample.mp3";source.write_bytes(b"fake fixture")
@@ -40,7 +66,11 @@ async def main():
                     assert await page.locator("select").nth(0).input_value() == "Origins"
                     assert await page.locator("select").nth(1).input_value() == "v2-flow"
                     assert await (await agent.find_audio_upload(page)).get_attribute("id") == "song"
+                    # Use same fixture for simultaneous tracks; auto-download checks
+                    # gesture, file choice, and required metadata.
                     await agent.generate(page,source,item,output,30)
+                    assert await page.get_by_role("textbox",name="Song Title").input_value() == "sample"
+                    assert await page.get_by_role("textbox",name="Song Artist").input_value() == "Unknown Artist"
                     assert await page.locator("#song").evaluate("(el) => el.files.length") == 1
                     assert await page.locator("#cover").evaluate("(el) => el.files.length") == 0
                     assert await page.locator("#extension").evaluate("(el) => el.files.length") == 0
@@ -49,6 +79,8 @@ async def main():
                 finally:
                     await context.close()
             await asyncio.gather(*(track(n) for n in range(2)))
+            agent.URL=pagefile.as_uri()+"#fallback"
+            await track(2)
             page=await browser.new_page()
             try:
                 await page.set_content('<input type="file" accept=".mp3,.wav,.flac,audio/*" id="fallback"><input type="file" accept="image/*">')
@@ -65,7 +97,7 @@ async def main():
             finally:
                 await page.close()
             await browser.close()
-        assert len(list(output.glob("*/Info.dat")))==2
-        print("Two concurrent offline browser fixture tracks: PASS")
+        assert len(list(output.glob("*/Info.dat")))==3
+        print("Two concurrent offline browser fixture tracks and ZIP fallback: PASS")
 if __name__=="__main__":
     asyncio.run(main())
