@@ -295,9 +295,12 @@ class RetryableSiteError(RuntimeError):
     """Site rejected or lost a generation before any ZIP was received."""
 
 
-RETRY_RESET_GRACE = 12
-RETRY_TOAST_GRACE = 3
-RETRY_START_GRACE = 25
+RETRY_RESET_GRACE = 3
+RETRY_TOAST_GRACE = 1.5
+RETRY_START_GRACE = 15
+DOWNLOAD_RETRY_INTERVAL = 5
+DOWNLOAD_RETRY_LIMIT = 3
+DOWNLOAD_FINAL_GRACE = 8
 GENERATION_POLL_SECONDS = 1
 MAX_PROGRESS_LOOPS = 5
 MIN_LOOP_WATCH_SECONDS = 30
@@ -459,6 +462,13 @@ async def find_generate_control(page):
     return await unique(page.get_by_role("button", name=pattern), "Generate/Download"), False
 
 
+async def visible_match(locator):
+    for candidate in await locator.all():
+        if await candidate.is_visible():
+            return candidate
+    return None
+
+
 async def generate_once(page, source, item, timeout, event, state):
     from playwright.async_api import TimeoutError as PlaywrightTimeout
     try:
@@ -486,6 +496,8 @@ async def generate_once(page, source, item, timeout, event, state):
     else:
         await button.click(timeout=30000)
     clicked_download = False
+    download_attempts = 0
+    last_download_click = None
     modal = page.locator(".modal.is-active").filter(has_text=re.compile(r"Generating Level:", re.I))
     progress = modal.locator("progress")
     confirmed = False
@@ -495,45 +507,57 @@ async def generate_once(page, source, item, timeout, event, state):
     completed_at = None
     last_percent = -10
     reset_since = toast_since = None
-    error_toast = page.get_by_text(re.compile(r"^Something weird happened\. Try again\?$", re.I))
+    error_toast = page.get_by_text(re.compile(r"Something weird happened\.\s*Try again\?", re.I))
     while not event.done():
         now = time.monotonic()
-        if now - started > timeout and not event.done():
+        if now - started > timeout and completed_at is None and not event.done():
             raise RetryableSiteError("生成/ZIP待機タイムアウト")
         if is_slash:
             modal_visible = await modal.count() == 1 and await modal.is_visible()
-            if await error_toast.count() and await error_toast.first.is_visible():
-                if toast_since is None:
-                    toast_since = now
-            if toast_since is not None and now - toast_since >= RETRY_TOAST_GRACE and not event.done():
-                raise RetryableSiteError("BeatSageが生成エラーを表示しました")
             if modal_visible:
-                reset_since = None
+                reset_since = toast_since = None
                 if not confirmed:
                     report(item, "BeatSage生成開始確認 OK")
                     confirmed = True
                     confirmed_at = now
-                modal_text = await modal.inner_text(timeout=5000)
+                try:
+                    modal_text = await modal.inner_text(timeout=2000)
+                except PlaywrightTimeout:
+                    # The modal can disappear between visibility and reading.
+                    await asyncio.sleep(GENERATION_POLL_SECONDS)
+                    continue
                 if loop_limit is None:
                     loop_limit = estimated_loop_limit(modal_text)
                 # The bar can reach 100 repeatedly without actual completion.
                 # Only the real ZIP link (or download event) is completion evidence.
-                retry = modal.get_by_text(re.compile(r"^Click here if the download didn.t begin$", re.I))
-                download_ready = await retry.count() == 1 and await retry.is_visible() and await retry.is_enabled()
+                retry_pattern = re.compile(r"Click here if the download didn.t begin", re.I)
+                retry = await visible_match(modal.get_by_role("link", name=retry_pattern))
+                if retry is None:
+                    retry = await visible_match(modal.get_by_role("button", name=retry_pattern))
+                if retry is None:
+                    retry = await visible_match(modal.get_by_text(retry_pattern))
+                download_ready = retry is not None and await retry.is_enabled()
                 if download_ready:
                     if completed_at is None:
                         completed_at = now
                         report(item, "生成完了・ZIP受信待ち")
-                    if not clicked_download and now - completed_at >= 8 and not event.done():
-                        clicked_download = True
-                        report(item, "生成済みZIPの再取得（再生成なし）")
-                        await retry.click(timeout=10000)
+                    due = completed_at + DOWNLOAD_RETRY_INTERVAL if last_download_click is None else last_download_click + DOWNLOAD_RETRY_INTERVAL
+                    if download_attempts < DOWNLOAD_RETRY_LIMIT and now >= due and not event.done():
+                        download_attempts += 1
+                        last_download_click = now
+                        report(item, f"生成済みZIPの再取得 {download_attempts}/{DOWNLOAD_RETRY_LIMIT}（再生成なし）")
+                        try:
+                            await retry.click(timeout=3000)
+                        except PlaywrightTimeout:
+                            report(item, "ZIP再取得操作中に画面が変化・再確認します")
+                    elif download_attempts >= DOWNLOAD_RETRY_LIMIT and now >= last_download_click + DOWNLOAD_FINAL_GRACE and not event.done():
+                        raise RetryableSiteError("生成完了後もZIPを受信できませんでした")
                 else:
                     completed_at = None
                     if await progress.count() == 1:
-                        value = await progress.get_attribute("value")
+                        value = await progress.get_attribute("value", timeout=2000)
                         if value is not None:
-                            maximum = await progress.get_attribute("max")
+                            maximum = await progress.get_attribute("max", timeout=2000)
                             percent = int(100 * float(value) / float(maximum or 100))
                             if percent >= last_percent + 10 or (percent == 100 and last_percent != 100):
                                 report(item, f"BeatSage生成中 {percent}%")
@@ -546,13 +570,25 @@ async def generate_once(page, source, item, timeout, event, state):
                     if loop_limit is not None and now - confirmed_at >= loop_limit and not event.done():
                         raise RetryableSiteError(f"予想生成時間の5倍（{loop_limit:.0f}秒）を超過したため曲選択からやり直します")
             else:
-                song = page.get_by_text(source.name, exact=True)
-                song_present = await song.count() > 0 and await song.first.is_visible()
+                completed_at = None
+                # A visible error toast or lost generation modal is a site
+                # reset. Never interpret a hidden/old toast as a new failure.
+                toast_visible = await visible_match(error_toast) is not None
+                song_present = await visible_match(page.get_by_text(source.name, exact=True)) is not None
+                reason = "生成前に戻された（曲選択済み）" if song_present else "曲選択が解除された"
+                if toast_visible:
+                    if toast_since is None:
+                        toast_since = now
+                        report(item, "生成エラー表示を検知: " + reason)
+                    elif now - toast_since >= RETRY_TOAST_GRACE and not event.done():
+                        raise RetryableSiteError("BeatSage生成エラー: " + reason)
+                else:
+                    toast_since = None
                 if confirmed or not song_present:
                     if reset_since is None:
                         reset_since = now
+                        report(item, "画面復帰検知: " + reason)
                     elif now - reset_since >= RETRY_RESET_GRACE and not event.done():
-                        reason = "曲選択まで戻された" if not song_present else "生成画面が消失した"
                         raise RetryableSiteError(reason + "（ZIP未受信）")
                 if not confirmed and now - started > RETRY_START_GRACE and not event.done():
                     raise RetryableSiteError("スラッシュ後に生成開始を確認できません")
@@ -579,10 +615,11 @@ async def store_download(download, item, output):
 
 def retry_delay(failures):
     # Back off repeated transient server failures; do not hammer the service.
-    return min(120, 10 * 2 ** min(failures - 1, 4)) + (uuid.uuid4().int % 4000) / 1000
+    return min(120, 5 * 2 ** min(failures - 1, 5)) + (uuid.uuid4().int % 4000) / 1000
 
 
 async def generate(page, source, item, output, timeout):
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
     failures = 0
     event = asyncio.get_running_loop().create_future()
     state = {"submitted": False}
@@ -605,10 +642,7 @@ async def generate(page, source, item, output, timeout):
                 return
             try:
                 await generate_once(page, source, item, timeout, event, state)
-                if event.done():
-                    await store_download(event.result(), item, output)
-                return
-            except RetryableSiteError as exc:
+            except (RetryableSiteError, PlaywrightTimeout) as exc:
                 failures += 1
                 wait = retry_delay(failures)
                 report(item, f"生成失敗: {exc} / {failures}回目 / {wait:.0f}秒後に再試行")
@@ -629,6 +663,10 @@ async def generate(page, source, item, output, timeout):
                     if remaining <= 0:
                         break
                     await asyncio.sleep(min(1, remaining))
+            else:
+                if event.done():
+                    await store_download(event.result(), item, output)
+                return
     finally:
         page.remove_listener("download", on_download)
 

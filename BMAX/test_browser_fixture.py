@@ -84,6 +84,10 @@ async def main():
         let start = null;
         const song = document.getElementById('song');
         let changes=0;
+        let downloadClicks=0;
+        document.getElementById('download').addEventListener('click', e=>{
+          if(location.hash==='#fallback-retry' && ++downloadClicks===1) e.preventDefault();
+        });
         song.addEventListener('change', async () => {
           changes++;
           if(location.hash==='#chooser' && changes===1) return;
@@ -128,15 +132,29 @@ async def main():
             },1500);
             return;
           }
-          document.getElementById('error-toast').hidden=true;
+          if(location.hash==='#stale-toast') {
+            if(window.name) throw new Error('Unexpected regeneration');
+            window.name='submitted';
+            document.getElementById('error-toast').hidden=false;
+          }else document.getElementById('error-toast').hidden=true;
+          if(location.hash==='#transient-toast'){
+            if(window.name) throw new Error('Unexpected regeneration');
+            window.name='submitted';
+            document.getElementById('modal').hidden=true;
+            document.getElementById('error-toast').hidden=false;
+            setTimeout(()=>{
+              document.getElementById('modal').hidden=false;
+              document.getElementById('error-toast').hidden=true;
+            },300);
+          }
           setTimeout(()=>{
             document.querySelector('progress').value=100;
             document.getElementById('download').hidden=false;
-            if(location.hash!=='#fallback') document.getElementById('download').click();
+            if(!['#fallback','#fallback-retry','#stale-toast'].includes(location.hash)) document.getElementById('download').click();
           },400);
         });
         </script>"""
-        modal = '<div id="error-toast" hidden>Something weird happened. Try again?</div><div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><p id="estimate"></p><progress max="100" value="15"></progress><p id="status"></p><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
+        modal = '<div id="error-toast" hidden>Something weird happened. Try again? <button>I PROMISE</button></div><div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><p id="estimate"></p><progress max="100" value="15"></progress><p id="status"></p><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
         pagefile.write_text('<style>select{display:none}label{display:inline-block;position:relative;margin:5px}label input{margin:0}label .check{position:absolute;left:0;top:0;width:18px;height:18px;background:purple;z-index:2}</style><input id="cover" type="file" accept="image/*"><input id="extension" type="file" accept="audio/*"><label class="upload control"><span>Or Upload Song</span><input id="song" type="file" accept=".mp3,.aiff,.aac,.ogg,.wav,.flac,audio/*"></label>'+tracks+controls+'<select><option value="DefaultEnvironment">Default</option><option value="Origins">Origins</option></select><select><option value="v2">V2</option><option value="v2-flow"> V2-Flow (Better flow, less creative) </option><option value="v1">V1 (More unpredictable, fewer modes)</option></select>'
                             +'<nav class="slash-level"><h2>Step 6. Slash to Download!</h2><svg id="red" width="160" height="160"><rect width="160" height="160" fill="orange"/></svg></nav><nav class="slash-level"><h2>Step 7. Give Feedback</h2><svg id="blue" width="120" height="120"><rect width="120" height="120" fill="blue"/></svg></nav>'
                             +modal+script,encoding="utf-8")
@@ -170,6 +188,8 @@ async def main():
                 finally:
                     await context.close()
             await asyncio.gather(*(track(n) for n in range(2)))
+            agent.DOWNLOAD_RETRY_INTERVAL=.3
+            agent.DOWNLOAD_FINAL_GRACE=.5
             agent.URL=pagefile.as_uri()+"#fallback"
             await track(2)
             agent.URL=pagefile.as_uri()+"#chooser"
@@ -187,6 +207,12 @@ async def main():
             await track(6)
             agent.URL=pagefile.as_uri()+"#estimate-loop"
             await track(7)
+            agent.URL=pagefile.as_uri()+"#fallback-retry"
+            await track(8)
+            agent.URL=pagefile.as_uri()+"#stale-toast"
+            await track(9)
+            agent.URL=pagefile.as_uri()+"#transient-toast"
+            await track(10)
             page=await browser.new_page()
             try:
                 await page.set_content('<input type="file" accept=".mp3,.wav,.flac,audio/*" id="fallback"><input type="file" accept="image/*">')
@@ -204,7 +230,7 @@ async def main():
                 await page.close()
             await browser.close()
             await test_existing_browser_download(p, root, data, output)
-        assert len(list(output.glob("*/Info.dat")))==9
-        print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops and estimated timeout: PASS")
+        assert len(list(output.glob("*/Info.dat")))==12
+        print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops, stale/transient toasts, repeated ZIP retrieval and estimated timeout: PASS")
 if __name__=="__main__":
     asyncio.run(main())
