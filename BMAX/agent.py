@@ -137,6 +137,34 @@ async def unique(loc, name):
     return loc
 
 
+async def find_audio_upload(page, timeout=15):
+    # Prefer the native BeatSage upload label. Cover/image inputs or extension
+    # inputs elsewhere on the page must never receive the music file.
+    native = page.locator("label.upload.control input[type=file]")
+    audio = page.locator('input[type=file][accept*=".mp3" i], input[type=file][accept*="audio/" i]')
+    native_audio = page.locator('label.upload.control input[type=file][accept*=".mp3" i], label.upload.control input[type=file][accept*="audio/" i]')
+    # If the native label changes, require the known BeatSage accept signature,
+    # not just a generic audio/* input that might belong to an extension.
+    signature = page.locator('input[type=file][accept*=".mp3" i][accept*=".wav" i][accept*=".flac" i][accept*="audio/" i]')
+    deadline = time.monotonic() + timeout
+    while True:
+        n, a, na, sig = await native.count(), await audio.count(), await native_audio.count(), await signature.count()
+        if n == 1:
+            return native
+        if n > 1 and na == 1:
+            return native_audio
+        if n == 0 and sig == 1:
+            return signature
+        if time.monotonic() >= deadline:
+            total = await page.locator("input[type=file]").count()
+            raise RuntimeError(
+                f"音源入力欄を特定できません: 全ファイル入力 {total} 件 / "
+                f"BeatSage専用 {n} 件 / 音源対応 {a} 件 / 専用かつ音源対応 {na} 件 / 既知の形式 {sig} 件。"
+                "既存のBeatSage画面が読み込み済みか確認してください。"
+            )
+        await asyncio.sleep(.2)
+
+
 async def find_checkbox(page, label):
     # Text suffixes such as (🧪) are allowed only for the listed controls.
     regex = re.compile(r"^\s*" + re.escape(label) + r"(?:\s*\([^)]*\))?\s*$", re.I)
@@ -227,9 +255,7 @@ async def configure(page):
 
 async def prepare(page, source=None):
     await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-    upload = page.locator("input[type=file]")
-    await upload.first.wait_for(state="attached", timeout=30000)
-    await unique(upload, "Audio upload")
+    upload = await find_audio_upload(page, timeout=30)
     if source is not None:
         await upload.set_input_files(str(source))
     await configure(page)
@@ -389,7 +415,7 @@ async def run_agent(probe=False):
             # Fail closed: no queued track may submit before all settings are confirmed.
             try:
                 # Probe existing idle page without reloading or submitting a song.
-                await unique(pages[0].locator("input[type=file]"), "Audio upload")
+                await find_audio_upload(pages[0])
                 await configure(pages[0])
                 control, _ = await find_generate_control(pages[0])
                 await control.wait_for(state="visible", timeout=10000)
