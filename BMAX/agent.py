@@ -303,19 +303,36 @@ MAX_PROGRESS_LOOPS = 5
 MIN_LOOP_WATCH_SECONDS = 30
 
 
-class ProgressWatch:
-    """Count full-looking progress resets, not minor fluctuations."""
+class ProgressMessageWatch:
+    """Count returns to a message after other messages, not repeated polling."""
     def __init__(self):
-        self.peak = 0
+        self.last = ""
+        self.visits = {}
         self.loops = 0
 
-    def observe(self, percent):
-        if self.peak >= 75 and self.peak - percent >= 40:
-            self.loops += 1
-            self.peak = percent
-            return True
-        self.peak = max(self.peak, percent)
-        return False
+    def observe(self, message):
+        message = " ".join(message.split()).casefold()
+        if not message or message == self.last:
+            return False
+        self.last = message
+        self.visits[message] = self.visits.get(message, 0) + 1
+        loops = self.visits[message] - 1
+        if loops <= self.loops:
+            return False
+        self.loops = loops
+        return True
+
+
+def progress_message(text):
+    # Read the changing status below the bar, not the title or ETA.
+    match = re.search(r"should\s+take\s+around\s+\d+(?:\.\d+)?\s+minutes?\s*\.?", text, re.I)
+    if not match:
+        return ""
+    for line in text[match.end():].splitlines():
+        line = re.sub(r"^\s*\d+(?:\.\d+)?\s*%\s*", "", line).strip()
+        if line and not re.search(r"Click here if the download|Open the level visualizer", line, re.I):
+            return line
+    return ""
 
 
 def estimated_loop_limit(text):
@@ -474,7 +491,7 @@ async def generate_once(page, source, item, timeout, event, state):
     confirmed = False
     confirmed_at = None
     loop_limit = None
-    watch = ProgressWatch()
+    watch = ProgressMessageWatch()
     completed_at = None
     last_percent = -10
     reset_since = toast_since = None
@@ -496,8 +513,9 @@ async def generate_once(page, source, item, timeout, event, state):
                     report(item, "BeatSage生成開始確認 OK")
                     confirmed = True
                     confirmed_at = now
+                modal_text = await modal.inner_text(timeout=5000)
                 if loop_limit is None:
-                    loop_limit = estimated_loop_limit(await modal.inner_text(timeout=5000))
+                    loop_limit = estimated_loop_limit(modal_text)
                 # The bar can reach 100 repeatedly without actual completion.
                 # Only the real ZIP link (or download event) is completion evidence.
                 retry = modal.get_by_text(re.compile(r"^Click here if the download didn.t begin$", re.I))
@@ -517,14 +535,14 @@ async def generate_once(page, source, item, timeout, event, state):
                         if value is not None:
                             maximum = await progress.get_attribute("max")
                             percent = int(100 * float(value) / float(maximum or 100))
-                            if watch.observe(percent):
-                                report(item, f"進捗バー巻き戻り {watch.loops}/{MAX_PROGRESS_LOOPS} 周")
-                                last_percent = -10
-                                if watch.loops >= MAX_PROGRESS_LOOPS and not event.done():
-                                    raise RetryableSiteError("進捗バーが5周したため曲選択からやり直します")
                             if percent >= last_percent + 10 or (percent == 100 and last_percent != 100):
                                 report(item, f"BeatSage生成中 {percent}%")
                                 last_percent = percent
+                    message = progress_message(modal_text)
+                    if watch.observe(message):
+                        report(item, f"進捗メッセージ周回 {watch.loops}/{MAX_PROGRESS_LOOPS}: {message}")
+                        if watch.loops >= MAX_PROGRESS_LOOPS and not event.done():
+                            raise RetryableSiteError("進捗メッセージが5周したため曲選択からやり直します")
                     if loop_limit is not None and now - confirmed_at >= loop_limit and not event.done():
                         raise RetryableSiteError(f"予想生成時間の5倍（{loop_limit:.0f}秒）を超過したため曲選択からやり直します")
             else:
@@ -556,7 +574,7 @@ async def store_download(download, item, output):
     report(item, "書庫別解凍中")
     final = await asyncio.to_thread(extract_archive, zip_path, output, zipname)
     atomic_text(item / TERMINAL, "OK\n" + final)
-    report(item, "完了")
+    report(item, "書庫別解凍完了: " + final)
 
 
 def retry_delay(failures):
@@ -570,7 +588,7 @@ async def generate(page, source, item, output, timeout):
     state = {"submitted": False}
 
     def on_download(download):
-        if state["submitted"] and not event.done():
+        if state["submitted"] and not event.done() and download.suggested_filename.lower().endswith(".zip"):
             event.set_result(download)
 
     # Keep the listener alive through retry cooldowns: a late ZIP from this same
@@ -628,12 +646,12 @@ def local_endpoint(config):
     raise ValueError("CDPは既存のローカルEdgeのみ指定可能です")
 
 
-async def browser_pages(pw, config):
+async def browser_pages(pw, config, probe=False):
     endpoint = local_endpoint(config)
     print("既存Edgeへ接続: " + endpoint, flush=True)
     try:
         browser = await pw.chromium.connect_over_cdp(
-            endpoint, no_defaults=True, is_local=True, timeout=15000
+            endpoint, no_defaults=probe, is_local=True, timeout=15000
         )
     except Exception as exc:
         # Modern edge://inspect debugging does not expose the legacy HTTP
@@ -642,7 +660,7 @@ async def browser_pages(pw, config):
         if endpoint in ("http://127.0.0.1:9222", "http://localhost:9222") and "404" in str(exc):
             print("従来のHTTP照会が404: 既存Edgeのチャンネル接続へ切り替えます", flush=True)
             browser = await pw.chromium.connect_over_cdp(
-                EDGE_CHANNEL, no_defaults=True, is_local=True, timeout=30000
+                EDGE_CHANNEL, no_defaults=probe, is_local=True, timeout=30000
             )
         else:
             raise
@@ -650,12 +668,31 @@ async def browser_pages(pw, config):
     count = len(pages)
     required = config["slots"]
     if count != required:
+        if not probe:
+            await restore_download_behavior(browser)
         raise RuntimeError(
             f"既存BeatSage画面は {count} 件です。必要数は {required} 件。"
             "対象を一意にできないため停止します（新規ウィンドウ起動なし）"
         )
     print(f"既存BeatSage {count}画面に接続しました。新規起動・配置変更なし。", flush=True)
     return browser, pages, False
+
+
+async def restore_download_behavior(browser):
+    # Playwright's existing-context download capture temporarily uses its
+    # managed download directory. Return Edge to normal downloads on exit.
+    session = None
+    try:
+        session = await browser.new_browser_cdp_session()
+        await session.send("Browser.setDownloadBehavior", {"behavior": "default", "eventsEnabled": False})
+    except Exception as exc:
+        print("Edgeダウンロード設定の復元を確認できません:", exc, flush=True)
+    finally:
+        if session is not None:
+            try:
+                await session.detach()
+            except Exception:
+                pass
 
 
 def update_requested():
@@ -737,7 +774,7 @@ async def run_agent(probe=False):
     from playwright.async_api import async_playwright
     config, queue, output = load_config()
     async with async_playwright() as pw:
-        browser, pages, owned = await browser_pages(pw, config)
+        browser, pages, owned = await browser_pages(pw, config, probe=probe)
         try:
             # Fail closed: no queued track may submit before all settings are confirmed.
             try:
@@ -770,6 +807,8 @@ async def run_agent(probe=False):
         finally:
             if owned:
                 await browser.close()
+            elif not probe:
+                await restore_download_behavior(browser)
 
 
 def setup():

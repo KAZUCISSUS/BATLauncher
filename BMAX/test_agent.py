@@ -136,7 +136,7 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(b,browser)
         self.assertEqual(len(pages),8)
         self.assertFalse(owned)
-        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=True, is_local=True, timeout=15000)
+        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=False, is_local=True, timeout=15000)
         pw.chromium.launch.assert_not_awaited()
 
     async def test_legacy_404_channel_fallback(self):
@@ -315,14 +315,20 @@ class RetryGenerationTests(unittest.IsolatedAsyncioTestCase):
 
 class ProgressWatchTests(unittest.TestCase):
     def test_five_loops_counted_once_each(self):
-        watch=agent.ProgressWatch()
+        watch=agent.ProgressMessageWatch()
+        self.assertFalse(watch.observe("Initializing bit-banging jam session..."))
         for i in range(5):
-            for value in (10,15,45,72,90,99,95,89):
+            for value in ("Analyzing audio...", "Generating patterns..."):
+                watch.observe(value)
                 self.assertFalse(watch.observe(value))
-            self.assertTrue(watch.observe(10))
+            self.assertTrue(watch.observe("Initializing bit-banging jam session..."))
             self.assertEqual(watch.loops,i+1)
-            self.assertFalse(watch.observe(10))
+            self.assertFalse(watch.observe("Initializing bit-banging jam session..."))
         self.assertEqual(watch.loops,agent.MAX_PROGRESS_LOOPS)
+
+    def test_message_after_eta_not_bar(self):
+        self.assertEqual(agent.progress_message("Generating Level: sample.mp3\nBased on your track length, your map should take around 0.9\nminutes.\n95%\nInitializing bit-banging jam session..."), "Initializing bit-banging jam session...")
+        self.assertEqual(agent.progress_message("should take around 1 minute.\n100%\nClick here if the download didn't begin"), "")
 
     def test_estimate_time_fallback(self):
         self.assertEqual(agent.estimated_loop_limit("Based on your track length and selected options, your map should take around 0.9 minutes."),270)

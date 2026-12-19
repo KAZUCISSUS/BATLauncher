@@ -8,6 +8,63 @@ import tempfile
 import zipfile
 import agent
 
+async def test_existing_browser_download(p, root, data, output):
+    # Launch only a disposable test browser, then attach just as production
+    # attaches to an already running Edge. No new browser in production.
+    profile = root / "cdp-profile"
+    profile.mkdir()
+    executable = os.environ.get("CHROMIUM_PATH") or p.chromium.executable_path
+    process = await asyncio.create_subprocess_exec(
+        executable, "--headless=new", "--no-sandbox",
+        "--remote-debugging-port=0", "--no-first-run",
+        f"--user-data-dir={profile}", "about:blank",
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        port_file = profile / "DevToolsActivePort"
+        for _ in range(200):
+            if port_file.exists():
+                break
+            if process.returncode is not None:
+                raise RuntimeError("CDP fixture browser exited")
+            await asyncio.sleep(.1)
+        port = port_file.read_text().splitlines()[0]
+        b = await p.chromium.connect_over_cdp(
+            f"http://127.0.0.1:{port}", no_defaults=False, is_local=True
+        )
+        try:
+            page = b.contexts[0].pages[0]
+            await page.set_content('<a id="zip" download="sample.zip" href="data:application/zip;base64,' + data + '">ZIP</a>')
+            item = root / "existing-cdp"
+            item.mkdir()
+            async with page.expect_download(timeout=15000) as waiting:
+                await page.locator("#zip").click()
+            download = await waiting.value
+            await agent.store_download(download, item, output)
+            final = Path((item / "result.txt").read_text(encoding="utf-8").splitlines()[1])
+            assert (final / "Info.dat").is_file()
+            assert (item / "sample.zip").is_file()
+            print("Existing CDP browser ZIP capture and archive extraction: PASS")
+        finally:
+            await agent.restore_download_behavior(b)
+            # Close only this disposable subprocess cleanly; the production
+            # agent never closes the user's browser.
+            try:
+                session = await b.new_browser_cdp_session()
+                await session.send("Browser.close")
+            except Exception:
+                pass
+            await b.close()
+            try:
+                await asyncio.wait_for(process.wait(), 10)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
+
+
 async def main():
     from playwright.async_api import async_playwright
     with tempfile.TemporaryDirectory() as td:
@@ -43,14 +100,15 @@ async def main():
           if(start===null || e.clientX-start<50 || !document.querySelector('[aria-label="Song Title"]').value || !document.querySelector('[aria-label="Song Artist"]').value) return;
           document.getElementById('modal').classList.add('is-active');
           document.getElementById('modal').hidden=false;
-          if(['#progress-loop','#estimate-loop'].includes(location.hash) && window.name!=='failed-once'){
+          if(['#message-loop','#estimate-loop'].includes(location.hash) && window.name!=='failed-once'){
             window.name='failed-once';
-            if(location.hash==='#progress-loop'){
-              let high=false;
-              setInterval(()=>{
-                high=!high;
-                document.querySelector('progress').value=high?95:10;
-              },200);
+            if(location.hash==='#message-loop'){
+              document.getElementById('estimate').textContent='Based on your track length, your map should take around 10 minutes.';
+              document.querySelector('progress').value=95;
+              let step=0;
+              const messages=['Initializing bit-banging jam session...','Analyzing audio...','Generating patterns...'];
+              document.getElementById('status').textContent=messages[0];
+              setInterval(()=>{document.getElementById('status').textContent=messages[++step%3];},400);
             }else{
               document.getElementById('estimate').textContent='Based on your track length, your map should take around 0.01 minutes.';
               document.querySelector('progress').value=95;
@@ -78,7 +136,7 @@ async def main():
           },400);
         });
         </script>"""
-        modal = '<div id="error-toast" hidden>Something weird happened. Try again?</div><div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><p id="estimate"></p><progress max="100" value="15"></progress><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
+        modal = '<div id="error-toast" hidden>Something weird happened. Try again?</div><div class="modal" id="modal" hidden><p>Generating Level: sample.mp3</p><p id="estimate"></p><progress max="100" value="15"></progress><p id="status"></p><a id="download" hidden download="sample.zip" href="data:application/zip;base64,'+data+'">Click here if the download didn&#39;t begin</a></div>' 
         pagefile.write_text('<style>select{display:none}label{display:inline-block;position:relative;margin:5px}label input{margin:0}label .check{position:absolute;left:0;top:0;width:18px;height:18px;background:purple;z-index:2}</style><input id="cover" type="file" accept="image/*"><input id="extension" type="file" accept="audio/*"><label class="upload control"><span>Or Upload Song</span><input id="song" type="file" accept=".mp3,.aiff,.aac,.ogg,.wav,.flac,audio/*"></label>'+tracks+controls+'<select><option value="DefaultEnvironment">Default</option><option value="Origins">Origins</option></select><select><option value="v2">V2</option><option value="v2-flow"> V2-Flow (Better flow, less creative) </option><option value="v1">V1 (More unpredictable, fewer modes)</option></select>'
                             +'<nav class="slash-level"><h2>Step 6. Slash to Download!</h2><svg id="red" width="160" height="160"><rect width="160" height="160" fill="orange"/></svg></nav><nav class="slash-level"><h2>Step 7. Give Feedback</h2><svg id="blue" width="120" height="120"><rect width="120" height="120" fill="blue"/></svg></nav>'
                             +modal+script,encoding="utf-8")
@@ -125,7 +183,7 @@ async def main():
             await track(5)
             agent.GENERATION_POLL_SECONDS=.05
             agent.MIN_LOOP_WATCH_SECONDS=1
-            agent.URL=pagefile.as_uri()+"#progress-loop"
+            agent.URL=pagefile.as_uri()+"#message-loop"
             await track(6)
             agent.URL=pagefile.as_uri()+"#estimate-loop"
             await track(7)
@@ -145,7 +203,8 @@ async def main():
             finally:
                 await page.close()
             await browser.close()
-        assert len(list(output.glob("*/Info.dat")))==8
+            await test_existing_browser_download(p, root, data, output)
+        assert len(list(output.glob("*/Info.dat")))==9
         print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops and estimated timeout: PASS")
 if __name__=="__main__":
     asyncio.run(main())
