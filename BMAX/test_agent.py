@@ -183,7 +183,7 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(b,browser)
         self.assertEqual(len(pages),8)
         self.assertFalse(owned)
-        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=False, is_local=True, timeout=30000)
+        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=True, is_local=True, timeout=30000)
         pw.chromium.launch.assert_not_awaited()
 
     async def test_legacy_404_channel_fallback(self):
@@ -418,41 +418,32 @@ class RetryGenerationTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-class ExistingJobHttpTests(unittest.IsolatedAsyncioTestCase):
-    async def test_identifiers_are_scoped_and_http_recovery_survives_cdp_stall(self):
-        import asyncio
-        from unittest.mock import patch
-        from types import SimpleNamespace
-        event = asyncio.get_running_loop().create_future()
-        state = {"submitted":True}
-        recovery = agent.ExistingJobRecovery(None,Path("song.mp3"),None,event,state)
-        url = "https://beatsage.com/beatsaber_custom_level_heartbeat/job_123"
-        recovery.observe(SimpleNamespace(method="GET",url=url))
-        recovery.observe(SimpleNamespace(method="GET",url=url.replace("job_123","other")))
-        self.assertEqual(recovery.job_id,"job_123")
-        self.assertIsNone(agent.existing_job_url("https://evil.example/beatsaber_custom_level_heartbeat/job_123"))
-        self.assertIsNone(agent.existing_job_url("https://beatsage.com/beatsaber_custom_level_download/../other"))
-        download = object()
-        with patch.object(agent,"direct_get",return_value=(b'{"status":"done"}',{})), patch.object(agent,"direct_zip",return_value=download) as get:
-            self.assertTrue(await recovery.recover())
-            get.assert_called_once_with("https://beatsage.com/beatsaber_custom_level_download/job_123",Path("song.mp3"))
-        self.assertIs(event.result(),download)
-
-    async def test_matching_download_intercept_does_not_enter_native_download_manager(self):
-        import asyncio
-        from unittest.mock import AsyncMock, patch
-        from types import SimpleNamespace
-        event=asyncio.get_running_loop().create_future()
-        recovery=agent.ExistingJobRecovery(None,Path("song.mp3"),None,event,{"submitted":True})
-        url="https://beatsage.com/beatsaber_custom_level_download/slot1"
-        req=SimpleNamespace(method="GET",url=url)
-        route=SimpleNamespace(request=req,continue_=AsyncMock(),fulfill=AsyncMock())
-        download=object()
-        with patch.object(agent,"direct_zip",return_value=download):
-            await recovery.intercept(route)
-        route.fulfill.assert_awaited_once_with(status=204)
-        route.continue_.assert_not_awaited()
-        self.assertIs(event.result(),download)
+class NativeArchiveTests(unittest.TestCase):
+    def test_new_physical_files_and_distinct_slots(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            def write(name, value, title="sample", extra=False):
+                with zipfile.ZipFile(root/name,"w") as z:
+                    z.writestr("Info.dat", '{"_songName":"'+title+'"}')
+                    z.writestr("ExpertPlus.dat",value)
+                    z.writestr("song.ogg","audio")
+                    z.writestr("cover.jpg","cover")
+                    if extra: z.writestr("unexpected.txt","!")
+            write("sample.zip","old")
+            baseline=agent.native_baseline(root)
+            write("sample (1).zip","one")
+            write("sample (2).zip","two")
+            write("sample (3).zip","one")
+            write("other.zip","other","different")
+            write("extra.zip","extra",extra=True)
+            (root/"broken.zip").write_bytes(b"PK")
+            archives=agent.scan_native_archives(root,baseline,{"sample"},{})
+            self.assertEqual(len(archives),3)
+            slots=[{"item":str(n),"complete":True,"name":"sample.zip","sha":""} for n in range(3)]
+            matches=agent.match_native_archives(slots,archives)
+            self.assertEqual(len(matches),2)
+            slots[0]["sha"]=next(a["sha"] for a in archives if a["path"].name=="sample (2).zip")
+            self.assertEqual(agent.match_native_archives(slots,archives)["0"]["path"].name,"sample (2).zip")
 
 class ProgressWatchTests(unittest.TestCase):
     def test_five_loops_counted_once_each(self):

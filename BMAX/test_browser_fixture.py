@@ -30,69 +30,67 @@ async def test_existing_browser_download(p, root, data, output):
             await asyncio.sleep(.1)
         port, token = port_file.read_text().splitlines()[:2]
         b = await p.chromium.connect_over_cdp(
-            f"http://127.0.0.1:{port}", no_defaults=False, is_local=True
+            f"http://127.0.0.1:{port}", no_defaults=True, is_local=True
         )
         try:
-            # Keep the unrelated about:blank page untouched. Set up the
-            # BeatSage URL via an offline intercepted response, not the live site.
-            original = b.contexts[0].pages[0]
-            html = ('<div class="modal is-active"><p>Generating Level: sample.mp3</p>'
-                    '<progress value="100" max="100"></progress><a download="sample.zip" '
-                    'href="data:application/zip;base64,' + data +
-                    '">Click here if the download didn&#39;t begin</a></div>')
-            pages = [await b.contexts[0].new_page() for _ in range(8)]
-            for page in pages:
-                await page.route("https://beatsage.com/", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
+            native_dir=root/"native-downloads"
+            native_dir.mkdir()
+            session=await b.new_browser_cdp_session()
+            await session.send("Browser.setDownloadBehavior", {"behavior":"allow","downloadPath":str(native_dir)})
+            original=b.contexts[0].pages[0]
+            def payload(n):
+                memory=io.BytesIO()
+                with zipfile.ZipFile(memory,"w") as z:
+                    z.writestr("Info.dat",'{"_songName":"sample"}')
+                    z.writestr("ExpertPlus.dat",str(n))
+                    z.writestr("song.ogg","audio")
+                    z.writestr("cover.jpg","cover")
+                return memory.getvalue()
+            (native_dir/"sample.zip").write_bytes(payload(-1))
+            baseline=agent.native_baseline(native_dir)
+            pages=[await b.contexts[0].new_page() for _ in range(8)]
+            for n,page in enumerate(pages):
+                encoded=base64.b64encode(payload(n)).decode()
+                html=('<div class="modal is-active"><p>Generating Level: sample.mp3</p>'
+                      '<progress value="100" max="100"></progress><a download="sample.zip">'
+                      'Click here if the download didn&#39;t begin</a></div>'
+                      '<script>document.querySelector("a").href=URL.createObjectURL(new Blob([Uint8Array.from(atob("'
+                      +encoded+'"),c=>c.charCodeAt(0))],{type:"application/zip"}))</script>')
+                def handler(body):
+                    async def fulfill(route):
+                        await route.fulfill(status=200,content_type="text/html",body=body)
+                    return fulfill
+                await page.route("https://beatsage.com/",handler(html))
                 await page.goto("https://beatsage.com/")
-            relay = await agent.connect_selected_targets(p, f"ws://127.0.0.1:{port}{token}", False, 8)
+            relay=await agent.connect_selected_targets(p,f"ws://127.0.0.1:{port}{token}",False,8)
             try:
-                selected = relay.contexts[0].pages
-                assert len(selected) == 8
-                await agent.attach_status_sessions(selected)
-                async def recover(n, page):
-                    assert page.url == "https://beatsage.com/"
-                    snap = await agent.generation_snapshot(page, Path("sample.mp3"))
-                    assert snap["modal"] and snap["download"] and snap["percent"] == 100
-                    item = root / ("existing-cdp-" + str(n))
+                targets=await agent.native_target_ids(relay.contexts[0].pages)
+                assert len(targets)==8
+                slots=[]
+                for n,page in enumerate(targets.values()):
+                    item=root/("native-"+str(n))
                     item.mkdir()
-                    async with page.expect_download(timeout=20000) as waiting:
-                        result = await agent.generation_snapshot(page, Path("sample.mp3"), click=True)
-                        assert result["clicked"]
-                    await agent.store_download(await waiting.value, item, output)
-                    final = Path((item / "result.txt").read_text(encoding="utf-8").splitlines()[1])
-                    assert (final / "Info.dat").is_file()
-                    assert (item / "sample.zip").is_file()
-                await asyncio.gather(*(recover(n,page) for n,page in enumerate(selected)))
-                from unittest.mock import patch
-                # A generated download URL per slot; test actual page routing
-                # and direct ZIP handoff, without sending a real public request.
-                async def direct_recover(n, page):
-                    item = root / ("http-recovery-" + str(n))
-                    item.mkdir()
-                    event = asyncio.get_running_loop().create_future()
-                    state = {"submitted":True}
-                    rec = agent.ExistingJobRecovery(page,Path("sample.mp3"),item,event,state)
-                    await rec.install()
-                    try:
-                        native = []
-                        page.on("download", native.append)
-                        href = "https://beatsage.com/beatsaber_custom_level_download/slot" + str(n)
-                        await page.evaluate("(href) => { const a=document.querySelector('a'); a.href=href; a.removeAttribute('download'); }",href)
-                        await agent.generation_snapshot(page,Path("sample.mp3"),click=True)
-                        download = await asyncio.wait_for(event,15)
-                        await agent.store_download(download,item,output)
-                        assert not native, "Native browser download should be bypassed"
-                        assert (item/"sample.zip").is_file()
-                        page.remove_listener("download",native.append)
-                    finally:
-                        await rec.close()
-                with patch.object(agent,"direct_zip",side_effect=lambda url, source: agent.DirectZip("sample.zip",base64.b64decode(data))):
-                    await asyncio.gather(*(direct_recover(n,page) for n,page in enumerate(selected)))
-                await agent.restore_download_behavior(relay)
+                    slot={"item":item,"page":page,"complete":False,"sha":"","title":"sample"}
+                    assert await agent.native_observe(slot,Path("sample.mp3"))=="complete"
+                    assert slot["sha"]
+                    slots.append(slot)
+                    assert (await agent.generation_snapshot(page,Path("sample.mp3"),click=True))["clicked"]
+                for _ in range(100):
+                    archives=agent.scan_native_archives(native_dir,baseline,{"sample"},{})
+                    matches=agent.match_native_archives(slots,archives)
+                    if len(matches)==8: break
+                    await asyncio.sleep(.2)
+                assert len(matches)==8, (len(archives),len(matches))
+                assert len(list(native_dir.glob("*.zip")))==9
+                for slot in slots:
+                    item=slot["item"]
+                    await agent.store_download(agent.NativeDownload(matches[item]),item,output)
+                    final=Path((item/"result.txt").read_text(encoding="utf-8").splitlines()[1])
+                    assert {f.name for f in final.iterdir()}=={"Info.dat","ExpertPlus.dat","song.ogg","cover.jpg"}
+                print("Native browser downloads: 8 completed tabs, 8 new archives, 32 files, old archive preserved: PASS")
             finally:
                 await agent.stop_target_relay(relay._bmax_relay)
-            assert not original.is_closed() and all(not p.is_closed() for p in pages)
-            print("8 selected existing pages in one browser context, independent CDP snapshots, ZIP capture: PASS")
+            assert not original.is_closed() and all(not x.is_closed() for x in pages)
         finally:
             await agent.restore_download_behavior(b)
             # Close only this disposable subprocess cleanly; the production
@@ -292,7 +290,7 @@ async def main():
                 await page.close()
             await browser.close()
             await test_existing_browser_download(p, root, data, output)
-        assert len(list(output.glob("*/Info.dat")))==36
+        assert len(list(output.glob("*/Info.dat")))==28
         print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops, stale/transient toasts, repeated ZIP retrieval and estimated timeout: PASS")
 if __name__=="__main__":
     asyncio.run(main())

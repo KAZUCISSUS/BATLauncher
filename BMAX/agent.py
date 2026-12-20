@@ -2,10 +2,7 @@
 import argparse
 import asyncio
 import json
-import io
-import urllib.request
-import urllib.error
-import urllib.parse
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -591,11 +588,19 @@ async def slash_block(page, control):
     # BeatSage requires a left-to-right mouse gesture, not a click.
     # The painted block occupies the middle half of its SVG viewBox.
     await control.scroll_into_view_if_needed(timeout=15000)
-    box = await control.bounding_box()
+    outline = control.locator("#outline")
+    shape = outline if await outline.count() == 1 else control
+    box = await shape.bounding_box()
     viewport = await page.evaluate("() => ({width: innerWidth, height: innerHeight})")
     if not box or box["width"] < 40 or box["height"] < 40:
         raise RuntimeError("スラッシュブロックの座標を取得できません")
-    x1, x2 = box["x"] + box["width"] * .15, box["x"] + box["width"] * .85
+    # Real SVG outline: enter from outside, leave on the right. The
+    # synthetic/alternate SVG without outline retains the old inside drag.
+    if shape is outline:
+        x1 = max(4, box["x"] - 35)
+        x2 = min(viewport["width"] - 4, box["x"] + box["width"] + 25)
+    else:
+        x1, x2 = box["x"] + box["width"] * .15, box["x"] + box["width"] * .85
     y = box["y"] + box["height"] * .5
     if not (0 <= x1 < x2 < viewport["width"] and 0 <= y < viewport["height"]):
         raise RuntimeError("スラッシュブロックが画面内に収まっていません")
@@ -663,7 +668,7 @@ GENERATION_SNAPSHOT_JS = r"""({filename, click}) => {
     const bar = modal?.querySelector('progress');
     const song = !modal && Array.from(document.querySelectorAll('body *')).some(e =>
         text(e) === norm(filename) && visible(e));
-    const toast = !modal && Array.from(document.querySelectorAll('body *')).some(e =>
+    const toast = Array.from(document.querySelectorAll('body *')).some(e =>
         /Something weird happened\.\s*Try again\?/i.test(e.textContent || '') &&
         !Array.from(e.children).some(c => /Something weird happened\.\s*Try again\?/i.test(c.textContent || '')) &&
         visible(e));
@@ -678,7 +683,8 @@ GENERATION_SNAPSHOT_JS = r"""({filename, click}) => {
     const modalText = modal ? readText(modal) : '';
     const result = {modal: !!modal, text: modalText || modal?.textContent || '', download: !!retry,
         percent: bar && bar.hasAttribute('value') ? Math.floor(100 * bar.value / (bar.max || 100)) : null,
-        song, toast, clicked: false};
+        song, toast: !modal && toast, error_toast: toast, clicked: false,
+        download_name: retry?.getAttribute('download') || '', download_href: retry?.getAttribute('href') || ''};
     // Re-check in the same evaluation, only click a unique completed-modal
     // download control. Never click the slash block or another page here.
     if (click && retry) { retry.click(); result.clicked = true; }
@@ -754,8 +760,6 @@ async def generate_once(page, source, item, timeout, event, state):
     if not resume_monitor:
         report(item, "再スラッシュ操作中" if reused and is_slash else "生成開始操作中")
         # One submission per attempt; wait for ZIP or confirmed failure.
-        if state.get("recovery") is not None:
-            state["recovery"].reset()
         state["submitted"] = True
         if is_slash:
             await slash_block(page, button)
@@ -933,168 +937,6 @@ def transient_browser_error(exc, page):
     return any(x in msg for x in ("timeout","timed out","execution context was destroyed","cannot find context with specified id"))
 
 
-# Only the exact existing BeatSage job URLs observed in the selected page.
-# No new server-side generation is requested outside the slash gesture.
-JOB_URL = re.compile(r"https://beatsage\.com/beatsaber_custom_level_(heartbeat|download)/([A-Za-z0-9_-]{1,160})(?:\?[^#]*)?")
-DOWNLOAD_URL = re.compile(r"^https://beatsage\.com/beatsaber_custom_level_download/[A-Za-z0-9_-]{1,160}(?:\?[^#]*)?$")
-MAX_DIRECT_ZIP = 128 * 1024 * 1024
-
-
-def existing_job_url(url):
-    match = JOB_URL.fullmatch(url)
-    return (match.group(1), match.group(2)) if match else None
-
-
-class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Never follow redirects to arbitrary hosts or local network addresses.
-        if not existing_job_url(newurl):
-            raise urllib.error.HTTPError(req.full_url, code, "unexpected redirect", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-class DirectZip:
-    def __init__(self, name, data):
-        self.suggested_filename = name
-        self.data = data
-
-    async def save_as(self, path):
-        await asyncio.to_thread(Path(path).write_bytes, self.data)
-
-
-def direct_get(url, limit):
-    if not existing_job_url(url):
-        raise ValueError("BeatSageの既存ジョブURLではありません")
-    opener = urllib.request.build_opener(SameOriginRedirect())
-    req = urllib.request.Request(url, headers={"User-Agent":"BMAX Agent", "Accept":"*/*"})
-    with opener.open(req, timeout=15) as response:
-        data = response.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("応答が上限を超えています")
-        return data, response.headers
-
-
-def direct_zip(url, source):
-    data, headers = direct_get(url, MAX_DIRECT_ZIP)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        validated_zip(z)
-    name = headers.get_filename() or (source.stem + ".zip")
-    if not name.lower().endswith(".zip"):
-        name += ".zip"
-    return DirectZip(name, data)
-
-
-class ExistingJobRecovery:
-    """Track the actual generation ID and recover its existing ZIP over HTTP."""
-    def __init__(self, page, source, item, event, state):
-        self.page, self.source, self.item, self.event, self.state = page, source, item, event, state
-        self.job_id = None
-        self.heartbeat_url = None
-        self.download_url = None
-        self.lock = asyncio.Lock()
-        self.route_installed = False
-        self.callback = self.observe
-        self.route_callback = self.intercept
-
-    def reset(self):
-        self.job_id = self.heartbeat_url = self.download_url = None
-
-    def observe(self, request):
-        if not self.state.get("submitted") or self.event.done() or request.method != "GET":
-            return
-        match = existing_job_url(request.url)
-        if not match:
-            return
-        kind, job_id = match
-        if self.job_id is None:
-            self.job_id = job_id
-            report(self.item, "BeatSage既存ジョブIDを記録・HTTP復旧可能")
-        if self.job_id != job_id:
-            return
-        if kind == "heartbeat":
-            self.heartbeat_url = request.url
-        else:
-            self.download_url = request.url
-
-    async def install(self):
-        self.page.on("request", self.callback)
-        try:
-            await asyncio.wait_for(self.page.route(DOWNLOAD_URL, self.route_callback), timeout=15)
-            self.route_installed = True
-        except Exception:
-            self.page.remove_listener("request", self.callback)
-            raise
-
-    async def close(self):
-        self.page.remove_listener("request", self.callback)
-        if self.route_installed:
-            try:
-                await asyncio.wait_for(self.page.unroute(DOWNLOAD_URL, self.route_callback), timeout=10)
-            except Exception:
-                pass
-
-    async def intercept(self, route):
-        req = route.request
-        match = existing_job_url(req.url)
-        if not match or req.method != "GET" or not self.state.get("submitted"):
-            await route.continue_()
-            return
-        # Capture only the matching job currently submitted by this slot.
-        if self.job_id is None:
-            self.observe(req)
-        if match[1] != self.job_id:
-            await route.continue_()
-            return
-        async with self.lock:
-            if self.event.done():
-                # A late duplicate request must not re-enter Edge download.
-                await route.fulfill(status=204)
-                return
-            try:
-                download = await asyncio.to_thread(direct_zip, req.url, self.source)
-            except Exception as exc:
-                report(self.item, "HTTP直接ZIP取得不可・通常ダウンロードへ: " + type(exc).__name__)
-                await route.continue_()
-                return
-            # Finish the intercepted request before reporting success. A
-            # no-content response prevents the native download manager path.
-            try:
-                await asyncio.wait_for(route.fulfill(status=204), timeout=8)
-            except Exception:
-                pass
-            if not self.event.done():
-                report(self.item, "ブラウザのダウンロード機構を通さずHTTPでZIPを取得")
-                self.event.set_result(download)
-
-    async def recover(self):
-        if self.event.done():
-            return True
-        if not self.job_id:
-            report(self.item, "HTTP復旧不可: BeatSageの既存ジョブURL未検出")
-            return False
-        async with self.lock:
-            if self.event.done():
-                return True
-            try:
-                if not self.download_url:
-                    if not self.heartbeat_url:
-                        return False
-                    raw, _ = await asyncio.to_thread(direct_get, self.heartbeat_url, 1024 * 1024)
-                    status = str(json.loads(raw).get("status", "")).casefold()
-                    if status != "done":
-                        report(self.item, "HTTP既存ジョブ確認: " + (status or "未完了"))
-                        return False
-                url = self.download_url or ("https://beatsage.com/beatsaber_custom_level_download/" + self.job_id)
-                download = await asyncio.to_thread(direct_zip, url, self.source)
-                if not self.event.done():
-                    report(self.item, "CDP応答なし・既存ジョブのZIPをHTTP経由で回収")
-                    self.event.set_result(download)
-                return True
-            except Exception as exc:
-                report(self.item, "HTTP既存ジョブ回収不可: " + type(exc).__name__)
-                return False
-
-
 async def generate(page, source, item, output, timeout):
     from playwright.async_api import TimeoutError as PlaywrightTimeout
     failures = 0
@@ -1108,12 +950,7 @@ async def generate(page, source, item, output, timeout):
     # Keep the listener alive through retry cooldowns: a late ZIP from this same
     # song/slot is still a success and prevents another generation.
     page.on("download", on_download)
-    recovery = None
     try:
-        if getattr(page, "_bmax_status_session", None) is not None:
-            recovery = ExistingJobRecovery(page, source, item, event, state)
-            await recovery.install()
-            state["recovery"] = recovery
         while True:
             if event.done():
                 await store_download(event.result(), item, output)
@@ -1130,10 +967,6 @@ async def generate(page, source, item, output, timeout):
                 state["reuse"] = getattr(exc,"reuse_track",False) or (
                     not isinstance(exc,RetryableSiteError) and state.get("submitted",False) and (state.get("phase") in ("スラッシュ","生成状態監視") or state.get("recovering",False))
                 )
-                # CDP may be blocked across the entire Edge profile. A
-                # previously observed job ID can still be recovered via HTTPS.
-                if recovery is not None and state.get("reuse") and await recovery.recover():
-                    continue
                 failures += 1
                 wait = retry_delay(failures)
                 report(item, f"生成失敗: {exc} / {failures}回目 / {wait:.0f}秒後に再試行")
@@ -1159,8 +992,6 @@ async def generate(page, source, item, output, timeout):
                     await store_download(event.result(), item, output)
                 return
     finally:
-        if recovery is not None:
-            await recovery.close()
         page.remove_listener("download", on_download)
 
 
@@ -1428,7 +1259,7 @@ async def stop_target_relay(process):
         await process.wait()
 
 
-async def connect_selected_targets(pw, error, probe, slots):
+async def connect_selected_targets(pw, error, probe, slots, native=True):
     endpoint = diagnostic_ws_endpoint(error)
     if not endpoint:
         raise EdgeConnectionError("既存EdgeのローカルWebSocketを特定できません")
@@ -1446,7 +1277,7 @@ async def connect_selected_targets(pw, error, probe, slots):
         if not re.fullmatch(r"ws://127\.0\.0\.1:\d{1,5}/[0-9a-f]{48}", relay):
             raise EdgeConnectionError("BeatSage限定接続の中継を起動できません")
         print(f"BeatSage限定接続: 既存{slots}画面へ直接接続（その他のページを初期化しません）", flush=True)
-        browser = await pw.chromium.connect_over_cdp(relay, no_defaults=probe, is_local=True, timeout=25000)
+        browser = await pw.chromium.connect_over_cdp(relay, no_defaults=native or probe, is_local=True, timeout=25000)
         browser._bmax_relay = process
         return browser
     except BaseException:
@@ -1457,7 +1288,7 @@ async def connect_selected_targets(pw, error, probe, slots):
 async def connect_existing_edge(pw, endpoint, probe, slots):
     print("既存Edge接続確認（最大30秒） / Edgeに接続許可が表示された場合は確認してください", flush=True)
     try:
-        return await pw.chromium.connect_over_cdp(endpoint, no_defaults=probe, is_local=True, timeout=EDGE_CONNECT_TIMEOUT)
+        return await pw.chromium.connect_over_cdp(endpoint, no_defaults=True, is_local=True, timeout=EDGE_CONNECT_TIMEOUT)
     except Exception as exc:
         if not edge_timeout(exc):
             raise EdgeConnectionError(str(exc)) from exc
@@ -1494,7 +1325,7 @@ async def browser_pages(pw, config, probe=False):
     else:
         try:
             browser = await pw.chromium.connect_over_cdp(
-                endpoint, no_defaults=probe, is_local=True, timeout=15000
+                endpoint, no_defaults=True, is_local=True, timeout=15000
             )
         except Exception as exc:
             # Modern Edge may not expose the legacy HTTP discovery endpoint.
@@ -1510,8 +1341,6 @@ async def browser_pages(pw, config, probe=False):
     count = len(pages)
     required = config["slots"]
     if count != required:
-        if not probe:
-            await restore_download_behavior(browser)
         await stop_target_relay(getattr(browser,"_bmax_relay",None))
         raise RuntimeError(
             f"既存BeatSage画面は {count} 件です。必要数は {required} 件。"
@@ -1613,6 +1442,400 @@ def load_config():
     return config, queue, output
 
 
+# Native Edge download workflow: the directory, not a browser download event,
+# is the source of truth. Never move/delete pre-existing ZIPs.
+NATIVE_MAP_FILES = {"info.dat", "song.ogg", "cover.jpg", "expertplus.dat"}
+
+
+def native_filename_key(name):
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name)).strip(" .")
+    return re.sub(r" \(\d+\)(?=\.zip$)", "", name, flags=re.I).casefold()
+
+
+def native_baseline(directory):
+    return {p.name.casefold() for p in directory.iterdir()
+            if p.is_file() and p.suffix.casefold() == ".zip"}
+
+
+def inspect_native_archive(path, titles):
+    """Reject incomplete, unrelated or non-Expert+ archives; retain the file."""
+    before = path.stat()
+    if before.st_size <= 0 or before.st_size > 128 * 1024 * 1024:
+        return None
+    with zipfile.ZipFile(path) as z:
+        entries, expected, _ = validated_zip(z)
+        if set(expected) != NATIVE_MAP_FILES or len(entries) != 4:
+            return None
+        info_path = next(e.filename for e in entries if e.filename.casefold() == "info.dat")
+        if z.getinfo(info_path).file_size > 1024 * 1024:
+            return None
+        info = json.loads(z.read(info_path).decode("utf-8-sig"))
+        title = str(info.get("_songName", info.get("songName", ""))).strip().casefold()
+        if title not in titles or z.testzip() is not None:
+            return None
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    after = path.stat()
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        return None
+    return {"path": path, "sha": digest, "size": after.st_size,
+            "key": native_filename_key(path.name)}
+
+
+def scan_native_archives(directory, baseline, titles, cache):
+    result = []
+    for path in directory.iterdir():
+        if path.suffix.casefold() != ".zip" or path.name.casefold() in baseline:
+            continue
+        try:
+            st = path.stat()
+            fingerprint = (st.st_size, st.st_mtime_ns, tuple(sorted(titles)))
+            entry = cache.get(path)
+            if entry is None or entry[0] != fingerprint:
+                valid = inspect_native_archive(path, titles)
+                if valid is None:
+                    continue
+                entry = cache[path] = (fingerprint, valid)
+            result.append(entry[1])
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, UnicodeError):
+            # Browser may still be writing; don't count until fully readable.
+            continue
+    return sorted(result, key=lambda x: x["path"].name.casefold())
+
+
+def match_native_archives(slots, archives):
+    """Prioritize per-tab blob digest, then exact download name. One path per slot."""
+    used, result, fallback_hashes = set(), {}, set()
+    for slot in sorted(slots, key=lambda s: not bool(s.get("sha"))):
+        if not slot.get("complete") or not slot.get("name"):
+            continue
+        key = native_filename_key(slot["name"])
+        for arc in archives:
+            if arc["path"] in used or arc["key"] != key:
+                continue
+            if slot.get("sha"):
+                if arc["sha"] != slot["sha"]:
+                    continue
+            elif arc["sha"] in fallback_hashes:
+                # A repeated click may create a duplicate of an existing ZIP.
+                continue
+            result[slot["item"]] = arc
+            used.add(arc["path"])
+            fallback_hashes.add(arc["sha"])
+            break
+    return result
+
+
+class NativeDownload:
+    def __init__(self, archive):
+        self.archive = archive
+        self.suggested_filename = archive["path"].name
+
+    async def save_as(self, path):
+        def copy_check():
+            shutil.copyfile(self.archive["path"], path)
+            if hashlib.sha256(Path(path).read_bytes()).hexdigest() != self.archive["sha"]:
+                raise ValueError("ネイティブZIPが照合後に変更されました")
+        await asyncio.to_thread(copy_check)
+
+
+async def native_choose_audio(page, source, item):
+    # Use a local absolute path via native chooser, as in the verified workflow.
+    upload = await find_audio_upload(page, timeout=30)
+    try:
+        async with page.expect_file_chooser(timeout=10000) as chooser_info:
+            if await upload.is_visible():
+                await upload.click(timeout=6000)
+            else:
+                await page.get_by_text("Or Upload Song", exact=True).click(timeout=6000)
+        chooser = await chooser_info.value
+        await chooser.set_files(str(source.resolve()), timeout=30000)
+        await page.get_by_text(source.name, exact=True).first.wait_for(state="visible",timeout=15000)
+        if await track_ready(page, source):
+            report(item, "ローカル絶対パスの曲選択確認 OK")
+            return
+    except Exception as exc:
+        report(item, "ファイル選択ダイアログ方式を再確認: " + type(exc).__name__)
+    # Alternate proven upload path remains available only if needed.
+    if not await track_ready(page, source):
+        await choose_audio(page, source, item)
+
+
+async def native_submit(slot, source, fresh=False):
+    page, item = slot["page"], slot["item"]
+    if fresh or not await track_ready(page, source):
+        await page.goto(URL,wait_until="domcontentloaded",timeout=60000)
+        await configure(page)
+        await native_choose_audio(page, source, item)
+    await configure(page)
+    if not await track_ready(page, source):
+        raise RetryableSiteError("曲・設定の再確認が必要です", reuse_track=True)
+    title = page.get_by_role("textbox", name="Song Title", exact=True).or_(
+        page.get_by_placeholder("Song Title", exact=True))
+    slot["title"] = (await title.input_value()).strip().casefold()
+    button, slash = await find_generate_control(page)
+    if not slash:
+        raise RuntimeError("スラッシュブロックがありません")
+    slot.update(attempts=slot["attempts"]+1, submitted=True, started=time.monotonic(),
+                confirmed=False, complete=False, name="", sha="", last_percent=None,
+                watch=ProgressMessageWatch(), click_at=0, clicked=0)
+    report(item, f"スラッシュ操作 {slot['attempts']}回目")
+    await slash_block(page, button)
+
+
+async def native_blob_digest(page, href):
+    # Read only the already-generated blob; no new HTTP request to BeatSage.
+    if not href.startswith("blob:https://beatsage.com/"):
+        return ""
+    session = getattr(page,"_bmax_status_session",None)
+    if session is None:
+        return ""
+    expression = """(async (u)=>{const b=await (await fetch(u)).blob();
+      if(b.size>134217728)return '';const h=await crypto.subtle.digest('SHA-256',await b.arrayBuffer());
+      return Array.from(new Uint8Array(h),v=>v.toString(16).padStart(2,'0')).join('');})(""" + json.dumps(href) + ")"
+    try:
+        reply = await asyncio.wait_for(session.send("Runtime.evaluate", {
+            "expression":expression,"returnByValue":True,"awaitPromise":True}),timeout=10)
+        value = reply.get("result",{}).get("value","")
+        return value if isinstance(value,str) and re.fullmatch(r"[0-9a-f]{64}",value) else ""
+    except Exception:
+        return ""
+
+
+async def native_close_error(page):
+    # Close only the error toast and the generating modal, never the tab.
+    promise = page.get_by_text("I PROMISE",exact=True)
+    if await promise.count()==1 and await promise.is_visible():
+        await promise.click(timeout=4000)
+    modal = await generation_modal(page)
+    if await modal.count()==1 and await modal.is_visible():
+        close = modal.locator('button[aria-label="close"],button.delete,[aria-label="Close"]')
+        if await close.count()==1 and await close.is_visible():
+            await close.click(timeout=4000)
+
+
+async def native_observe(slot, source):
+    page, item = slot["page"],slot["item"]
+    snap = await asyncio.wait_for(generation_snapshot(page,source),timeout=12)
+    now = time.monotonic()
+    # Actual complete link and filename, not progress percentage.
+    if snap["modal"] and snap["download"] and snap.get("download_name","").lower().endswith(".zip"):
+        if not slot["complete"]:
+            if source.name.casefold() not in snap["text"].casefold() and not (
+                    slot.get("title") and slot["title"] in snap["text"].casefold()):
+                raise RuntimeError("生成結果の曲名が今回の音源と一致しません")
+            slot.update(complete=True,name=snap["download_name"],complete_at=now)
+            slot["sha"] = await native_blob_digest(page,snap.get("download_href",""))
+            report(item,"生成完了リンク確認" + ("・Blob照合値取得" if slot["sha"] else "・ZIP名照合"))
+        return "complete"
+    if slot["complete"]:
+        # Never regenerate a previously confirmed completed screen.
+        return "complete"
+    if snap.get("error_toast",snap["toast"]):
+        report(item,"サイトエラー検知・該当画面のみ再スラッシュ")
+        return "retry"
+    if snap["modal"]:
+        slot["confirmed"] = True
+        percent = snap["percent"]
+        if percent != slot["last_percent"]:
+            slot["watch"] = ProgressMessageWatch()
+            slot["last_percent"] = percent
+            if percent is not None:
+                report(item,f"BeatSage生成中 {percent}%")
+        if slot["watch"].observe(progress_message(snap["text"])):
+            report(item,f"同一進捗メッセージ周回 {slot['watch'].loops}/5")
+            if slot["watch"].loops >= 5:
+                # One more observation before touching a potentially finished map.
+                again = await generation_snapshot(page,source)
+                if not again["download"] and again["percent"] == percent and again["modal"]:
+                    return "loop"
+        return "wait"
+    if now-slot["started"] >= 15:
+        return "retry"
+    return "wait"
+
+
+async def native_target_ids(pages):
+    await attach_status_sessions(pages)
+    result = {}
+    for page in pages:
+        data = await asyncio.wait_for(page._bmax_status_session.send("Target.getTargetInfo"),timeout=10)
+        target = data.get("targetInfo",{}).get("targetId")
+        if not target or target in result:
+            raise EdgeConnectionError("既存BeatSage画面IDを一意に確認できません")
+        result[target]=page
+    return result
+
+
+async def native_batch(pages_by_id, items, source, directory, output, timeout, reconnect=None):
+    # All eight slot states and the baseline live until physical validation.
+    baseline = await asyncio.to_thread(native_baseline,directory)
+    cache = {}
+    slots = [{"id":target,"page":page,"item":item,"attempts":0,"complete":False,
+              "submitted":False,"sha":"","name":"","started":0}
+             for (target,page),item in zip(pages_by_id.items(),items)]
+    started = time.monotonic()
+    atomic_text(items[0].parent / ("native-" + items[0].name + ".json"),
+                json.dumps({"source":source.name,"before":sorted(baseline),
+                            "targets":[s["id"] for s in slots]},ensure_ascii=False))
+    titles={source.stem.casefold()}
+    # Sequential opening/slashing, without waiting for preceding generation.
+    for slot in slots:
+        if (slot["item"].parent / "cancel").exists():
+            raise asyncio.CancelledError()
+        try:
+            await native_submit(slot,source,fresh=True)
+        except Exception as exc:
+            report(slot["item"],"初回送信の状態を再確認: "+str(exc))
+        if slot.get("title"):
+            titles.add(slot["title"])
+    last_count=-1
+    last_reconnect=0
+    last_click=0
+    while True:
+        if (items[0].parent/"cancel").exists():
+            raise asyncio.CancelledError()
+        archives=await asyncio.to_thread(scan_native_archives,directory,baseline,titles,cache)
+        matches=match_native_archives(slots,archives)
+        if len(archives)!=last_count:
+            print(f"今回の完成ZIP: {len(archives)} 件 / 画面照合 {len(matches)}/{len(slots)}",flush=True)
+            last_count=len(archives)
+        if len(matches)==len(slots):
+            # Each verified tab must map to a distinct new physical archive.
+            # Save and extract all before permitting the next song.
+            for slot in slots:
+                await store_download(NativeDownload(matches[slot["item"]]),slot["item"],output)
+            print(f"今回の{len(slots)} ZIP・{len(slots)}フォルダ・{len(slots)*4}ファイルの検証完了",flush=True)
+            return
+        failed=0
+        for slot in slots:
+            if slot["complete"]:
+                continue
+            try:
+                if not slot.get("submitted"):
+                    await native_submit(slot,source,fresh=True)
+                    if slot.get("title"):
+                        titles.add(slot["title"])
+                    continue
+                action=await native_observe(slot,source)
+                if action in ("retry","loop"):
+                    # Keep new files; do not repeat a submission on a transport error.
+                    await native_close_error(slot["page"])
+                    await native_submit(slot,source,fresh=(action=="loop"))
+            except Exception as exc:
+                failed += 1
+                report(slot["item"],"画面照会不能・生成失敗とは判定しません: "+str(exc))
+        if failed and reconnect and time.monotonic()-last_reconnect >= 45:
+            last_reconnect=time.monotonic()
+            try:
+                replacement=await reconnect()
+                if set(replacement)!=set(pages_by_id):
+                    raise EdgeConnectionError("既存画面IDの一致を確認できません")
+                pages_by_id.update(replacement)
+                for slot in slots:
+                    slot["page"]=replacement[slot["id"]]
+            except Exception as exc:
+                print("既存画面再接続待ち:",exc,flush=True)
+        # Re-read the actual directory immediately before considering fallback clicks.
+        archives=await asyncio.to_thread(scan_native_archives,directory,baseline,titles,cache)
+        matches=match_native_archives(slots,archives)
+        now=time.monotonic()
+        atomic_text(items[0].parent / ("native-" + items[0].name + ".json"),
+                    json.dumps({"source":source.name,"before":sorted(baseline),
+                                "targets":[{"id":s["id"],"item":s["item"].name,
+                                "attempts":s["attempts"],"complete":s["complete"],
+                                "name":s["name"],"sha":s["sha"],
+                                "progress":s.get("last_percent"),
+                                "archive":str(matches[s["item"]]["path"]) if s["item"] in matches else ""}
+                                for s in slots]},ensure_ascii=False))
+        if len(matches)<len(slots) and len({a["sha"] for a in archives})<len(slots) and now-last_click>15:
+            for slot in slots:
+                if not slot["complete"] or slot["item"] in matches or now-slot["complete_at"]<15 or slot["clicked"]>=3:
+                    continue
+                try:
+                    # If every generated archive is already present, never click.
+                    if len(matches)==len(slots):
+                        break
+                    result=await generation_snapshot(slot["page"],source,click=True)
+                    if result["clicked"]:
+                        slot["clicked"]+=1
+                        last_click=now
+                        report(slot["item"],"未照合ZIPの完了リンクを1回クリック・保存先再確認待ち")
+                except Exception as exc:
+                    print("ZIP再取得操作の応答なし・保存先を再確認:",exc,flush=True)
+                    last_click=now
+                break
+        if time.monotonic()-started > timeout:
+            raise RuntimeError("今回の全画面と全ZIPの照合が完了していません。既存結果を保持し、次曲へ進みません")
+        if update_requested() and failed:
+            raise RuntimeError("更新要求・通信不良のため未確定バッチを停止（既存ZIPは保持）")
+        await asyncio.sleep(5)
+
+
+async def native_queue(pw,browser,pages,queue,output,config):
+    current=browser
+    targets=await native_target_ids(pages)
+    directory=Path(config.get("download_dir") or output)
+    if not directory.is_dir():
+        raise ValueError("Edge標準ZIP保存先が存在しません: "+str(directory))
+    print("Edge標準ZIP保存先を監視:",directory,flush=True)
+    async def reconnect():
+        nonlocal current
+        # Release only our relay; never close the user's Edge or change layout.
+        await stop_target_relay(getattr(current,"_bmax_relay",None))
+        current,new_pages,_=await browser_pages(pw,config)
+        return await native_target_ids(new_pages)
+    beat=asyncio.create_task(heartbeat(queue))
+    try:
+        while not update_requested():
+            pending=list(pending_items(queue))
+            if not pending:
+                await asyncio.sleep(2)
+                continue
+            job=pending[0][0]
+            items=[i for j,i in pending if j==job]
+            if not items:
+                continue
+            if not grouped_job(job):
+                items=items[:1]
+            if grouped_job(job) and len(targets)!=PATTERNS_PER_SONG:
+                raise RuntimeError("1曲8画面の処理には既存8画面が必要です")
+            if len(items)>len(targets):
+                raise RuntimeError("画面数と処理数が一致しません")
+            if (job/"cancel").exists():
+                for item in items:
+                    claim_item(job,item)
+                continue
+            if any((i/"claim").exists() for i in items):
+                raise RuntimeError("未確定の既存処理があります。結果を保護するため自動再送信・次曲移行を停止します")
+            claimed=[i for i in items if claim_item(job,i)]
+            if len(claimed)!=len(items):
+                raise RuntimeError("処理の確保に失敗しました。自動再送信を停止します")
+            try:
+                original=audio_source(job,items[0])
+                if any(audio_source(job,i)!=original for i in items):
+                    raise RuntimeError("同時処理の音源が一致しません")
+                with tempfile.TemporaryDirectory(prefix="beatsage-") as td:
+                    source=Path(td)/original.name
+                    await asyncio.to_thread(shutil.copy2,original,source)
+                    await native_batch(targets,items,source,directory,output,config["timeout_seconds"],reconnect)
+            except asyncio.CancelledError:
+                for item in items:
+                    if not (item/TERMINAL).exists():
+                        atomic_text(item/TERMINAL,"CANCELED\nユーザー停止・既存ZIP保持")
+                if not (job/"cancel").exists():
+                    raise
+            except Exception as exc:
+                for item in items:
+                    if not (item/TERMINAL).exists():
+                        report(item,"未確定・次曲停止: "+str(exc))
+                raise
+    finally:
+        beat.cancel()
+        await asyncio.gather(beat,return_exceptions=True)
+        if current is not browser:
+            await stop_target_relay(getattr(current,"_bmax_relay",None))
+
+
 async def run_agent(probe=False):
     from playwright.async_api import async_playwright
     config, queue, output = load_config()
@@ -1636,24 +1859,14 @@ async def run_agent(probe=False):
             print("BeatSage 設定確認 OK（生成は未実行）", flush=True)
             if probe:
                 return
-            await attach_status_sessions(pages)
-            beat = asyncio.create_task(heartbeat(queue))
-            lock, occupied = asyncio.Lock(), set()
-            drained = asyncio.Event()
-            workers = [asyncio.create_task(worker(p, queue, output, config, lock, occupied, drained)) for p in pages]
-            try:
-                await asyncio.gather(*workers)
-                print("更新要求によりAgentを安全に終了しました。", flush=True)
-            finally:
-                for task in [beat] + workers:
-                    task.cancel()
-                await asyncio.gather(beat, *workers, return_exceptions=True)
+            # No Browser.setDownloadBehavior allowAndName or Playwright download
+            # listeners: use the actual existing Edge profile's destination.
+            await native_queue(pw,browser,pages,queue,output,config)
+
         finally:
             try:
                 if owned:
                     await browser.close()
-                elif not probe:
-                    await restore_download_behavior(browser)
             finally:
                 await stop_target_relay(getattr(browser,"_bmax_relay",None))
 
