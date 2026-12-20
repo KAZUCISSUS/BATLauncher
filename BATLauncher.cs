@@ -389,7 +389,7 @@ class Launcher : Form {
     void ConfigureBmax(){
         using(var d=new Form{Text="BMAX 共有キュー設定",Width=560,Height=180,StartPosition=FormStartPosition.CenterParent,TopMost=true}){
             var t=new TextBox{Text=config.BmaxQueue,Dock=DockStyle.Top};
-            var label=new Label{Text="BMAX Agentと共通の共有フォルダ（UNCパス）",Dock=DockStyle.Top,Height=35};
+            var label=new Label{Text="BMAX Edgeと共通の共有フォルダ（UNCパス）",Dock=DockStyle.Top,Height=35};
             var save=new Button{Text="保存",Dock=DockStyle.Bottom,Height=40,DialogResult=DialogResult.OK};
             d.Controls.Add(t);d.Controls.Add(label);d.Controls.Add(save);d.AcceptButton=save;
             if(d.ShowDialog(this)==DialogResult.OK){string path=t.Text.Trim().Trim('"');if(!path.StartsWith(@"\\")||path.Split(new[]{'\\'},StringSplitOptions.RemoveEmptyEntries).Length<2){MessageBox.Show(this,"UNC形式の共有パスを指定してください。");return;}config.BmaxQueue=path;SaveSettings();RebuildButtons();UpdateState();}

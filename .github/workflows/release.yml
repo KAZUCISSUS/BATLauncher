@@ -51,6 +51,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed' }
           python BMAX/test_browser_fixture.py
           if ($LASTEXITCODE -ne 0) { throw 'Browser fixture failed' }
+          python BMAX/test_edge_browser.py
+          if ($LASTEXITCODE -ne 0) { throw 'Edge extension browser test failed' }
+          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /out:dist/BMAXEdgeSetup.exe BMAX/BMAXEdgeSetup.cs "/resource:BMAX/agent.py,agent.py" "/resource:BMAX/edge_host.py,edge_host.py" "/resource:BMAX/version.txt,version.txt" "/resource:BMAX/edge/manifest.json,manifest.json" "/resource:BMAX/edge/worker.js,worker.js"
+          if ($LASTEXITCODE -ne 0) { throw 'BMAX Edge Setup compile failed' }
+          node --check BMAX/edge/worker.js
+          if ($LASTEXITCODE -ne 0) { throw 'Extension syntax check failed' }
           $files = @('agent.py','update_agent.py','Setup.bat','Probe.bat','StartAgent.bat','InstallStartup.bat','RemoveStartup.bat','UpdateAgent.bat','README.txt','version.txt','test_agent.py','test_checkbox.py','test_browser_fixture.py','test_update_agent.py')
           Compress-Archive -Path ($files | ForEach-Object { "BMAX/$_" }) -DestinationPath dist/BMAX.zip
           $launcher = (Get-FileHash dist/BATLauncher.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -65,5 +71,5 @@ jobs:
           $tag = "v$env:RELEASE_VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) { Write-Host "Release $tag already exists; bump both version values for new releases."; exit 0 }
-          gh release create $tag dist/BATLauncher.exe dist/BMAX.zip dist/update-manifest.txt --target "$env:GITHUB_SHA" --title "BATLauncher $tag" --notes "BATLauncher and BMAX Agent. Verified by the build workflow."
+          gh release create $tag dist/BATLauncher.exe dist/BMAX.zip dist/BMAXEdgeSetup.exe dist/update-manifest.txt --target "$env:GITHUB_SHA" --title "BATLauncher $tag" --notes "BATLauncher and BMAX Agent. Verified by the build workflow."
           if ($LASTEXITCODE -ne 0) { throw 'Release failed' }

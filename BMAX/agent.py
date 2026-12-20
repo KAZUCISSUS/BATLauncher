@@ -1916,6 +1916,9 @@ def main():
     if args.setup:
         setup()
         return
+    if (LOCAL / "edge-enabled").exists():
+        print("BMAX Edge拡張機能モードです。StartAgent.batは不要です。", flush=True)
+        return
     # Windows per-user singleton. File is released automatically on process exit.
     import msvcrt
     LOCAL.mkdir(parents=True, exist_ok=True)

@@ -245,13 +245,13 @@ internal static class BmaxClient {
                     }
                     DateTime heartbeat=File.GetLastWriteTimeUtc(Path.Combine(queue,"agent-heartbeat.txt"));
                     string status="完了 "+done+"/"+items.Count+" / 実行 "+running+" / 失敗 "+failed+" / 停止 "+canceled;
-                    if(DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))status+=" / Agent未接続";
+                    if(DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))status+=" / BMAX未接続（Edge拡張機能を確認）";
                     if(cancelSent)status+=" / 停止要求済";
                     job.Status=status;
                     if(status!=last){log(status);last=status;}
                     lastContact=DateTime.UtcNow;
                     if(done+failed+canceled==items.Count)return "BMAX "+status;
-                    if(cancelSent&&DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))return "停止要求を保存（Agent未接続・既実行分は未確認）: "+path;
+                    if(cancelSent&&DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))return "停止要求を保存（BMAX未接続（Edge拡張機能を確認）・既実行分は未確認）: "+path;
                 }catch(IOException ex){job.Status="共有再接続待ち: "+ex.Message;}
                 catch(UnauthorizedAccessException ex){job.Status="共有へのアクセス不可: "+ex.Message;}
                 if(DateTime.UtcNow-lastContact>TimeSpan.FromMinutes(10))return "監視中断（BMAX側の処理は継続する可能性あり）: "+path;
