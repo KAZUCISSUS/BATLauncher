@@ -183,7 +183,7 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(b,browser)
         self.assertEqual(len(pages),8)
         self.assertFalse(owned)
-        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=False, is_local=True, timeout=15000)
+        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=False, is_local=True, timeout=60000)
         pw.chromium.launch.assert_not_awaited()
 
     async def test_legacy_404_channel_fallback(self):
@@ -192,6 +192,41 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":"http://127.0.0.1:9222"})
         self.assertEqual(pw.chromium.connect_over_cdp.await_count,2)
         self.assertEqual(pw.chromium.connect_over_cdp.await_args.args,(agent.EDGE_CHANNEL,))
+        pw.chromium.launch.assert_not_awaited()
+
+    async def test_channel_timeout_retries_existing_only(self):
+        from unittest.mock import patch
+        from playwright.async_api import TimeoutError
+        pw, browser = self.mock_browser()
+        pw.chromium.connect_over_cdp.side_effect = [RuntimeError("Unexpected status 404"), TimeoutError("ws connected, handshake timed out"), browser]
+        with patch.object(agent,"EDGE_CONNECT_RETRY_DELAY",0):
+            b, pages, owned = await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":"http://127.0.0.1:9222"})
+        self.assertIs(b,browser)
+        self.assertEqual(len(pages),8)
+        self.assertFalse(owned)
+        self.assertEqual([c.args[0] for c in pw.chromium.connect_over_cdp.await_args_list],
+                         ["http://127.0.0.1:9222",agent.EDGE_CHANNEL,agent.EDGE_CHANNEL])
+        self.assertEqual([c.kwargs["timeout"] for c in pw.chromium.connect_over_cdp.await_args_list],[15000,60000,90000])
+        pw.chromium.launch.assert_not_awaited()
+
+    async def test_channel_timeout_exhausted(self):
+        from unittest.mock import patch
+        from playwright.async_api import TimeoutError
+        pw, _ = self.mock_browser()
+        pw.chromium.connect_over_cdp.side_effect = TimeoutError("ws connected, handshake timed out")
+        with patch.object(agent,"EDGE_CONNECT_RETRY_DELAY",0):
+            with self.assertRaises(agent.EdgeConnectionError):
+                await agent.browser_pages(pw, {"slots":8}, probe=True)
+        self.assertEqual(pw.chromium.connect_over_cdp.await_count,2)
+        self.assertTrue(all(c.kwargs["no_defaults"] for c in pw.chromium.connect_over_cdp.await_args_list))
+        pw.chromium.launch.assert_not_awaited()
+
+    async def test_channel_permission_denied_is_not_retried(self):
+        pw, _ = self.mock_browser()
+        pw.chromium.connect_over_cdp.side_effect = RuntimeError("Permission denied")
+        with self.assertRaises(agent.EdgeConnectionError):
+            await agent.browser_pages(pw, {"slots":8})
+        self.assertEqual(pw.chromium.connect_over_cdp.await_count,1)
         pw.chromium.launch.assert_not_awaited()
 
     async def test_no_new_window_on_failed_connection(self):

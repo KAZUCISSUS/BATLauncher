@@ -816,6 +816,36 @@ async def generate(page, source, item, output, timeout):
 
 
 EDGE_CHANNEL = "remote-debugging://msedge"
+EDGE_CONNECT_TIMEOUTS = (60000, 90000)
+EDGE_CONNECT_RETRY_DELAY = 3
+
+
+class EdgeConnectionError(RuntimeError):
+    """No connection to the user's existing browser; no jobs have started."""
+
+
+def edge_timeout(exc):
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+    return isinstance(exc, (PlaywrightTimeout, TimeoutError))
+
+
+async def connect_existing_edge(pw, endpoint, probe):
+    # Retry a slow CDP handshake only. A denied permission is not retried
+    # or bypassed. Playwright disposes failed connection attempts itself.
+    for index, timeout in enumerate(EDGE_CONNECT_TIMEOUTS, 1):
+        print(f"既存Edge接続確認 {index}/{len(EDGE_CONNECT_TIMEOUTS)}（最大{timeout//1000}秒）"
+              " / Edgeに接続許可が表示された場合は確認してください", flush=True)
+        try:
+            return await pw.chromium.connect_over_cdp(
+                endpoint, no_defaults=probe, is_local=True, timeout=timeout
+            )
+        except Exception as exc:
+            if not edge_timeout(exc):
+                raise EdgeConnectionError(str(exc)) from exc
+            if index == len(EDGE_CONNECT_TIMEOUTS):
+                raise EdgeConnectionError(str(exc)) from exc
+            print("Edgeの接続応答がタイムアウトしました。既存画面のまま再接続します。", flush=True)
+            await asyncio.sleep(EDGE_CONNECT_RETRY_DELAY)
 
 
 def local_endpoint(config):
@@ -831,21 +861,23 @@ def local_endpoint(config):
 async def browser_pages(pw, config, probe=False):
     endpoint = local_endpoint(config)
     print("既存Edgeへ接続: " + endpoint, flush=True)
-    try:
-        browser = await pw.chromium.connect_over_cdp(
-            endpoint, no_defaults=probe, is_local=True, timeout=15000
-        )
-    except Exception as exc:
-        # Modern edge://inspect debugging does not expose the legacy HTTP
-        # /json/version endpoint. Playwright can discover its local channel.
-        # Only this specific local legacy 404 may fall back; never launch Edge.
-        if endpoint in ("http://127.0.0.1:9222", "http://localhost:9222") and "404" in str(exc):
-            print("従来のHTTP照会が404: 既存Edgeのチャンネル接続へ切り替えます", flush=True)
+    if endpoint == EDGE_CHANNEL:
+        browser = await connect_existing_edge(pw, endpoint, probe)
+    else:
+        try:
             browser = await pw.chromium.connect_over_cdp(
-                EDGE_CHANNEL, no_defaults=probe, is_local=True, timeout=30000
+                endpoint, no_defaults=probe, is_local=True, timeout=15000
             )
-        else:
-            raise
+        except Exception as exc:
+            # Modern Edge may not expose the legacy HTTP discovery endpoint.
+            # Only the known local default port is eligible for channel fallback.
+            if endpoint in ("http://127.0.0.1:9222", "http://localhost:9222") and ("404" in str(exc) or edge_timeout(exc)):
+                print("従来のHTTP照会に失敗: 既存Edgeのチャンネル接続へ切り替えます", flush=True)
+                browser = await connect_existing_edge(pw, EDGE_CHANNEL, probe)
+            elif edge_timeout(exc):
+                browser = await connect_existing_edge(pw, endpoint, probe)
+            else:
+                raise EdgeConnectionError(str(exc)) from exc
     pages = [p for c in browser.contexts for p in c.pages if p.url.startswith(URL)]
     count = len(pages)
     required = config["slots"]
@@ -1037,7 +1069,15 @@ def main():
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             raise SystemExit("BMAX Agentは起動済みです")
-        asyncio.run(run_agent(args.probe))
+        try:
+            asyncio.run(run_agent(args.probe))
+        except EdgeConnectionError as exc:
+            print("既存Edgeの接続を完了できませんでした。生成・既存画面の操作は未実行です。", flush=True)
+            print("Edgeで edge://inspect/#remote-debugging を開き、リモートデバッグが有効か確認してください。", flush=True)
+            print("接続許可ダイアログが表示されている場合は、BMAXからの接続であることを確認して許可してください。", flush=True)
+            print("既存のBeatSage画面を閉じずにStartAgent.batを再実行してください。", flush=True)
+            print("接続エラー詳細: " + str(exc), flush=True)
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

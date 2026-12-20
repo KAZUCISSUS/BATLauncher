@@ -1,4 +1,4 @@
-﻿BAT Launcher 更新版 1.4.19
+﻿BAT Launcher 更新版 1.4.20
 =====================
 
 Windows 10 / 11 用。標準の .NET Framework 4.5 以上を使用。
@@ -138,3 +138,6 @@ v1.4.6: MP3 1曲を8画面でそれぞれ生成し、8件すべて終了して�
 
 【1.4.19】
 ・BMAX AgentのWinRARローカル並列書庫別解凍、ネットワーク往復削減、各工程の時間表示。BMAX側をUpdateAgent.batで更新。
+
+【1.4.20】
+・BMAX Agentの既存Edge接続タイムアウト時の再試行と案内表示。BMAX側をUpdateAgent.batで更新。
