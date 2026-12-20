@@ -205,10 +205,10 @@ internal static class BmaxQueueTests {
         Check(DownloadIdFields.Applies("YT-DLP.BAT")&&!DownloadIdFields.Applies("another.bat"),"Only yt-dlp.bat quick controls");
         Check(DownloadIdFields.Find(original,1,out value)&&value.Value=="abc123","Initial ID value");
         Check(DownloadIdFields.Replace(original,2,"A0bC9",out result)&&result==original.Replace("SET \"ID2=\"","SET \"ID2=A0bC9\""),"Quoted ID only");
-        Check(DownloadIdFields.Replace(original,3,"Z123",out result)&&result==original.Replace("動画3のIDをここに入力","Z123"),"Replace placeholder only");
+        Check(DownloadIdFields.Replace(original,3,"Z_12-3",out result)&&result==original.Replace("動画3のIDをここに入力","Z_12-3"),"Replace placeholder with YouTube ID including hyphen and underscore");
         Check(DownloadIdFields.Replace(original,1,"",out result)&&result==original.Replace("ID1=abc123","ID1="),"Clear ID");
-        foreach(string invalid in new[]{"a-b","a_b","a b","あいう","a\r\nb","a!","Ａ１"})
-            Check(!DownloadIdFields.Replace(original,1,invalid,out result)&&result==original,"Reject non-ASCII-alphanumeric "+invalid);
+        foreach(string invalid in new[]{"a b","あいう","a\r\nb","a!","Ａ１"})
+            Check(!DownloadIdFields.Replace(original,1,invalid,out result)&&result==original,"Reject invalid YouTube ID character "+invalid);
         Check(!DownloadIdFields.Replace(original+"set ID1=duplicate\r\n",1,"test",out result),"Duplicate assignment refused");
         Check(!DownloadIdFields.Replace("rem ID1=x\n",1,"test",out result),"Missing assignment refused");
         string path=Path.Combine(root,"yt-dlp.bat");
@@ -224,12 +224,12 @@ internal static class BmaxQueueTests {
                     var boxes=Descendants(editor).OfType<DownloadIdBox>().OrderBy(x=>x.Name).ToArray();
                     Check(boxes.Length==3&&boxes[0].Text=="abc123"&&boxes[1].Text==""&&boxes[2].Text=="","Three initial quick controls");
                     Check(body.Text==original,"Opening preserves non-ASCII placeholder");
-                    boxes[0].Text="New012";
-                    Check(body.Text==original.Replace("ID1=abc123","ID1=New012"),"Live body replacement");
+                    boxes[0].Text="New_0-12";
+                    Check(body.Text==original.Replace("ID1=abc123","ID1=New_0-12"),"Live body replacement");
                     boxes[1].Text="bad!";
                     Check(boxes[1].Text==""&&body.Text.Contains("SET \"ID2=\""),"Invalid edit never enters body");
                     boxes[2].Text="Last123";
-                    body.Text=body.Text.Replace("New012","Manual456");
+                    body.Text=body.Text.Replace("New_0-12","Manual456");
                     Check(boxes[0].Text=="Manual456"&&boxes[2].Text=="Last123","Manual body edits reflected");
                     Descendants(editor).OfType<Button>().Single(x=>x.Text=="保存").PerformClick();
                     Check(File.ReadAllText(path)==original.Replace("abc123","Manual456").Replace("動画3のIDをここに入力","Last123"),"Saved IDs only");

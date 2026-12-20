@@ -11,10 +11,10 @@ using MediaState=System.Windows.Controls.MediaState;
 
 // The quick editor only changes a unique SET assignment, not references such
 // as %ID1%, comments, ID10, or unrelated variables. The original body remains
-// authoritative, including placeholders which are not valid ASCII IDs.
+// authoritative, including placeholders which are not valid ASCII YouTube IDs.
 internal static class DownloadIdFields {
     internal static bool Applies(string path){return Path.GetFileName(path).Equals("yt-dlp.bat",StringComparison.OrdinalIgnoreCase);}
-    internal static bool IsValid(string value){return value!=null&&Regex.IsMatch(value,@"\A[A-Za-z0-9]*\z");}
+    internal static bool IsValid(string value){return value!=null&&Regex.IsMatch(value,@"\A[A-Za-z0-9_-]*\z");}
     internal static bool Find(string body,int number,out Group value){
         if(number<1||number>3)throw new ArgumentOutOfRangeException("number");
         string key="ID"+number;
