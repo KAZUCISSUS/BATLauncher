@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -210,6 +210,7 @@ internal sealed class ExplorerPane:UserControl {
     readonly FlowLayoutPanel tabs=new FlowLayoutPanel();
     readonly Button[] filters=new Button[5];
     readonly Button multi,paste;
+    readonly Button mapAppearance;
     readonly ImageList icons=new ImageList();
     ExplorerEntry[] entries=new ExplorerEntry[0];
     int selectedTab,filter,request;
@@ -313,6 +314,8 @@ internal sealed class ExplorerPane:UserControl {
         multi=Make("複数選択",ToggleMulti);tools.Controls.Add(multi,3,0);var send=Make("Launcherへ追加",AddSelected);send.BackColor=Color.FromArgb(21,126,81);tools.Controls.Add(send,4,0);
         tools.Controls.Add(Make("コピー",delegate{CopySelect(false);}),0,1);tools.Controls.Add(Make("切り取り",delegate{CopySelect(true);}),1,1);paste=Make("貼り付け",Paste);tools.Controls.Add(paste,2,1);tools.Controls.Add(Make("新規フォルダ",NewFolder),3,1);tools.Controls.Add(Make("削除",DeleteSelected),4,1);
         var editBat=Make("BAT編集",EditBat);tools.Controls.Add(editBat,0,2);tools.SetColumnSpan(editBat,2);
+        mapAppearance=Make("Expert譜面設定",EditMapAppearance);tools.Controls.Add(mapAppearance,2,2);tools.SetColumnSpan(mapAppearance,3);mapAppearance.Visible=false;
+        list.SelectedIndexChanged+=delegate{UpdateMapAppearance();};list.ItemChecked+=delegate{UpdateMapAppearance();};
         content.Controls.Add(tools,0,2);
         list.Dock=DockStyle.Fill;list.View=View.Details;list.BackColor=PanelBg;list.ForeColor=Fg;list.FullRowSelect=true;list.HideSelection=false;list.MultiSelect=true;list.BorderStyle=BorderStyle.FixedSingle;
         list.Columns.Add("名前",260);list.Columns.Add("譜面状態",95);list.Columns.Add("更新日時",131);list.Columns.Add("種類",80);list.Columns.Add("サイズ",78);
@@ -412,11 +415,11 @@ internal sealed class ExplorerPane:UserControl {
             for(int i=0;i<item.SubItems.Count;i++){if(i!=1)item.SubItems[i].ForeColor=Fg;item.SubItems[i].BackColor=PanelBg;}
             list.Items.Add(item);if(selected.Contains(e.Path)){if(checkMode)item.Checked=true;else item.Selected=true;}
         }}finally{list.EndUpdate();}
-        RestoreView(view);
+        RestoreView(view);UpdateMapAppearance();
         if(!loading&&current!="")info.Text=rows.Length+" 件 / "+entries.Length+" 件  |  MP3の譜面状態をクリックで変更";
     }
     string[] Selection(){return (checkMode?list.CheckedItems.Cast<ListViewItem>():list.SelectedItems.Cast<ListViewItem>()).Select(x=>(string)x.Tag).ToArray();}
-    void ToggleMulti(){var old=Selection();checkMode=!checkMode;list.CheckBoxes=checkMode;multi.BackColor=checkMode?Accent:PanelBg;foreach(ListViewItem x in list.Items){bool selected=old.Contains((string)x.Tag);if(checkMode)x.Checked=selected;else{x.Checked=false;x.Selected=selected;}}}
+    void ToggleMulti(){var old=Selection();checkMode=!checkMode;list.CheckBoxes=checkMode;multi.BackColor=checkMode?Accent:PanelBg;foreach(ListViewItem x in list.Items){bool selected=old.Contains((string)x.Tag);if(checkMode)x.Checked=selected;else{x.Checked=false;x.Selected=selected;}}UpdateMapAppearance();}
     void AddSelected(){var rows=Selection();if(rows.Length>0)add(rows);}
     void OpenSelected(){var a=Selection();if(a.Length!=1)return;try{
         if(Directory.Exists(a[0])){Navigate(a[0]);return;}
@@ -434,6 +437,11 @@ internal sealed class ExplorerPane:UserControl {
             using(var process=System.Diagnostics.Process.Start(ExplorerFiles.ScriptStartInfo(a[0]))){}
         }else System.Diagnostics.Process.Start(a[0]);
     }catch(Exception e){Fail(e);}}
+    void UpdateMapAppearance(){var a=Selection();mapAppearance.Visible=a.Length==1&&MapAppearance.TryOpen(a[0])!=null;}
+    void EditMapAppearance(){
+        var a=Selection();if(a.Length!=1)return;
+        try{var m=MapAppearance.Open(a[0]);if(m==null)throw new IOException("Info.dat に登録された Expert 譜面を1件選択してください。");if(!approve(new[]{m.InfoPath,m.MapPath}))return;using(var d=new MapAppearanceDialog(m,settings,save,approve)){d.TopMost=FindForm()!=null&&FindForm().TopMost;d.ShowDialog(this);}}catch(Exception ex){Fail(ex);}
+    }
     void EditBat(){
         var a=Selection();if(a.Length!=1||!File.Exists(a[0])||!new[]{".bat",".cmd"}.Contains(Path.GetExtension(a[0]),StringComparer.OrdinalIgnoreCase)){Fail(new IOException("BAT/CMDファイルを1件選択してください。"));return;}
         if(!approve(a))return;

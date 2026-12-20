@@ -50,7 +50,7 @@ internal static class JobPaths {
 }
 internal static class PresetTargets {
     internal static bool IsAviProject(Preset p){
-        return !p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
+        return !p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.NativeInitial&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
     }
     internal static bool IsProjectImage(string f){
         return !Directory.Exists(f)&&new[]{".png",".jpg",".jpeg"}.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase);
@@ -177,7 +177,7 @@ internal sealed class JobWindow:Form {
         var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);
         if(detail.Text!=value)detail.Text=value;
         openConsole.Enabled=j!=null&&j.Console!=null&&!j.Console.IsDisposed;
-        stop.Enabled=j!=null&&!j.Stop&&(j.Waiting||(j.Running&&(j.Preset.PerFile||j.Preset.Bmax||j.Preset.NormalizeAudio)));
+        stop.Enabled=j!=null&&!j.Stop&&(j.Waiting||(j.Running&&(j.Preset.PerFile||j.Preset.Bmax||j.Preset.NormalizeAudio||j.Preset.NativeInitial)));
         folder.Enabled=j!=null&&!String.IsNullOrEmpty(j.QueueFolder);
     }
 }

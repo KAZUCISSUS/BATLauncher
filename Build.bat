@@ -14,7 +14,7 @@ set "WB=%WPF%WindowsBase.dll"
 if exist "%FW%WindowsBase.dll" set "WB=%FW%WindowsBase.dll"
 set "XAML=%FW%System.Xaml.dll"
 if not exist "%XAML%" set "XAML=%WPF%System.Xaml.dll"
-"%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:Microsoft.VisualBasic.dll /reference:"%WB%" /reference:"%WPF%PresentationCore.dll" /reference:"%WPF%PresentationFramework.dll" /reference:"%WPF%WindowsFormsIntegration.dll" /reference:"%XAML%" /out:BATLauncher.exe BATLauncher.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs VrKeyboard.cs /resource:CinemaProject.py,CinemaProject.py
+"%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll /reference:"%WB%" /reference:"%WPF%PresentationCore.dll" /reference:"%WPF%PresentationFramework.dll" /reference:"%WPF%WindowsFormsIntegration.dll" /reference:"%XAML%" /out:BATLauncher.exe BATLauncher.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs VrKeyboard.cs MapAppearance.cs BasInitial.cs /resource:BasInitial.ps1,BasInitial.ps1 /resource:CinemaProject.py,CinemaProject.py
 if errorlevel 1 (
     echo Build failed. Close BATLauncher.exe if it is running.
     pause

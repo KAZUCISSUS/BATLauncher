@@ -24,6 +24,8 @@ internal static class BmaxQueueTests {
             if(File.ReadAllText(Path.Combine(sources,"000001","song-a.mp3"))!="first audio")return 6;
             if(File.ReadAllText(Path.Combine(sources,"000002","song-b.mp3"))!="second audio")return 7;
             Console.WriteLine("BMAX queue: one MP3 copy per song, eight attempts per song: PASS");
+            TestMapAppearance(root);
+            TestBasInitial(root);
             TestVrKeyboard(root);
             TestTargets(root);
             TestScheduling(root);
@@ -37,6 +39,39 @@ internal static class BmaxQueueTests {
             TestJunction(root);
             return 0;
         } finally {Directory.Delete(root,true);}
+    }
+
+
+    static void TestBasInitial(string root){
+        string folder=Path.Combine(root,"bas-initial");Directory.CreateDirectory(folder);
+        string info=Path.Combine(folder,"Info.dat"),expert=Path.Combine(folder,"Expert.dat");
+        File.WriteAllText(info,"{\"_version\":\"2.0.0\",\"_beatsPerMinute\":120,\"_environmentName\":\"OriginsEnvironment\",\"_difficultyBeatmapSets\":[{\"_beatmapCharacteristicName\":\"Standard\",\"_difficultyBeatmaps\":[{\"_difficulty\":\"Expert\",\"_beatmapFilename\":\"Expert.dat\",\"_noteJumpMovementSpeed\":18}]}]}");
+        File.WriteAllText(expert,"{\"_version\":\"2.0.0\",\"_notes\":[],\"_events\":[],\"_obstacles\":[]}");
+        BasInitial.Run(folder,1,Console.WriteLine);
+        var m=MapAppearance.Open(expert);
+        Check(m!=null&&m.Njs==12&&m.Stage=="BillieEnvironment","Embedded BAS1 run: NJS/env");
+        Check(Directory.GetFiles(folder,"Info.dat.backup-*").Length==1,"BAS1 saved backup");
+        Console.WriteLine("BAS1 embedded direct PowerShell execution: PASS");
+    }
+    static void TestMapAppearance(string root){
+        string folder=Path.Combine(root,"map-appearance");Directory.CreateDirectory(folder);
+        string expert=Path.Combine(folder,"Standard_Expert_chromapper.dat"),plus=Path.Combine(folder,"ExpertPlus.dat"),info=Path.Combine(folder,"Info.dat");
+        File.WriteAllText(expert,"expert content");File.WriteAllText(plus,"plus content");
+        File.WriteAllText(info,"{\"_version\":\"2.0.0\",\"_environmentName\":\"OriginsEnvironment\",\"_difficultyBeatmapSets\":[{\"_beatmapCharacteristicName\":\"Standard\",\"_difficultyBeatmaps\":[{\"_difficulty\":\"Expert\",\"_beatmapFilename\":\"Standard_Expert_chromapper.dat\",\"_noteJumpMovementSpeed\":12,\"_customData\":{\"_warnings\":[\"keep\"]}},{\"_difficulty\":\"ExpertPlus\",\"_beatmapFilename\":\"ExpertPlus.dat\",\"_noteJumpMovementSpeed\":18}]}]}");
+        string original=File.ReadAllText(info);
+        var m=MapAppearance.Open(expert);Check(m!=null&&m.Stage=="OriginsEnvironment"&&m.Njs==12,"Expert by metadata");
+        Check(MapAppearance.TryOpen(plus)==null&&MapAppearance.TryOpen(info)==null,"Only Expert file");
+        m.Apply("#FF0000","#00FF00","BillieEnvironment",15.5m);
+        var after=MapAppearance.Open(expert);
+        Check(after.Stage=="BillieEnvironment"&&after.Njs==15.5m&&after.Saber(true)=="#FF0000"&&after.Saber(false)=="#00FF00","Expert appearance round trip");
+        var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+        var data=(Dictionary<string,object>)json.DeserializeObject(File.ReadAllText(info));
+        var set=(Dictionary<string,object>)((object[])data["_difficultyBeatmapSets"])[0];
+        var rows=(object[])set["_difficultyBeatmaps"];var other=(Dictionary<string,object>)rows[1];
+        Check(Convert.ToInt32(other["_noteJumpMovementSpeed"])==18&&((object[])data["_environmentNames"])[Convert.ToInt32(other["_environmentNameIdx"])].Equals("OriginsEnvironment"),"ExpertPlus unchanged");
+        Check(File.ReadAllText(expert)=="expert content"&&File.ReadAllText(plus)=="plus content"&&File.ReadAllText(Directory.GetFiles(folder,"Info.dat.backup-*").Single())==original,"Map bytes preserved and backup");
+        File.AppendAllText(info," ");bool rejected=false;try{after.Apply(null,null,null,14);}catch(IOException){rejected=true;}Check(rejected,"Concurrent edit protected");
+        Console.WriteLine("Expert appearance metadata, scope, backup: PASS");
     }
     static void TestVrKeyboard(string root){
         var m=new VrModifiers();m.Click(0,false);m.Click(1,false);m.Click(1,true);m.Consume();

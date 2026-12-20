@@ -22,6 +22,8 @@ public class Preset {
     public bool Bmax = false;
     public bool NormalizeAudio = false;
     public bool Cinema = false;
+    public bool NativeInitial = false;
+    public int InitialEnvironment = 0;
     internal Preset Snapshot(){return (Preset)MemberwiseClone();}
 }
 public class Settings {
@@ -34,6 +36,8 @@ public class Settings {
     public int ExplorerTab=0,ExplorerWidth=760;
     public bool ExplorerExpanded=false;
     public string ExplorerTextApp="";
+    public List<MapColorPreset> MapColorPresets;
+    public List<string> MapStageCandidates;
 }
 static class Program {
     [STAThread] static void Main(string[] args) {
@@ -106,6 +110,11 @@ class Launcher : Form {
             audio.Bat=bat;audio.Extensions=AudioNormalizer.Extensions+",folder";audio.Automatic=true;audio.PerFile=false;SaveSettings();
         }catch(Exception ex){startupWarning+=" "+ex.Message;}
         if(!config.Presets.Any(x=>x.Cinema)){config.Presets.Add(new Preset{Name="Cinema 背景動画プロジェクト生成",Extensions=".mp3",Cinema=true,Automatic=true});SaveSettings();}
+        if(config.MenuRevision<4){
+            var initial=config.Presets.FirstOrDefault(x=>x.Name==BasInitial.PresetName&&String.IsNullOrWhiteSpace(x.Before)&&String.IsNullOrWhiteSpace(x.After));
+            if(initial==null){initial=new Preset{Name=BasInitial.PresetName+"（内蔵）",Extensions="folder"};config.Presets.Add(initial);}
+            initial.NativeInitial=true;initial.Automatic=true;initial.PerFile=true;initial.Extensions="folder";config.MenuRevision=4;SaveSettings();
+        }
         Text = "BAT Launcher";
         BackColor = Bg; ForeColor = Fg; Font = new Font("Yu Gothic UI", 10F);
         MinimumSize = new Size(normalMinimum.Width+Seam,normalMinimum.Height); Size = new Size(config.Width+Seam,config.Height);
@@ -350,7 +359,7 @@ class Launcher : Form {
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
         run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
-        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax&&!active.NormalizeAudio&&!active.Cinema;
+        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax&&!active.NormalizeAudio&&!active.Cinema&&!active.NativeInitial;
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
@@ -397,10 +406,10 @@ class Launcher : Form {
     }
     void WriteLog(string s){if(IsDisposed)return;if(InvokeRequired){try{BeginInvoke(new Action<string>(WriteLog),s);}catch{}return;}if(log.TextLength>45000)log.Text=log.Text.Substring(log.TextLength-30000);log.AppendText("["+DateTime.Now.ToString("HH:mm:ss")+"] "+s+Environment.NewLine);}
     Preset CinemaBase(){return config.Presets.FirstOrDefault(x=>!x.Cinema&&x.Name.StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase)&&File.Exists(x.Bat));}
-    void EditPreset(Preset p){if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else config.Presets[config.Presets.IndexOf(p)]=n;active=n;
+    void EditPreset(Preset p){if(p!=null&&p.NativeInitial){MessageBox.Show(this,"内蔵処理：初期設定・位置水平修正。開始時にステージを選択します。従来BATファイルは変更していません。");return;}if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else config.Presets[config.Presets.IndexOf(p)]=n;active=n;
         if(p!=null&&String.IsNullOrEmpty(p.Bat)&&!String.IsNullOrEmpty(n.Bat)&&(p.Extensions==".wav"||p.Extensions==".mp3")){var other=config.Presets.FirstOrDefault(x=>x!=n&&!x.Bmax&&String.IsNullOrEmpty(x.Bat)&&x.Extensions==(p.Extensions==".wav"?".mp3":".wav"));if(other!=null&&MessageBox.Show(this,"WAV変換とMP3プロジェクト生成に同じBATを登録しますか？","共通BAT",MessageBoxButtons.YesNo)==DialogResult.Yes)other.Bat=n.Bat;}
         SaveSettings();RebuildButtons();UpdateState();}}
-    void DeletePreset(){if(active==null)return;if(active.Bmax||active.NormalizeAudio||active.Cinema){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
+    void DeletePreset(){if(active==null)return;if(active.Bmax||active.NormalizeAudio||active.Cinema||active.NativeInitial){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
     static string[] Lines(string s){return (s??"").Replace("\r","").Split('\n').Where(x=>x.Length>0).ToArray();}
     static bool ValidArgument(string s){return s.IndexOfAny(new[]{'"','\r','\n','\0'})<0;}
     async void CheckUpdate(bool interactive){
@@ -426,6 +435,11 @@ class Launcher : Form {
         var inputs=TargetInputs();
         if(inputs.Length==0)return;
         if(active.Bmax){StartBmax(active,inputs);return;}
+        if(active.NativeInitial){
+            if(!inputs.All(Directory.Exists)){MessageBox.Show(this,"譜面フォルダを選択してください。");return;}
+            int env=BasInitial.Choose(this);if(env<0)return;
+            var preset=active.Snapshot();preset.InitialEnvironment=env;EnqueueJob(preset,inputs,null,null);return;
+        }
         if(active.Cinema){
             var basePreset=CinemaBase();
             if(basePreset==null){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成BATを設定してください。");return;}
@@ -473,6 +487,8 @@ class Launcher : Form {
                 result=await BmaxClient.Run(state,state.BmaxQueue,delegate(string msg){JobLog(state,msg);},delegate{
                     if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(new Action(PumpJobs));}catch(InvalidOperationException){}
                 });
+            }else if(p.NativeInitial){
+                foreach(string path in inputs){if(state.Stop)break;await System.Threading.Tasks.Task.Run(()=>BasInitial.Run(path,p.InitialEnvironment,msg=>JobLog(state,msg)));done++;state.Status="完了 "+done+" / "+inputs.Length;JobLog(state,state.Status);}
             }else if(p.Cinema){
                 await System.Threading.Tasks.Task.Run(()=>CinemaProject.Run(p.Bat,inputs[0],msg=>JobLog(state,msg)));done=1;
             }else if(p.NormalizeAudio){
