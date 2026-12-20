@@ -13,6 +13,11 @@ async def test_existing_browser_download(p, root, data, output):
     # attaches to an already running Edge. No new browser in production.
     profile = root / "cdp-profile"
     profile.mkdir()
+    native_dir=root/"native-downloads"
+    native_dir.mkdir()
+    import json
+    (profile/"Default").mkdir()
+    (profile/"Default"/"Preferences").write_text(json.dumps({"download":{"default_directory":str(native_dir),"prompt_for_download":False,"directory_upgrade":True}}),encoding="utf-8")
     executable = os.environ.get("CHROMIUM_PATH") or p.chromium.executable_path
     process = await asyncio.create_subprocess_exec(
         executable, "--headless=new", "--no-sandbox",
@@ -33,10 +38,6 @@ async def test_existing_browser_download(p, root, data, output):
             f"http://127.0.0.1:{port}", no_defaults=True, is_local=True
         )
         try:
-            native_dir=root/"native-downloads"
-            native_dir.mkdir()
-            session=await b.new_browser_cdp_session()
-            await session.send("Browser.setDownloadBehavior", {"behavior":"allow","downloadPath":str(native_dir)})
             original=b.contexts[0].pages[0]
             def payload(n):
                 memory=io.BytesIO()
@@ -52,7 +53,7 @@ async def test_existing_browser_download(p, root, data, output):
             for n,page in enumerate(pages):
                 encoded=base64.b64encode(payload(n)).decode()
                 html=('<div class="modal is-active"><p>Generating Level: sample.mp3</p>'
-                      '<progress value="100" max="100"></progress><a download="sample.zip">'
+                      '<progress value="100" max="100"></progress><a download="sample (' +str(n+1)+').zip">'
                       'Click here if the download didn&#39;t begin</a></div>'
                       '<script>document.querySelector("a").href=URL.createObjectURL(new Blob([Uint8Array.from(atob("'
                       +encoded+'"),c=>c.charCodeAt(0))],{type:"application/zip"}))</script>')
@@ -66,6 +67,8 @@ async def test_existing_browser_download(p, root, data, output):
             try:
                 targets=await agent.native_target_ids(relay.contexts[0].pages)
                 assert len(targets)==8
+                session=await b.new_browser_cdp_session()
+                await session.send("Browser.setDownloadBehavior", {"behavior":"allow","downloadPath":str(native_dir)})
                 slots=[]
                 for n,page in enumerate(targets.values()):
                     item=root/("native-"+str(n))
@@ -74,13 +77,13 @@ async def test_existing_browser_download(p, root, data, output):
                     assert await agent.native_observe(slot,Path("sample.mp3"))=="complete"
                     assert slot["sha"]
                     slots.append(slot)
-                    assert (await agent.generation_snapshot(page,Path("sample.mp3"),click=True))["clicked"]
+                    assert await agent.native_click_download(page,Path("sample.mp3"),slot["name"])
                 for _ in range(100):
                     archives=agent.scan_native_archives(native_dir,baseline,{"sample"},{})
                     matches=agent.match_native_archives(slots,archives)
                     if len(matches)==8: break
                     await asyncio.sleep(.2)
-                assert len(matches)==8, (len(archives),len(matches))
+                assert len(matches)==8, (len(archives),len(matches),[p.name for p in native_dir.iterdir()])
                 assert len(list(native_dir.glob("*.zip")))==9
                 for slot in slots:
                     item=slot["item"]

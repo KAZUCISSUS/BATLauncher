@@ -1601,6 +1601,19 @@ async def native_blob_digest(page, href):
         return ""
 
 
+async def native_click_download(page, source, expected):
+    # Use the actual browser link action, matching the successful UI workflow.
+    snap = await generation_snapshot(page, source)
+    if not snap["modal"] or not snap["download"] or snap.get("download_name") != expected:
+        return False
+    modal = await generation_modal(page)
+    link = modal.get_by_text("Click here if the download didn't begin",exact=True)
+    if await link.count()!=1 or not await link.is_visible():
+        return False
+    await link.click(timeout=8000)
+    return True
+
+
 async def native_close_error(page):
     # Close only the error toast and the generating modal, never the tab.
     promise = page.get_by_text("I PROMISE",exact=True)
@@ -1755,8 +1768,7 @@ async def native_batch(pages_by_id, items, source, directory, output, timeout, r
                     # If every generated archive is already present, never click.
                     if len(matches)==len(slots):
                         break
-                    result=await generation_snapshot(slot["page"],source,click=True)
-                    if result["clicked"]:
+                    if await native_click_download(slot["page"],source,slot["name"]):
                         slot["clicked"]+=1
                         last_click=now
                         report(slot["item"],"未照合ZIPの完了リンクを1回クリック・保存先再確認待ち")
