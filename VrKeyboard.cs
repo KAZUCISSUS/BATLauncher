@@ -183,6 +183,7 @@ internal sealed class VrPanel : Form {
     internal int MainWidth {get;private set;}
     internal Rectangle[] PadKeyBounds {get{return keys.Where(k=>k.IsPad).Select(k=>k.Bounds).ToArray();}}
     internal Rectangle[] MainKeyBounds {get{return keys.Where(k=>!k.IsPad).Select(k=>k.Bounds).ToArray();}}
+    internal Rectangle MainKeyBoundsFor(string label){return keys.First(k=>!k.IsPad&&k.Label==label).Bounds;}
     internal VrPanel(VrKeyboard o,bool v){
         owner=o;vowel=v;Text="VR Keyboard "+(v?"母音":"子音");
         SetStyle(ControlStyles.StandardClick|ControlStyles.StandardDoubleClick,true);
@@ -244,6 +245,11 @@ internal sealed class VrPanel : Form {
         int width=MainWidth+padWidth, half=Math.Max(29,u*2/3),y=28;
         ClientSize=new Size(width,100);
         Row(y,half,A("定型文",owner.TogglePhrases),A("テンキー",owner.ToggleNum),A("間隔−",()=>owner.ChangeGap(-40)),A("間隔＋",()=>owner.ChangeGap(40)),A("設定",owner.Configure));y+=half;
+        if(vowel&&owner.PhrasePanel){
+            int start=owner.PhrasePage*6;int max=Math.Min(owner.S.Phrases.Count-start,6);
+            for(int i=0;i<max;i+=2){var row=owner.S.Phrases.Skip(start+i).Take(Math.Min(2,max-i)).Select(s=>A(s,()=>owner.Insert(s))).ToArray();Row(y,u,row);y+=u;}
+            if(owner.S.Phrases.Count>6){int pages=(owner.S.Phrases.Count+5)/6;Row(y,half,A("前へ",()=>owner.PagePhrases(-1)),A((owner.PhrasePage+1)+"/"+pages,()=>owner.PagePhrases(1)),A("次へ",()=>owner.PagePhrases(1)));y+=half;}
+        }
         if(vowel){
             Row(y,u,"1234567890".Select(c=>K(c.ToString(),c)).ToArray());y+=u;
             Row(y,u*2,"AIUEO".Select(c=>K(c.ToString(),c)).ToArray());y+=u*2;
@@ -257,11 +263,6 @@ internal sealed class VrPanel : Form {
         }
         Row(y,u,M("Shift",0),M("Ctrl",1),M("Alt",2),K("Space",32));y+=u;
         Row(y,half,A("左右反転",owner.Mirror),A("キー−",()=>owner.ChangeSize(-5)),A("キー＋",()=>owner.ChangeSize(5)),A("閉じる",owner.Hide));y+=half;
-        if(vowel&&owner.PhrasePanel){
-            int start=owner.PhrasePage*6;int max=Math.Min(owner.S.Phrases.Count-start,6);
-            for(int i=0;i<max;i+=2){var row=owner.S.Phrases.Skip(start+i).Take(Math.Min(2,max-i)).Select(s=>A(s,()=>owner.Insert(s))).ToArray();Row(y,u,row);y+=u;}
-            if(owner.S.Phrases.Count>6){int pages=(owner.S.Phrases.Count+5)/6;Row(y,half,A("前へ",()=>owner.PagePhrases(-1)),A((owner.PhrasePage+1)+"/"+pages,()=>owner.PagePhrases(1)),A("次へ",()=>owner.PagePhrases(1)));y+=half;}
-        }
         if(owner.Numpad)BuildPad(outsideLeft?0:MainWidth,28+half);
         ClientSize=new Size(width,y+28);
         Invalidate();

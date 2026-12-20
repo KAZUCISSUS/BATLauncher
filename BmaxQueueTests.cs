@@ -74,6 +74,7 @@ internal static class BmaxQueueTests {
             int fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),54,280,true,false);
             Check(25*fitted+40+280<=1280,"VR fitted layout preserves middle gap on narrow screens");
             keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;vowel.Build(45);Check(vowel.KeyLabels.Contains("test7"),"VR phrase pagination");
+            Check(vowel.MainKeyBoundsFor("test7").Bottom<vowel.MainKeyBoundsFor("1").Top&&vowel.MainKeyBoundsFor("test7").Bottom<vowel.MainKeyBoundsFor("A").Top,"VR phrase panel above number and vowel keys");
         }
         Console.WriteLine("VR keyboard modifiers, native input format and settings: PASS");
     }
