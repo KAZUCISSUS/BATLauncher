@@ -174,8 +174,8 @@ class Launcher : Form {
         var expand=Make("元に戻す",delegate{SetCompact(false);},42);expand.AutoSize=false;expand.Dock=DockStyle.Fill;expand.Margin=new Padding(0);compactRoot.Controls.Add(expand,1,0);
         Controls.Add(compactRoot);BindDrop(normalHost);BindDrop(compactRoot);
         // The explorer has its own drag source. Do not bind its children as Launcher drop targets.
-        var audio=new AudioMiniPlayer();root.Controls.Add(audio,0,9);
-        explorer=new ExplorerPane(config,SaveSettings,Append,ApproveExplorerChange,ApproveMapStatusChange,SetExplorerBusy,ExplorerChanged,audio);
+        var miniPlayer=new AudioMiniPlayer();root.Controls.Add(miniPlayer,0,9);
+        explorer=new ExplorerPane(config,SaveSettings,Append,ApproveExplorerChange,ApproveMapStatusChange,SetExplorerBusy,ExplorerChanged,miniPlayer);
         explorer.Visible=false;normalHost.Controls.Add(explorer,2,0);
         ResizeEnd+=delegate{if(!compact&&!adjustingLayout&&WindowState==FormWindowState.Normal)RememberExplorerSize();};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
