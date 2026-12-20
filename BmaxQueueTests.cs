@@ -28,6 +28,7 @@ internal static class BmaxQueueTests {
             TestScheduling(root);
             TestManualFallback();
             TestExplorer(root);
+            TestFilterProfiles(root);
             TestDownloadIds(root);
             TestScriptWorkingDirectory(root);
             TestMp3Status(root);
@@ -52,6 +53,15 @@ internal static class BmaxQueueTests {
         Check(PresetTargets.Visible(presets,new string[0]).SequenceEqual(presets),"Empty list shows all for configuration");
         var multi=new Preset{Extensions="folder; .mp3"};
         Check(PresetTargets.Visible(new[]{multi},new[]{folder,mp3}).Length==1,"Custom mixed-type preset");
+        string image=Path.Combine(root,"theme.png"),otherImage=Path.Combine(root,"theme.jpg");
+        File.WriteAllText(image,"");File.WriteAllText(otherImage,"");
+        var avi=new Preset{Name="AviUtl2 プロジェクト生成",Extensions=".mp3"};
+        var cinema=new Preset{Name="Cinema 背景動画プロジェクト生成",Extensions=".mp3",Cinema=true};
+        Check(PresetTargets.Visible(new[]{avi,cinema,m,b},new[]{image}).SequenceEqual(new[]{avi}),"Only existing AVI project preset accepts theme images");
+        Check(PresetTargets.Visible(new[]{avi,cinema,m,b},new[]{image,mp3}).SequenceEqual(new[]{avi}),"Image and MP3 project handoff");
+        Check(PresetTargets.Visible(new[]{avi},new[]{image,otherImage,mp3}).Length==0,"Multiple images with MP3 rejected");
+        Check(PresetTargets.Visible(new[]{avi},new[]{image,otherImage}).Length==1,"Multiple theme images accepted");
+        Check(PresetTargets.Visible(new[]{avi},new[]{image,mp4}).Length==0,"Image mixed with video rejected");
         Console.WriteLine("Context-sensitive processing buttons: PASS");
     }
     static void TestScheduling(string root){
@@ -131,8 +141,8 @@ internal static class BmaxQueueTests {
         Check(entries.Count(e=>ExplorerFiles.Matches(e,1,"2700x"))==1,"Numeric x wildcard and MP3 filter");
         Check(entries.Count(e=>ExplorerFiles.Matches(e,0,"four seasons"))==2,"Case-insensitive name search");
         Check(entries.Count(e=>ExplorerFiles.Matches(e,2,"2700?"))==1,"Question wildcard and MP4 filter");
-        Check(entries.Count(e=>ExplorerFiles.Matches(e,3,""))==1,"Folder filter");
-        Check(entries.Count(e=>ExplorerFiles.Matches(e,4,"歌詞"))==1,"Text filter");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,ExplorerFiles.FolderFilter,""))==1,"Folder filter");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,ExplorerFiles.TextFilter,"歌詞"))==1,"Text filter");
         Check(ExplorerPreview.ReadText(lyrics)=="日本語歌詞","UTF-8 preview");
         string legacy=Path.Combine(dir,"cp932.txt");File.WriteAllText(legacy,"春夏秋冬",System.Text.Encoding.GetEncoding(932));
         Check(ExplorerPreview.ReadText(legacy)=="春夏秋冬","CP932 preview");
@@ -197,6 +207,67 @@ internal static class BmaxQueueTests {
         }
         using(var preview=new ExplorerPreview(lyrics,settings,delegate{},true)){Check(preview.Controls.Count>0,"Text preview controls created");}
         Console.WriteLine("Explorer tab settings, sorting, fold, independent text preview and file operations: PASS");
+    }
+
+    static void TestFilterProfiles(string root){
+        string folder=Path.Combine(root,"filter-profiles");Directory.CreateDirectory(folder);
+        var sample=new byte[]{255,251,144,100}.Concat(new byte[800]).ToArray();
+        string a=Path.Combine(folder,"a.mp3"),b=Path.Combine(folder,"b.mp3");
+        File.WriteAllBytes(a,sample);File.WriteAllBytes(b,sample);
+        foreach(string file in new[]{"movie.mp4","picture.PNG","picture.webp","notes.txt","other.bin"})File.WriteAllText(Path.Combine(folder,file),"");
+        Directory.CreateDirectory(Path.Combine(folder,"maps"));
+        var entries=ExplorerFiles.Read(folder);
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,0,""))==8,"No filters means all files, including uncategorized");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,ExplorerFiles.Mp3Filter|ExplorerFiles.ImageFilter,""))==4,"MP3 plus images OR selection");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,ExplorerFiles.Mp4Filter|ExplorerFiles.FolderFilter,""))==2,"Video plus folder OR selection");
+        Check(entries.Count(e=>ExplorerFiles.Matches(e,ExplorerFiles.AllFilterBits,""))==7,"All five selected still omit uncategorized files");
+        var config=new Settings();var tab=new ExplorerLocation{Name="音源",Path=folder,Filter=1,SortColumn=1,SortDescending=true};
+        config.ExplorerLocations.Add(tab);config.ExplorerLocations.Add(new ExplorerLocation{Name="別タブ",Path=folder});
+        Check(tab.LoadFilter()==ExplorerFiles.Mp3Filter&&tab.SortFor(1).Column==1&&tab.SortFor(1).Descending,"Legacy current sort migrated to MP3 profile");
+        using(var host=new Form{Width=850,Height=650,ShowInTaskbar=false})
+        using(var audio=new AudioMiniPlayer())
+        using(var panel=new ExplorerPane(config,delegate{},delegate{},delegate{return true;},delegate{return true;},delegate{},delegate{},audio)){
+            host.Controls.Add(panel);host.Show();panel.OpenCurrent();
+            var list=Descendants(panel).OfType<ListView>().Single();
+            WaitUntil(()=>list.Items.Count==2);
+            Func<string,Button> button=name=>Descendants(panel).OfType<Button>().Single(x=>x.Text==name);
+            Check(!Descendants(panel).OfType<Button>().Any(x=>x.Text=="全て"),"All button removed");
+            Check(list.Items[0].Text=="a.mp3"&&list.Items[1].Text=="b.mp3","Initial tie order");
+            // A status change would make b.mp3 jump to the first row on
+            // descending status sort; keep it under the pointer instead.
+            typeof(ExplorerPane).GetMethod("CycleMapStatus",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(panel,new object[]{b});
+            WaitUntil(()=>panel.Enabled&&Mp3MapStatus.ReadState(b)==1);
+            Check(list.Items[0].Text=="a.mp3"&&list.Items[1].Text=="b.mp3"&&list.Items[1].SubItems[1].Text==Mp3MapStatus.Label(1),"Map-status update leaves rows stable");
+            button("画像のみ").PerformClick();
+            Check(tab.FilterMask==17&&list.Items.Count==4&&list.Columns[0].Text.EndsWith("▲"),"New combined profile defaults to name sort");
+            var click=typeof(ListView).GetMethod("OnColumnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+            click.Invoke(list,new object[]{new ColumnClickEventArgs(2)});
+            Check(tab.SortFor(17).Column==2,"Combined profile date sort");
+            button("MP3のみ").PerformClick();
+            Check(tab.FilterMask==16&&list.Items.Count==2&&list.Columns[0].Text.EndsWith("▲"),"Image-only independent profile");
+            click.Invoke(list,new object[]{new ColumnClickEventArgs(2)});
+            click.Invoke(list,new object[]{new ColumnClickEventArgs(2)});
+            Check(tab.SortFor(16).Column==2&&tab.SortFor(16).Descending,"Image-only descending date sort");
+            button("MP3のみ").PerformClick();
+            Check(list.Columns[2].Text.EndsWith("▲"),"Combined profile restored");
+            button("画像のみ").PerformClick();
+            Check(tab.FilterMask==1&&list.Columns[1].Text.EndsWith("▼"),"Original MP3 profile restored");
+            button("MP3のみ").PerformClick();
+            Check(tab.FilterMask==0&&list.Items.Count==8,"Clear last toggle means all");
+            button("画像のみ").PerformClick();
+            Check(list.Columns[2].Text.EndsWith("▼"),"Image-only profile restored");
+            panel.SaveCurrentView();panel.Visible=false;panel.Visible=true;panel.OpenCurrent();
+            Check(list.Columns[2].Text.EndsWith("▼")&&tab.FilterMask==16,"Collapse/expand preserves profile");
+            host.Close();
+        }
+        var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+        using(var stream=new MemoryStream()){
+            serializer.Serialize(stream,config);stream.Position=0;
+            var restored=((Settings)serializer.Deserialize(stream)).ExplorerLocations[0];
+            Check(restored.LoadFilter()==16&&restored.SortFor(1).Column==1&&restored.SortFor(1).Descending&&restored.SortFor(17).Column==2&&!restored.SortFor(17).Descending&&restored.SortFor(16).Descending,"All filter profiles persisted across restart");
+        }
+        Check(config.ExplorerLocations[1].SortFor(16).Column==0,"Other tab retains independent sort");
+        Console.WriteLine("Explorer filter toggle, per-mask sort profiles and stable MP3 state update: PASS");
     }
 
     static void TestDownloadIds(string root){

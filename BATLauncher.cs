@@ -431,7 +431,12 @@ class Launcher : Form {
         if(String.IsNullOrWhiteSpace(active.Bat)){EditPreset(active);return;}
         Preset p=active;
         if(!File.Exists(p.Bat)||!(p.Bat.EndsWith(".bat",StringComparison.OrdinalIgnoreCase)||p.Bat.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase))){MessageBox.Show(this,"BAT/CMDのパスを設定し直してください。");return;}
-        if(!inputs.All(f=>Matches(p,f))){MessageBox.Show(this,"選択した処理に対象外ファイルが含まれています。\n対象拡張子: "+p.Extensions);return;}
+        if(!inputs.All(f=>Matches(p,f))||!PresetTargets.ValidProjectInputs(p,inputs)){MessageBox.Show(this,"選択した処理に対象外ファイルが含まれています。\n対象拡張子: "+p.Extensions);return;}
+        if(PresetTargets.HasProjectImages(p,inputs)){
+            // Registration plus MP3s must reach the original BAT together.
+            // Keep the stored per-file preference unchanged for normal jobs.
+            p=p.Snapshot();p.PerFile=false;
+        }
         if(inputs.Any(f=>!File.Exists(f)&&!Directory.Exists(f))){MessageBox.Show(this,"存在しないファイルがあります。再登録してください。");return;}
         var jobs=p.PerFile?inputs.Select(f=>new[]{f}).ToArray():new[]{inputs};
         string wd=String.IsNullOrWhiteSpace(p.WorkingDirectory)?Path.GetDirectoryName(p.Bat):p.WorkingDirectory;
@@ -458,7 +463,7 @@ class Launcher : Form {
         string result=null;
         try{
             if(inputs.Any(f=>!File.Exists(f)&&!Directory.Exists(f)))throw new IOException("待機中に対象がなくなりました。再登録してください。");
-            if(!inputs.All(f=>Matches(p,f)))throw new IOException("待機中に対象の種類が変わりました。");
+            if(!inputs.All(f=>Matches(p,f))||!PresetTargets.ValidProjectInputs(p,inputs))throw new IOException("待機中に対象の種類が変わりました。");
             if(p.Bmax){
                 result=await BmaxClient.Run(state,state.BmaxQueue,delegate(string msg){JobLog(state,msg);},delegate{
                     if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(new Action(PumpJobs));}catch(InvalidOperationException){}

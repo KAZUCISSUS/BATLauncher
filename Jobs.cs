@@ -49,7 +49,22 @@ internal static class JobPaths {
     }
 }
 internal static class PresetTargets {
+    internal static bool IsAviProject(Preset p){
+        return !p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
+    }
+    internal static bool IsProjectImage(string f){
+        return !Directory.Exists(f)&&new[]{".png",".jpg",".jpeg"}.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase);
+    }
+    internal static bool HasProjectImages(Preset p,string[] inputs){return IsAviProject(p)&&inputs.Any(IsProjectImage);}
+    internal static bool ValidProjectInputs(Preset p,string[] inputs){
+        if(!HasProjectImages(p,inputs))return true;
+        int images=inputs.Count(IsProjectImage);
+        return images==inputs.Length||(images==1&&inputs.Where(x=>!IsProjectImage(x)).All(x=>!Directory.Exists(x)&&Path.GetExtension(x).Equals(".mp3",StringComparison.OrdinalIgnoreCase)));
+    }
     internal static bool Matches(Preset p,string f){
+        // The existing project BAT accepts PNG/JPEG as theme-registration
+        // inputs. Do not change other presets or their saved extensions.
+        if(IsAviProject(p)&&IsProjectImage(f))return true;
         var ex=(p.Extensions??"*").Split(new[]{',',';',' '},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.ToLowerInvariant()).ToArray();
         if(ex.Length==0||ex.Contains("*")||ex.Contains("*.*"))return true;
         if(Directory.Exists(f))return ex.Contains("folder");
@@ -57,7 +72,7 @@ internal static class PresetTargets {
         return ex.Any(x=>x==ext||"."+x==ext||x=="*"+ext);
     }
     internal static Preset[] Visible(IEnumerable<Preset> presets,string[] inputs){
-        return presets.Where(p=>(!p.Cinema||inputs.Length==1)&&inputs.All(x=>Matches(p,x))).ToArray();
+        return presets.Where(p=>(!p.Cinema||inputs.Length==1)&&inputs.All(x=>Matches(p,x))&&ValidProjectInputs(p,inputs)).ToArray();
     }
 }
 internal static class JobScheduling {

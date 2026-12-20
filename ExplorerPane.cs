@@ -9,11 +9,35 @@ using System.Collections.Specialized;
 using System.Threading.Tasks;
 using Microsoft.VisualBasic.FileIO;
 
+public class ExplorerSortPreference {
+    public int FilterMask,Column;
+    public bool Descending;
+}
 public class ExplorerLocation {
     public string Name="ホーム";
     public string Path="";
     public int Filter=0,SortColumn=0,TopIndex=0;
     public bool SortDescending=false;
+    // Legacy Filter/SortColumn fields are kept for settings.xml migration.
+    // FilterMask -1 means the old single-choice filter has not been migrated.
+    public int FilterMask=-1;
+    public List<ExplorerSortPreference> SortPreferences=new List<ExplorerSortPreference>();
+    internal int LoadFilter(){
+        if(SortPreferences==null)SortPreferences=new List<ExplorerSortPreference>();
+        if(FilterMask<0){
+            FilterMask=Filter>=1&&Filter<=4?1<<(Filter-1):0;
+            SortPreferences.Add(new ExplorerSortPreference{FilterMask=FilterMask,Column=Math.Max(0,Math.Min(4,SortColumn)),Descending=SortDescending});
+        }
+        FilterMask&=ExplorerFiles.AllFilterBits;
+        return FilterMask;
+    }
+    internal ExplorerSortPreference SortFor(int mask){
+        LoadFilter();mask&=ExplorerFiles.AllFilterBits;
+        var sort=SortPreferences.FirstOrDefault(x=>x!=null&&x.FilterMask==mask);
+        if(sort==null){sort=new ExplorerSortPreference{FilterMask=mask};SortPreferences.Add(sort);}
+        sort.Column=Math.Max(0,Math.Min(4,sort.Column));
+        return sort;
+    }
     public string NameFilter="",CurrentFolder="",TopPath="";
     public int[] ColumnWidths=new[]{260,95,131,80,78};
     public string[] SelectedPaths=new string[0];
@@ -46,12 +70,24 @@ internal static class ExplorerFiles {
         return start;
     }
 
+    internal const int Mp3Filter=1,Mp4Filter=2,FolderFilter=4,TextFilter=8,ImageFilter=16,AllFilterBits=31;
+    internal static bool IsImage(string path){
+        return new[]{".png",".jpg",".jpeg",".webp",".bmp",".gif",".tif",".tiff",".ico",".heic",".heif",".avif",".svg"}.Contains(Path.GetExtension(path),StringComparer.OrdinalIgnoreCase);
+    }
+    internal static bool IsText(string path){
+        return new[]{".txt",".text",".lrc",".srt",".vtt",".md",".csv",".log"}.Contains(Path.GetExtension(path),StringComparer.OrdinalIgnoreCase);
+    }
+    internal static int FileType(ExplorerEntry e){
+        if(e.Folder)return FolderFilter;
+        string ext=Path.GetExtension(e.Name);
+        if(ext.Equals(".mp3",StringComparison.OrdinalIgnoreCase))return Mp3Filter;
+        if(ext.Equals(".mp4",StringComparison.OrdinalIgnoreCase))return Mp4Filter;
+        if(IsText(e.Name))return TextFilter;
+        if(IsImage(e.Name))return ImageFilter;
+        return 0;
+    }
     internal static bool Matches(ExplorerEntry e,int filter,string text){
-        string ext=System.IO.Path.GetExtension(e.Name);
-        if(filter==1&&(e.Folder||!ext.Equals(".mp3",StringComparison.OrdinalIgnoreCase)))return false;
-        if(filter==2&&(e.Folder||!ext.Equals(".mp4",StringComparison.OrdinalIgnoreCase)))return false;
-        if(filter==3&&!e.Folder)return false;
-        if(filter==4&&(e.Folder||!new[]{".txt",".text",".lrc",".srt",".vtt",".md",".csv",".log"}.Contains(ext,StringComparer.OrdinalIgnoreCase)))return false;
+        if(filter!=0&&(FileType(e)&filter)==0)return false;
         text=(text??"").Trim();
         if(text.Length==0)return true;
         if(Regex.IsMatch(text,@"^\d+[xX]+$")&&Regex.IsMatch(e.Name,Regex.Replace(text,"[xX]","[0-9]"),RegexOptions.CultureInvariant))return true;
@@ -207,18 +243,18 @@ internal sealed class ExplorerPane:UserControl {
     }
     void ScheduleSave(){if(applyingTab)return;persistTimer.Stop();persistTimer.Start();}
     void UpdateHeaders(){
-        for(int i=0;i<columnNames.Length;i++)list.Columns[i].Text=columnNames[i]+(i==LocationTab.SortColumn?(LocationTab.SortDescending?" ▼":" ▲"):"");
+        var sort=LocationTab.SortFor(filter);
+        for(int i=0;i<columnNames.Length;i++)list.Columns[i].Text=columnNames[i]+(i==sort.Column?(sort.Descending?" ▼":" ▲"):"");
     }
     void ApplyTab(){
         applyingTab=true;
         try{
             var tab=LocationTab;
-            filter=Math.Max(0,Math.Min(4,tab.Filter));
-            tab.SortColumn=Math.Max(0,Math.Min(columnNames.Length-1,tab.SortColumn));
+            filter=tab.LoadFilter();
             if(tab.ColumnWidths==null||tab.ColumnWidths.Length!=columnNames.Length)tab.ColumnWidths=new[]{260,95,131,80,78};
             for(int i=0;i<columnNames.Length;i++)list.Columns[i].Width=Math.Max(0,Math.Min(10000,tab.ColumnWidths[i]));
             search.Text=tab.NameFilter??"";UpdateHeaders();
-            for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=i==filter?Accent:PanelBg;
+            for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=(filter&(1<<i))!=0?Accent:PanelBg;
         }finally{applyingTab=false;}
     }
     void SwitchTab(int n){
@@ -281,8 +317,8 @@ internal sealed class ExplorerPane:UserControl {
         list.Dock=DockStyle.Fill;list.View=View.Details;list.BackColor=PanelBg;list.ForeColor=Fg;list.FullRowSelect=true;list.HideSelection=false;list.MultiSelect=true;list.BorderStyle=BorderStyle.FixedSingle;
         list.Columns.Add("名前",260);list.Columns.Add("譜面状態",95);list.Columns.Add("更新日時",131);list.Columns.Add("種類",80);list.Columns.Add("サイズ",78);
         icons.ImageSize=new Size(22,28);icons.ColorDepth=ColorDepth.Depth32Bit;
-        foreach(var k in new[]{"folder","audio","video","text","file"}){
-            var bmp=new Bitmap(22,28);using(var g=Graphics.FromImage(bmp)){g.Clear(Color.Transparent);using(var brush=new SolidBrush(k=="folder"?Color.Gold:k=="audio"?Color.DeepSkyBlue:k=="video"?Color.MediumPurple:Color.Gainsboro)){g.FillRectangle(brush,3,8,16,15);if(k=="folder")g.FillRectangle(brush,3,5,8,5);}}icons.Images.Add(k,bmp);
+        foreach(var k in new[]{"folder","audio","video","text","image","file"}){
+            var bmp=new Bitmap(22,28);using(var g=Graphics.FromImage(bmp)){g.Clear(Color.Transparent);using(var brush=new SolidBrush(k=="folder"?Color.Gold:k=="audio"?Color.DeepSkyBlue:k=="video"?Color.MediumPurple:k=="image"?Color.LightGreen:Color.Gainsboro)){g.FillRectangle(brush,3,8,16,15);if(k=="folder")g.FillRectangle(brush,3,5,8,5);}}icons.Images.Add(k,bmp);
         }
         list.SmallImageList=icons;
         list.MouseDoubleClick+=delegate(object s,MouseEventArgs e){var hit=list.HitTest(e.Location);if(!checkMode&&hit.Item!=null&&hit.SubItem==hit.Item.SubItems[0])OpenSelected();};
@@ -304,15 +340,15 @@ internal sealed class ExplorerPane:UserControl {
         };
         list.ColumnClick+=delegate(object s,ColumnClickEventArgs e){
             if(working||loading)return;
-            var tab=LocationTab;
-            if(tab.SortColumn==e.Column)tab.SortDescending=!tab.SortDescending;
-            else{tab.SortColumn=e.Column;tab.SortDescending=false;}
+            var sort=LocationTab.SortFor(filter);
+            if(sort.Column==e.Column)sort.Descending=!sort.Descending;
+            else{sort.Column=e.Column;sort.Descending=false;}
             UpdateHeaders();Render();ScheduleSave();
         };
         content.Controls.Add(list,0,3);
         var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
-        string[] names={"全て","MP3のみ","MP4のみ","フォルダのみ","テキストのみ"};
-        for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{filter=n;LocationTab.Filter=n;Render();ScheduleSave();});row.Controls.Add(filters[i],i,0);}
+        string[] names={"MP3のみ","MP4のみ","フォルダのみ","テキストのみ","画像のみ"};
+        for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{if(loading)return;filter^=1<<n;LocationTab.FilterMask=filter;UpdateHeaders();Render();ScheduleSave();});row.Controls.Add(filters[i],i,0);}
         content.Controls.Add(row,0,4);info.Dock=DockStyle.Fill;info.TextAlign=ContentAlignment.MiddleLeft;info.AutoEllipsis=true;content.Controls.Add(info,0,5);
         var right=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(3,0,0,0)};
         right.RowStyles.Add(new RowStyle(SizeType.Percent,100));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
@@ -362,13 +398,14 @@ internal sealed class ExplorerPane:UserControl {
     void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
     static Color MapStatusColor(int state){return state==5?Color.OrangeRed:state==4?Color.LimeGreen:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;}
     void Render(){
-        for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=i==filter?Accent:PanelBg;
+        for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=(filter&(1<<i))!=0?Accent:PanelBg;
         var view=CaptureView();
         var selected=new HashSet<string>(view.Selected,StringComparer.OrdinalIgnoreCase);
-        var rows=ExplorerFiles.Sort(entries.Where(e=>ExplorerFiles.Matches(e,filter,search.Text)),LocationTab.SortColumn,LocationTab.SortDescending);
+        var sort=LocationTab.SortFor(filter);
+        var rows=ExplorerFiles.Sort(entries.Where(e=>ExplorerFiles.Matches(e,filter,search.Text)),sort.Column,sort.Descending);
         list.BeginUpdate();try{list.Items.Clear();foreach(var e in rows){
             string ext=Path.GetExtension(e.Name).ToLowerInvariant();
-            string icon=e.Folder?"folder":ext==".mp3"||ext==".wav"?"audio":ext==".mp4"?"video":ExplorerFiles.Matches(e,4,"")?"text":"file";
+            string icon=e.Folder?"folder":ext==".mp3"||ext==".wav"?"audio":ext==".mp4"?"video":ExplorerFiles.IsText(e.Name)?"text":ExplorerFiles.IsImage(e.Name)?"image":"file";
             var item=new ListViewItem(e.Name,icon){Tag=e.Path};
             item.SubItems.Add(e.MapStatus==-2?"":Mp3MapStatus.Label(e.MapStatus));item.SubItems[1].ForeColor=MapStatusColor(e.MapStatus);item.UseItemStyleForSubItems=false;
             item.SubItems.Add(e.Modified.ToString("yyyy/MM/dd HH:mm"));item.SubItems.Add(e.Folder?"フォルダ":ext.TrimStart('.').ToUpperInvariant());item.SubItems.Add(e.Folder?"":(e.Bytes/1024.0).ToString("N0")+" KB");
@@ -384,7 +421,7 @@ internal sealed class ExplorerPane:UserControl {
     void OpenSelected(){var a=Selection();if(a.Length!=1)return;try{
         if(Directory.Exists(a[0])){Navigate(a[0]);return;}
         var ext=Path.GetExtension(a[0]);
-        bool text=ExplorerFiles.Matches(new ExplorerEntry{Name=a[0]},4,"");
+        bool text=ExplorerFiles.IsText(a[0]);
         if(AudioNormalizer.IsAudio(a[0])){audio.Open(a[0]);return;}
         if(text||ext.Equals(".mp3",StringComparison.OrdinalIgnoreCase)||ext.Equals(".mp4",StringComparison.OrdinalIgnoreCase)){
             var existing=previews.FirstOrDefault(p=>!p.IsDisposed&&String.Equals(p.SourcePath,a[0],StringComparison.OrdinalIgnoreCase));
@@ -467,8 +504,9 @@ internal sealed class ExplorerPane:UserControl {
             });
             var e=entries.FirstOrDefault(x=>String.Equals(x.Path,path,StringComparison.OrdinalIgnoreCase));
             if(e!=null){e.MapStatus=result.MapStatus;e.Modified=result.Modified;e.Bytes=result.Bytes;}
-            // Re-sort only if the edited value determines the current order.
-            if(LocationTab.SortColumn==1||LocationTab.SortColumn==2||LocationTab.SortColumn==4)Render();
+            // Update the visible cells in place. A status click must never
+            // move the target or its neighbours under the pointer. Re-sort
+            // only on an explicit header/filter/refresh/navigation action.
             foreach(ListViewItem item in list.Items)if(String.Equals((string)item.Tag,path,StringComparison.OrdinalIgnoreCase)){
                 item.SubItems[1].Text=Mp3MapStatus.Label(result.MapStatus);
                 item.SubItems[1].ForeColor=MapStatusColor(result.MapStatus);
