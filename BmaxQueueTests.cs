@@ -58,7 +58,21 @@ internal static class BmaxQueueTests {
             Check(String.Concat(letters)=="ABCDEFGHIJKLMNOPQRSTUVWXYZ","VR complete alphabet without duplicates");
             Check("()[]-+_:;".All(c=>consonant.KeyLabels.Contains(c.ToString())),"VR direct symbol keys");
             Check(Enumerable.Range(1,12).All(i=>consonant.KeyLabels.Contains("F"+i)),"VR F1-F12");
-            keyboard.Numpad=true;consonant.Build(45);Check(consonant.KeyLabels.Contains("NumLock"),"VR keypad shown");
+            int vowelHeight=vowel.Height,consonantHeight=consonant.Height;
+            int vowelWidth=vowel.Width,consonantWidth=consonant.Width;
+            keyboard.Numpad=true;vowel.Build(45);consonant.Build(45);
+            Check(vowel.KeyLabels.Contains("NumLock")&&consonant.KeyLabels.Contains("NumLock"),"VR keypad shown on both sides");
+            Check(vowel.Height==vowelHeight&&consonant.Height==consonantHeight,"VR keypads do not add height");
+            Check(vowel.Width==vowelWidth+188&&consonant.Width==consonantWidth+188,"VR keypads add width only");
+            Check(vowel.PadKeyBounds.Length==17&&consonant.PadKeyBounds.Length==17,"VR standard keypad complete on both sides");
+            Check(vowel.PadKeyBounds.Max(x=>x.Right)<vowel.MainKeyBounds.Min(x=>x.Left),"VR vowel keypad is to the left");
+            Check(consonant.PadKeyBounds.Min(x=>x.Left)>consonant.MainKeyBounds.Max(x=>x.Right),"VR consonant keypad is to the right");
+            keyboard.S.Mirror=true;vowel.Build(45);consonant.Build(45);
+            Check(vowel.PadKeyBounds.Min(x=>x.Left)>vowel.MainKeyBounds.Max(x=>x.Right)&&consonant.PadKeyBounds.Max(x=>x.Right)<consonant.MainKeyBounds.Min(x=>x.Left),"VR keypads stay on outside edges after mirroring");
+            keyboard.Numpad=false;vowel.Build(45);consonant.Build(45);
+            Check(vowel.PadKeyBounds.Length==0&&consonant.PadKeyBounds.Length==0&&vowel.Width==vowelWidth&&consonant.Width==consonantWidth,"VR keypads retract");
+            int fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),54,280,true,false);
+            Check(25*fitted+40+280<=1280,"VR fitted layout preserves middle gap on narrow screens");
             keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;vowel.Build(45);Check(vowel.KeyLabels.Contains("test7"),"VR phrase pagination");
         }
         Console.WriteLine("VR keyboard modifiers, native input format and settings: PASS");

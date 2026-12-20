@@ -92,7 +92,7 @@ internal static class VrInput {
     }
 }
 internal sealed class VrKey {
-    internal Rectangle Bounds;internal string Label;internal int Vk;internal string Literal;internal Action Action;internal int Modifier=-1;
+    internal Rectangle Bounds;internal string Label;internal int Vk;internal string Literal;internal Action Action;internal int Modifier=-1;internal bool IsPad;
 }
 internal sealed class VrKeyboard : IDisposable {
     readonly string path;
@@ -137,19 +137,31 @@ internal sealed class VrKeyboard : IDisposable {
     internal void RefreshLayout(){
         if(vowels==null)return;
         Rectangle area=Area();
-        int unit=Math.Max(20,Math.Min(Math.Max(36,Math.Min(110,S.KeySize)),(area.Width-24)/18));
-        while(unit>20&&unit*(Numpad?14:PhrasePanel?12:8)+80>area.Height)unit--;
+        int unit=FitUnit(area.Size,S.KeySize,S.Gap,Numpad,PhrasePanel);
         vowels.Build(unit);consonants.Build(unit);Position(true);
         RefreshKeys();
+    }
+    // Preserve the configured central gap where screen space allows. Only the
+    // outside edges grow when the two number pads are opened.
+    internal static int FitUnit(Size area,int keySize,int gap,bool numpad,bool phrases){
+        int columns=numpad?25:17,margin=numpad?40:24;
+        int reserved=Math.Max(0,Math.Min(gap,area.Width-margin-columns*20));
+        int unit=Math.Max(20,Math.Min(Math.Max(36,Math.Min(110,keySize)),(area.Width-margin-reserved)/columns));
+        while(unit>20&&unit*(phrases?12:8)+80>area.Height)unit--;
+        return unit;
     }
     Rectangle Area(){return S.X==int.MinValue?Screen.FromPoint(Cursor.Position).WorkingArea:Screen.FromPoint(new Point(S.X,S.Y)).WorkingArea;}
     void Position(bool clamp){
         Rectangle a=Area();VrPanel left=S.Mirror?consonants:vowels,right=S.Mirror?vowels:consonants;
         int gap=Math.Max(0,Math.Min(S.Gap,a.Width-left.Width-right.Width));
         int height=Math.Max(left.Height,right.Height),width=left.Width+right.Width+gap;
-        if(S.X==int.MinValue){S.X=a.Left+(a.Width-width)/2;S.Y=a.Bottom-height-20;}
-        if(clamp){S.X=Math.Max(a.Left,Math.Min(a.Right-width,S.X));S.Y=Math.Max(a.Top,Math.Min(a.Bottom-height,S.Y));}
-        left.Location=new Point(S.X,S.Y);right.Location=new Point(S.X+left.Width+gap,S.Y);
+        int outsideLeft=left.MainOffset;
+        // X is the left edge of the main keyboard, not the optional keypad.
+        // Existing settings use this same origin with no keypad.
+        if(S.X==int.MinValue){S.X=a.Left+(a.Width-width)/2+outsideLeft;S.Y=a.Bottom-height-20;}
+        if(clamp){S.X=Math.Max(a.Left+outsideLeft,Math.Min(a.Right-width+outsideLeft,S.X));S.Y=Math.Max(a.Top,Math.Min(a.Bottom-height,S.Y));}
+        left.Location=new Point(S.X-outsideLeft,S.Y);
+        right.Location=new Point(S.X+left.MainWidth+gap,S.Y);
     }
     internal VrSkinSide Skin(bool vowel){return vowel?S.Skins[S.SelectedSkin].Vowels:S.Skins[S.SelectedSkin].Consonants;}
     internal void Configure(){
@@ -167,6 +179,10 @@ internal sealed class VrPanel : Form {
     Point dragStart;bool dragging;
     VrKey down,lastModifier;int lastTick;
     int unit;
+    internal int MainOffset {get;private set;}
+    internal int MainWidth {get;private set;}
+    internal Rectangle[] PadKeyBounds {get{return keys.Where(k=>k.IsPad).Select(k=>k.Bounds).ToArray();}}
+    internal Rectangle[] MainKeyBounds {get{return keys.Where(k=>!k.IsPad).Select(k=>k.Bounds).ToArray();}}
     internal VrPanel(VrKeyboard o,bool v){
         owner=o;vowel=v;Text="VR Keyboard "+(v?"母音":"子音");
         SetStyle(ControlStyles.StandardClick|ControlStyles.StandardDoubleClick,true);
@@ -199,8 +215,17 @@ internal sealed class VrPanel : Form {
         }
     }
     void Row(int y,int h,params VrKey[] row){
-        int span=ClientSize.Width-12;
-        for(int i=0;i<row.Length;i++){int l=6+i*span/row.Length,r=6+(i+1)*span/row.Length;row[i].Bounds=new Rectangle(l+2,y+2,r-l-4,h-4);keys.Add(row[i]);}
+        int span=MainWidth-12;
+        for(int i=0;i<row.Length;i++){int l=MainOffset+6+i*span/row.Length,r=MainOffset+6+(i+1)*span/row.Length;row[i].Bounds=new Rectangle(l+2,y+2,r-l-4,h-4);keys.Add(row[i]);}
+    }
+    void PadKey(int origin,int top,int col,int row,int spanX,int spanY,VrKey k){
+        k.IsPad=true;k.Bounds=new Rectangle(origin+4+col*unit+2,top+row*unit+2,spanX*unit-4,spanY*unit-4);keys.Add(k);
+    }
+    void BuildPad(int origin,int top){
+        PadKey(origin,top,0,0,1,1,K("NumLock",0x90));PadKey(origin,top,1,0,1,1,K("/",0x6F));PadKey(origin,top,2,0,1,1,K("*",0x6A));PadKey(origin,top,3,0,1,1,K("-",0x6D));
+        for(int r=0;r<3;r++)for(int c=0;c<3;c++){int n=7-r*3+c;PadKey(origin,top,c,r+1,1,1,K(n.ToString(),0x60+n));}
+        PadKey(origin,top,3,1,1,2,K("+",0x6B));PadKey(origin,top,3,3,1,2,K("Enter",13));
+        PadKey(origin,top,0,4,2,1,K("0",0x60));PadKey(origin,top,2,4,1,1,K(".",0x6E));
     }
     static VrKey K(string label,int vk){return new VrKey{Label=label,Vk=vk};}
     static VrKey L(string label){return new VrKey{Label=label,Literal=label};}
@@ -212,7 +237,11 @@ internal sealed class VrPanel : Form {
         unit=u;keys.Clear();if(keyFont!=null)keyFont.Dispose();if(smallFont!=null)smallFont.Dispose();
         keyFont=new Font("Segoe UI",Math.Max(11,u*.36f),FontStyle.Bold,GraphicsUnit.Pixel);
         smallFont=new Font("Yu Gothic UI",Math.Max(10,u*.22f),FontStyle.Bold,GraphicsUnit.Pixel);
-        int width=u*(vowel?8:9)+12, half=Math.Max(29,u*2/3),y=28;
+        MainWidth=u*(vowel?8:9)+12;
+        int padWidth=owner.Numpad?4*u+8:0;
+        bool outsideLeft=vowel!=owner.S.Mirror;
+        MainOffset=outsideLeft?padWidth:0;
+        int width=MainWidth+padWidth, half=Math.Max(29,u*2/3),y=28;
         ClientSize=new Size(width,100);
         Row(y,half,A("定型文",owner.TogglePhrases),A("テンキー",owner.ToggleNum),A("間隔−",()=>owner.ChangeGap(-40)),A("間隔＋",()=>owner.ChangeGap(40)),A("設定",owner.Configure));y+=half;
         if(vowel){
@@ -233,11 +262,7 @@ internal sealed class VrPanel : Form {
             for(int i=0;i<max;i+=2){var row=owner.S.Phrases.Skip(start+i).Take(Math.Min(2,max-i)).Select(s=>A(s,()=>owner.Insert(s))).ToArray();Row(y,u,row);y+=u;}
             if(owner.S.Phrases.Count>6){int pages=(owner.S.Phrases.Count+5)/6;Row(y,half,A("前へ",()=>owner.PagePhrases(-1)),A((owner.PhrasePage+1)+"/"+pages,()=>owner.PagePhrases(1)),A("次へ",()=>owner.PagePhrases(1)));y+=half;}
         }
-        if(!vowel&&owner.Numpad){
-            foreach(string line in new[]{"789","456","123"}){Row(y,u,line.Select(c=>K(c.ToString(),0x60+c-'0')).ToArray());y+=u;}
-            Row(y,u,K("0",0x60),K(".",0x6E),K("Enter",13));y+=u;
-            Row(y,half,K("NumLock",0x90),K("/",0x6F),K("*",0x6A),K("-",0x6D),K("+",0x6B));y+=half;
-        }
+        if(owner.Numpad)BuildPad(outsideLeft?0:MainWidth,28+half);
         ClientSize=new Size(width,y+28);
         Invalidate();
     }
