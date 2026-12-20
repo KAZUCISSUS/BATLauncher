@@ -12,7 +12,7 @@ internal sealed class ReleaseInfo {
 }
 
 internal static class OnlineUpdate {
-    internal const string CurrentVersion = "1.4.32";
+    internal const string CurrentVersion = "1.4.33";
     const string BaseUrl = "https://github.com/KAZUCISSUS/BATLauncher/releases/";
     internal static bool IsNewer(ReleaseInfo release) { return release.Version > new Version(CurrentVersion); }
 

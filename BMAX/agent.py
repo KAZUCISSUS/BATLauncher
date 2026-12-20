@@ -434,7 +434,7 @@ MAX_PROGRESS_LOOPS = 5
 MIN_LOOP_WATCH_SECONDS = 30
 PREPARE_STALL_SECONDS = 180
 SLASH_STALL_SECONDS = 50
-POLL_STALL_SECONDS = 20
+POLL_STALL_SECONDS = 65
 
 
 def attempt_stage(state, phase, seconds):
@@ -622,40 +622,90 @@ async def visible_match(locator):
     return None
 
 
+# Read one coherent DOM snapshot without Playwright locator actionability
+# waits or repeated queries in an occluded/background Edge window.
+GENERATION_SNAPSHOT_JS = r"""({filename, click}) => {
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const visible = e => {
+        if (!e || !e.isConnected || !e.getClientRects().length) return false;
+        const css = getComputedStyle(e);
+        return css.visibility !== 'hidden' && css.visibility !== 'collapse' && css.display !== 'none';
+    };
+    const text = e => norm(e.textContent);
+    const exact = (root, pattern) => {
+        const elements = Array.from(root.querySelectorAll('*')).filter(e => pattern.test(text(e)) && visible(e));
+        return elements.filter(e => !elements.some(child => child !== e && e.contains(child)));
+    };
+    const modals = Array.from(document.querySelectorAll('.modal.is-active'))
+        .filter(e => visible(e) && /Generating Level:/i.test(e.textContent));
+    const modal = modals.length === 1 ? modals[0] : null;
+    const pattern = /^Click here if the download didn.t begin$/i;
+    let retry = null;
+    if (modal) {
+        const candidates = Array.from(modal.querySelectorAll('a,button,[role="link"],[role="button"]'))
+            .filter(e => pattern.test(text(e)) && visible(e));
+        const matches = candidates.length ? candidates : exact(modal, pattern);
+        if (matches.length === 1) {
+            const e = matches[0];
+            if (!e.matches(':disabled,[aria-disabled="true"]') && !e.closest('[inert]')) retry = e;
+        }
+    }
+    const bar = modal?.querySelector('progress');
+    const song = !modal && Array.from(document.querySelectorAll('body *')).some(e =>
+        text(e) === norm(filename) && visible(e));
+    const toast = !modal && Array.from(document.querySelectorAll('body *')).some(e =>
+        /Something weird happened\.\s*Try again\?/i.test(e.textContent || '') &&
+        !Array.from(e.children).some(c => /Something weird happened\.\s*Try again\?/i.test(c.textContent || '')) &&
+        visible(e));
+    const result = {modal: !!modal, text: modal?.innerText || '', download: !!retry,
+        percent: bar && bar.hasAttribute('value') ? Math.floor(100 * bar.value / (bar.max || 100)) : null,
+        song, toast, clicked: false};
+    // Re-check in the same evaluation, only click a unique completed-modal
+    // download control. Never click the slash block or another page here.
+    if (click && retry) { retry.click(); result.clicked = true; }
+    return result;
+}"""
+
+
+async def generation_snapshot(page, source, click=False):
+    return await page.evaluate(GENERATION_SNAPSHOT_JS, {"filename": source.name, "click": click})
+
+
 async def generate_once(page, source, item, timeout, event, state):
     from playwright.async_api import TimeoutError as PlaywrightTimeout
     attempt_stage(state, "準備", PREPARE_STALL_SECONDS)
-    modal = await generation_modal(page)
     resume_monitor = False
     reuse = state.pop("reuse", False)
+    state["recovering"] = reuse
     try:
         reused = False
-        if reuse and state.get("submitted") and await track_ready(page, source):
-            resume_monitor = await modal.count() == 1 and await modal.is_visible()
+        if reuse and state.get("submitted"):
+            snapshot = await generation_snapshot(page, source)
+            resume_monitor = snapshot["modal"]
             if resume_monitor:
                 report(item, "生成画面が復帰・再スラッシュせずZIP待ちを再開")
                 reused = True
-            else:
+            elif await track_ready(page, source):
                 report(item, "曲選択済みの画面を検知・再アップロードせず再スラッシュ準備")
                 await configure(page)
                 reused = await track_ready(page, source)
                 if reused:
-                    resume_monitor = await modal.count() == 1 and await modal.is_visible()
+                    resume_monitor = (await generation_snapshot(page, source))["modal"]
         if not reused:
             await prepare(page, source, item)
     except PlaywrightTimeout as exc:
-        raise RetryableSiteError("音源・サイトの準備がタイムアウトしました") from exc
+        raise RetryableSiteError("音源・サイトの準備がタイムアウトしました", reuse_track=reuse and state.get("submitted",False)) from exc
     if event.done():
         return
     attempt_stage(state, "スラッシュ", SLASH_STALL_SECONDS)
-    button, is_slash = await find_generate_control(page)
+    button, is_slash = (None, True) if resume_monitor else await find_generate_control(page)
     if not resume_monitor:
         await button.wait_for(state="visible", timeout=30000)
     if (item.parent / "cancel").exists():
         atomic_text(item / TERMINAL, "CANCELED\n生成送信前に停止")
         return
     started = time.monotonic()
-    original = (await button.text_content() or "").strip()
+    original = (await button.text_content() or "").strip() if button is not None else ""
     if event.done():
         return
     if not resume_monitor:
@@ -671,7 +721,6 @@ async def generate_once(page, source, item, timeout, event, state):
     clicked_download = False
     download_attempts = 0
     last_download_click = None
-    progress = modal.locator("progress")
     confirmed = resume_monitor
     confirmed_at = started if resume_monitor else None
     loop_limit = None
@@ -679,37 +728,26 @@ async def generate_once(page, source, item, timeout, event, state):
     completed_at = None
     last_percent = -10
     reset_since = toast_since = None
-    error_toast = page.get_by_text(re.compile(r"Something weird happened\.\s*Try again\?", re.I))
     while not event.done():
         attempt_stage(state, "生成状態監視", POLL_STALL_SECONDS)
         now = time.monotonic()
         if now - started > timeout and completed_at is None and not event.done():
             raise RetryableSiteError("生成/ZIP待機タイムアウト")
         if is_slash:
-            modal_visible = await modal.count() == 1 and await modal.is_visible()
-            if modal_visible:
+            snap = await generation_snapshot(page, source)
+            now = time.monotonic()
+            if snap["modal"]:
                 reset_since = toast_since = None
                 if not confirmed:
                     report(item, "BeatSage生成開始確認 OK")
                     confirmed = True
                     confirmed_at = now
-                try:
-                    modal_text = await modal.inner_text(timeout=2000)
-                except PlaywrightTimeout:
-                    # The modal can disappear between visibility and reading.
-                    await asyncio.sleep(GENERATION_POLL_SECONDS)
-                    continue
+                modal_text = snap["text"]
                 if loop_limit is None:
                     loop_limit = estimated_loop_limit(modal_text)
-                # The bar can reach 100 repeatedly without actual completion.
-                # Only the real ZIP link (or download event) is completion evidence.
-                retry_pattern = re.compile(r"Click here if the download didn.t begin", re.I)
-                retry = await visible_match(modal.get_by_role("link", name=retry_pattern))
-                if retry is None:
-                    retry = await visible_match(modal.get_by_role("button", name=retry_pattern))
-                if retry is None:
-                    retry = await visible_match(modal.get_by_text(retry_pattern))
-                download_ready = retry is not None and await retry.is_enabled()
+                # A full bar is not completion evidence; the visible download
+                # control or ZIP event is required.
+                download_ready = snap["download"]
                 if download_ready:
                     if completed_at is None:
                         completed_at = now
@@ -719,22 +757,18 @@ async def generate_once(page, source, item, timeout, event, state):
                         download_attempts += 1
                         last_download_click = now
                         report(item, f"生成済みZIPの再取得 {download_attempts}/{DOWNLOAD_RETRY_LIMIT}（再生成なし）")
-                        try:
-                            await retry.click(timeout=3000)
-                        except PlaywrightTimeout:
-                            report(item, "ZIP再取得操作中に画面が変化・再確認します")
+                        if not event.done():
+                            result = await generation_snapshot(page, source, click=True)
+                            if not result["clicked"]:
+                                report(item, "ZIP再取得操作前に画面が変化・再確認します")
                     elif download_attempts >= DOWNLOAD_RETRY_LIMIT and now >= last_download_click + DOWNLOAD_FINAL_GRACE and not event.done():
                         raise RetryableSiteError("生成完了後もZIPを受信できませんでした")
                 else:
                     completed_at = None
-                    if await progress.count() == 1:
-                        value = await progress.get_attribute("value", timeout=2000)
-                        if value is not None:
-                            maximum = await progress.get_attribute("max", timeout=2000)
-                            percent = int(100 * float(value) / float(maximum or 100))
-                            if percent >= last_percent + 10 or (percent == 100 and last_percent != 100):
-                                report(item, f"BeatSage生成中 {percent}%")
-                                last_percent = percent
+                    percent = snap["percent"]
+                    if percent is not None and (percent >= last_percent + 10 or (percent == 100 and last_percent != 100)):
+                        report(item, f"BeatSage生成中 {percent}%")
+                        last_percent = percent
                     message = progress_message(modal_text)
                     if watch.observe(message):
                         report(item, f"進捗メッセージ周回 {watch.loops}/{MAX_PROGRESS_LOOPS}: {message}")
@@ -746,8 +780,8 @@ async def generate_once(page, source, item, timeout, event, state):
                 completed_at = None
                 # A visible error toast or lost generation modal is a site
                 # reset. Never interpret a hidden/old toast as a new failure.
-                toast_visible = await visible_match(error_toast) is not None
-                song_present = await visible_match(page.get_by_text(source.name, exact=True)) is not None
+                toast_visible = snap["toast"]
+                song_present = snap["song"]
                 reason = "生成前に戻された（曲選択済み）" if song_present else "曲選択が解除された"
                 if toast_visible:
                     if toast_since is None:
@@ -825,7 +859,7 @@ async def watched_attempt(page, source, item, timeout, event, state):
                 phase = state.get("phase","準備")
                 raise RetryableSiteError(
                     phase + "の操作応答が途絶えました",
-                    reuse_track=phase in ("スラッシュ","生成状態監視") and state.get("submitted",False)
+                    reuse_track=state.get("submitted",False) and (phase in ("スラッシュ","生成状態監視") or state.get("recovering",False))
                 )
     finally:
         if not task.done():
@@ -872,7 +906,7 @@ async def generate(page, source, item, output, timeout):
                 if not isinstance(exc,(RetryableSiteError,PlaywrightTimeout)) and not transient_browser_error(exc,page):
                     raise
                 state["reuse"] = getattr(exc,"reuse_track",False) or (
-                    not isinstance(exc,RetryableSiteError) and state.get("phase") in ("スラッシュ","生成状態監視") and state.get("submitted",False)
+                    not isinstance(exc,RetryableSiteError) and state.get("submitted",False) and (state.get("phase") in ("スラッシュ","生成状態監視") or state.get("recovering",False))
                 )
                 failures += 1
                 wait = retry_delay(failures)

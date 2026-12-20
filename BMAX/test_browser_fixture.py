@@ -205,7 +205,7 @@ async def main():
                     assert await page.locator("#extension").evaluate("(el) => el.files.length") == 0
                     assert (item/"result.txt").read_text(encoding="utf-8").startswith("OK")
                     assert (item/"sample.zip").exists()
-                    if n in (4,11):
+                    if n in (2,4,8,9,11) or n>=12:
                         assert await page.evaluate("() => originalDocument && changes === 1"), "Existing selected track must be reslashed without reloading/uploading"
                 finally:
                     await context.close()
@@ -238,6 +238,10 @@ async def main():
             agent.RETRY_START_GRACE=1
             agent.URL=pagefile.as_uri()+"#no-modal"
             await track(11)
+            # Eight completed but not automatically downloaded maps must all
+            # be recovered using the DOM download control without reloading.
+            agent.URL=pagefile.as_uri()+"#fallback"
+            await asyncio.gather(*(track(n) for n in range(12,20)))
             page=await browser.new_page()
             try:
                 await page.set_content('<input type="file" accept=".mp3,.wav,.flac,audio/*" id="fallback"><input type="file" accept="image/*">')
