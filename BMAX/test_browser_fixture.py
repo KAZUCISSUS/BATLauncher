@@ -259,7 +259,7 @@ async def main():
                 await page.close()
             await browser.close()
             await test_existing_browser_download(p, root, data, output)
-        assert len(list(output.glob("*/Info.dat")))==13
+        assert len(list(output.glob("*/Info.dat")))==21
         print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops, stale/transient toasts, repeated ZIP retrieval and estimated timeout: PASS")
 if __name__=="__main__":
     asyncio.run(main())
