@@ -10,12 +10,42 @@ using System.Threading.Tasks;
 
 internal static class JobPaths {
     static string Normalize(string p){return Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);}
-    internal static bool Overlap(string a,string b){
-        if(String.IsNullOrWhiteSpace(a)||String.IsNullOrWhiteSpace(b))return false;
-        a=Normalize(a);b=Normalize(b);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+    static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+    static extern uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle,StringBuilder path,uint size,uint flags);
+    internal static string Resolve(string value){
+        // Resolve alias paths for job locks and deletion through a navigated
+        // junction. Resolve the closest existing ancestor of pending outputs.
+        string full=Path.GetFullPath(value),p=full;
+        string suffix="";
+        try{
+            while(!File.Exists(p)&&!Directory.Exists(p)){
+                string parent=Path.GetDirectoryName(p);
+                if(String.IsNullOrEmpty(parent)||parent==p)return full;
+                suffix=Path.Combine(Path.GetFileName(p),suffix);p=parent;
+            }
+            using(var handle=CreateFile(p,0,7,IntPtr.Zero,3,0x02000000,IntPtr.Zero)){
+                if(handle.IsInvalid)return full;
+                var buffer=new StringBuilder(32768);
+                uint count=GetFinalPathNameByHandle(handle,buffer,(uint)buffer.Capacity,0);
+                if(count==0||count>=buffer.Capacity)return full;
+                string result=buffer.ToString();
+                if(result.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase))result=@"\\"+result.Substring(8);
+                else if(result.StartsWith(@"\\?\",StringComparison.OrdinalIgnoreCase))result=result.Substring(4);
+                return suffix.Length==0?result:Path.Combine(result,suffix);
+            }
+        }catch{return full;}
+    }
+    static bool SameTree(string a,string b){
         return String.Equals(a,b,StringComparison.OrdinalIgnoreCase)
             ||a.StartsWith(b+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
             ||b.StartsWith(a+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
+    }
+    internal static bool Overlap(string a,string b){
+        if(String.IsNullOrWhiteSpace(a)||String.IsNullOrWhiteSpace(b))return false;
+        if(SameTree(Normalize(a),Normalize(b)))return true;
+        return SameTree(Normalize(Resolve(a)),Normalize(Resolve(b)));
     }
 }
 internal static class PresetTargets {
@@ -132,7 +162,7 @@ internal sealed class JobWindow:Form {
         var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);
         if(detail.Text!=value)detail.Text=value;
         openConsole.Enabled=j!=null&&j.Console!=null&&!j.Console.IsDisposed;
-        stop.Enabled=j!=null&&!j.Stop&&(j.Waiting||(j.Running&&(j.Preset.PerFile||j.Preset.Bmax)));
+        stop.Enabled=j!=null&&!j.Stop&&(j.Waiting||(j.Running&&(j.Preset.PerFile||j.Preset.Bmax||j.Preset.NormalizeAudio)));
         folder.Enabled=j!=null&&!String.IsNullOrEmpty(j.QueueFolder);
     }
 }

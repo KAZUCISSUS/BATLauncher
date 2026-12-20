@@ -20,6 +20,7 @@ public class Preset {
     public bool Automatic = false;
     public bool PerFile = false;
     public bool Bmax = false;
+    public bool NormalizeAudio = false;
     internal Preset Snapshot(){return (Preset)MemberwiseClone();}
 }
 public class Settings {
@@ -35,6 +36,12 @@ public class Settings {
 }
 static class Program {
     [STAThread] static void Main(string[] args) {
+        if(args.Length>0&&args[0]=="--normalize-audio"){
+            var report=new List<string>();int code=1;
+            try{code=AudioNormalizer.Run(args.Skip(1),report.Add,delegate{return false;});}catch(Exception ex){report.Add(ex.Message);}
+            MessageBox.Show(String.Join(Environment.NewLine,report.Take(100)), "音楽オートマキシマイズ -13 LUFS");
+            Environment.ExitCode=code;return;
+        }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         if(args.Length>0&&args[0]=="--apply-update"){OnlineUpdate.Apply(args);return;}
@@ -89,6 +96,13 @@ class Launcher : Form {
             config.Presets.Add(new Preset{Name="BeatSage BMAX（8画面）",Extensions=".mp3",Bmax=true});
             config.MenuRevision=3;SaveSettings();
         }
+        try{
+            string bat=AudioNormalizer.InstallBat();
+            var audio=config.Presets.FirstOrDefault(x=>x.NormalizeAudio);
+            if(audio==null){audio=new Preset{NormalizeAudio=true};config.Presets.Add(audio);}
+            audio.Name="音楽オートマキシマイズ (-13 LUFS)";
+            audio.Bat=bat;audio.Extensions=AudioNormalizer.Extensions+",folder";audio.Automatic=true;audio.PerFile=false;SaveSettings();
+        }catch(Exception ex){startupWarning+=" "+ex.Message;}
         Text = "BAT Launcher";
         BackColor = Bg; ForeColor = Fg; Font = new Font("Yu Gothic UI", 10F);
         MinimumSize = new Size(normalMinimum.Width+Seam,normalMinimum.Height); Size = new Size(config.Width+Seam,config.Height);
@@ -177,7 +191,7 @@ class Launcher : Form {
             if(value){
                 restoreMaximized=WindowState==FormWindowState.Maximized;
                 if(restoreMaximized)WindowState=FormWindowState.Normal;
-                RememberExplorerSize();explorer.SaveCurrentView();fullSize=Size;
+                RememberExplorerSize();explorer.SaveCurrentView();explorer.StopAudio();fullSize=Size;
                 compact=true;TopMost=true;config.Topmost=true;UpdatePin();
                 normalHost.Visible=false;compactRoot.Visible=true;compactRoot.BringToFront();
                 MinimumSize=System.Drawing.Size.Empty;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
@@ -202,7 +216,7 @@ class Launcher : Form {
     void SetExplorer(bool expanded){
         if(compact||expanded==explorerExpanded)return;
         if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
-        RememberExplorerSize();if(!expanded)explorer.SaveCurrentView();adjustingLayout=true;
+        RememberExplorerSize();if(!expanded){explorer.SaveCurrentView();explorer.StopAudio();}adjustingLayout=true;
         SuspendLayout();normalHost.SuspendLayout();
         try{
             var area=Screen.FromControl(this).WorkingArea;
@@ -327,7 +341,7 @@ class Launcher : Form {
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
         run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
-        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax;
+        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax&&!active.NormalizeAudio;
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
@@ -373,10 +387,10 @@ class Launcher : Form {
         }
     }
     void WriteLog(string s){if(IsDisposed)return;if(InvokeRequired){try{BeginInvoke(new Action<string>(WriteLog),s);}catch{}return;}if(log.TextLength>45000)log.Text=log.Text.Substring(log.TextLength-30000);log.AppendText("["+DateTime.Now.ToString("HH:mm:ss")+"] "+s+Environment.NewLine);}
-    void EditPreset(Preset p){if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else config.Presets[config.Presets.IndexOf(p)]=n;active=n;
+    void EditPreset(Preset p){if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else config.Presets[config.Presets.IndexOf(p)]=n;active=n;
         if(p!=null&&String.IsNullOrEmpty(p.Bat)&&!String.IsNullOrEmpty(n.Bat)&&(p.Extensions==".wav"||p.Extensions==".mp3")){var other=config.Presets.FirstOrDefault(x=>x!=n&&!x.Bmax&&String.IsNullOrEmpty(x.Bat)&&x.Extensions==(p.Extensions==".wav"?".mp3":".wav"));if(other!=null&&MessageBox.Show(this,"WAV変換とMP3プロジェクト生成に同じBATを登録しますか？","共通BAT",MessageBoxButtons.YesNo)==DialogResult.Yes)other.Bat=n.Bat;}
         SaveSettings();RebuildButtons();UpdateState();}}
-    void DeletePreset(){if(active==null)return;if(active.Bmax){MessageBox.Show(this,"BMAX組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
+    void DeletePreset(){if(active==null)return;if(active.Bmax||active.NormalizeAudio){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
     static string[] Lines(string s){return (s??"").Replace("\r","").Split('\n').Where(x=>x.Length>0).ToArray();}
     static bool ValidArgument(string s){return s.IndexOfAny(new[]{'"','\r','\n','\0'})<0;}
     async void CheckUpdate(bool interactive){
@@ -414,6 +428,10 @@ class Launcher : Form {
         if(p.Name.StartsWith("YouTube",StringComparison.OrdinalIgnoreCase)||Path.GetFileName(p.Bat).StartsWith("YouTube_Upload_",StringComparison.OrdinalIgnoreCase)){
             if(MessageBox.Show(this,"アップロード先："+p.Name+"\nBAT: "+Path.GetFileName(p.Bat)+"\n対象："+inputs.Length+"件\nこのアカウントで開始しますか？","アップロード先確認",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         }
+        if(p.NormalizeAudio){
+            if(MessageBox.Show(this,"音楽を -13 LUFS に調整し、元ファイルに上書きします。\nフォルダ内の対応音楽も再帰処理します。MP3等は再エンコードされます。\n続行しますか？","音量調整",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            try{AudioNormalizer.FindTool("ffmpeg");AudioNormalizer.FindTool("ffprobe");}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}
+        }
         EnqueueJob(p,inputs,wd,null);
     }
     void StartBmax(Preset p,string[] inputs){
@@ -433,6 +451,11 @@ class Launcher : Form {
                 result=await BmaxClient.Run(state,state.BmaxQueue,delegate(string msg){JobLog(state,msg);},delegate{
                     if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(new Action(PumpJobs));}catch(InvalidOperationException){}
                 });
+            }else if(p.NormalizeAudio){
+                explorer.ClosePreviews(inputs);
+                int code=await System.Threading.Tasks.Task.Run(()=>AudioNormalizer.Run(inputs,msg=>JobLog(state,msg),()=>state.Stop));
+                error=code!=0;
+                result=error?"音量調整: 一部失敗／要確認":state.Stop?"音量調整: 停止":"音量調整: 完了";
             }else{
                 if(!File.Exists(p.Bat)||!Directory.Exists(state.WorkingDirectory))throw new IOException("待機中にBATまたは作業フォルダがなくなりました。");
                 var jobs=p.PerFile?inputs.Select(f=>new[]{f}).ToArray():new[]{inputs};

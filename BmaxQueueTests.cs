@@ -29,6 +29,8 @@ internal static class BmaxQueueTests {
             TestManualFallback();
             TestExplorer(root);
             TestMp3Status(root);
+            TestAudio(root);
+            TestJunction(root);
             return 0;
         } finally {Directory.Delete(root,true);}
     }
@@ -161,6 +163,12 @@ internal static class BmaxQueueTests {
         using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{return true;},delegate{},delegate{})){
             host.Controls.Add(panel);host.Show();Application.DoEvents();
             var list=Descendants(panel).OfType<ListView>().Single();
+            WaitUntil(()=>list.Items.Count==0||list.Items.Count==1);
+            var find=Descendants(panel).OfType<TextBox>().Single(x=>x.Text=="HLD");
+            find.Text="2700x";panel.SaveCurrentView();
+            Check(settings.ExplorerLocations[0].NameFilter=="2700x","Edited search persisted");
+            Check(Descendants(panel).OfType<Button>().Any(x=>x.Text=="BAT編集"),"BAT edit action exists");
+            Check(Descendants(panel).OfType<AudioMiniPlayer>().Count()==1,"Embedded audio player exists");
             Check(list.Columns[0].Width==315&&list.Columns[1].Text.EndsWith("▼"),"First tab controls restored");
             Descendants(panel).OfType<Button>().Single(x=>x.Text=="歌詞").PerformClick();
             Check(list.Columns[0].Width==190&&list.Columns[2].Text.EndsWith("▲"),"Second tab controls restored");
@@ -177,7 +185,7 @@ internal static class BmaxQueueTests {
             textWindow.Close();Application.DoEvents();
             Check(list.SelectedItems.Count==1&&Equals(list.SelectedItems[0].Tag,selected),"Preview leaves selection intact");
             Descendants(panel).OfType<Button>().Single(x=>x.Text=="音源").PerformClick();
-            Check(list.Columns[0].Width==315&&list.Columns[1].Text.EndsWith("▼"),"Original tab width and sort retained");
+            Check(list.Columns[0].Width==315&&list.Columns[1].Text.EndsWith("▼")&&find.Text=="2700x","Original tab width, sort and name filter retained");
             Descendants(panel).OfType<Button>().Single(x=>x.Text=="歌詞").PerformClick();
             WaitUntil(()=>list.Items.Count==1&&list.Items[0].Text=="歌詞.txt");
             Check(list.Columns[0].Width==245&&list.SelectedItems.Count==1,"Same-folder tab restores its width and selection");
@@ -185,6 +193,41 @@ internal static class BmaxQueueTests {
         }
         using(var preview=new ExplorerPreview(lyrics,settings,delegate{},true)){Check(preview.Controls.Count>0,"Text preview controls created");}
         Console.WriteLine("Explorer tab settings, sorting, fold, independent text preview and file operations: PASS");
+    }
+
+    static void TestJunction(string root){
+        string real=Path.Combine(root,"real-map"),alias=Path.Combine(root,"junction-map");
+        Directory.CreateDirectory(real);
+        using(var proc=Process.Start(new ProcessStartInfo{FileName="cmd.exe",Arguments="/d /c mklink /J "+AudioNormalizer.Quote(alias)+" "+AudioNormalizer.Quote(real),UseShellExecute=false,CreateNoWindow=true})){proc.WaitForExit();Check(proc.ExitCode==0,"Create junction test");}
+        try{
+            string file=Path.Combine(alias,"song.ogg"),moved=Path.Combine(alias,"new.ogg");
+            File.WriteAllText(file,"audio");
+            Check(JobPaths.Overlap(file,Path.Combine(real,"song.ogg")),"Resolve junction aliases for job locks");
+            ExplorerFiles.ValidatePairs(new[]{file},new[]{moved},true);ExplorerFiles.Move(file,moved);
+            Check(File.Exists(Path.Combine(real,"new.ogg")),"Rename inside junction");
+            ExplorerFiles.RejectTreeLinks(moved);File.Delete(JobPaths.Resolve(moved));Check(!File.Exists(moved),"Delete inside junction");
+            bool rejected=false;try{ExplorerFiles.RejectLink(alias);}catch(IOException){rejected=true;}Check(rejected,"Protect link itself");
+        }finally{Directory.Delete(alias);}
+    }
+    static void TestAudio(string root){
+        Check(AudioNormalizer.IsAudio("x.ogg")&&AudioNormalizer.IsAudio("X.FLAC")&&!AudioNormalizer.IsAudio("x.mp4"),"Audio formats");
+        Check(AudioNormalizer.Field("{\"input_i\": \"-19.50\"}","input_i")=="-19.50","Loudnorm result parser");
+        string ffmpeg,ffprobe;
+        try{ffmpeg=AudioNormalizer.FindTool("ffmpeg");ffprobe=AudioNormalizer.FindTool("ffprobe");}
+        catch(FileNotFoundException){Console.WriteLine("FFmpeg unavailable: skipping codec integration test");return;}
+        string folder=Path.Combine(root,"audio"),nested=Path.Combine(folder,"nested");Directory.CreateDirectory(nested);
+        string wav=Path.Combine(folder,"音量.wav"),ogg=Path.Combine(nested,"音量.ogg"),bad=Path.Combine(nested,"invalid.mp3");
+        var token=System.Threading.CancellationToken.None;
+        AudioNormalizer.RunTool(ffmpeg,new[]{"-hide_banner","-f","lavfi","-i","sine=frequency=440:duration=4","-c:a","pcm_s16le",wav},token);
+        AudioNormalizer.RunTool(ffmpeg,new[]{"-hide_banner","-i",wav,"-c:a","libvorbis","-metadata","comment=keepme",ogg},token);
+        File.WriteAllText(bad,"invalid");
+        Check(AudioNormalizer.Collect(folder).Count()==3,"Recursive audio collection");
+        AudioNormalizer.NormalizeOne(wav,ffmpeg,ffprobe,Console.WriteLine);
+        AudioNormalizer.NormalizeOne(ogg,ffmpeg,ffprobe,Console.WriteLine);
+        string meta=AudioNormalizer.RunTool(ffprobe,new[]{"-v","error","-show_entries","stream_tags=comment","-of","csv=p=0",ogg},token);
+        Check(meta.Contains("keepme"),"Ogg comment preserved");
+        bool rejected=false;try{AudioNormalizer.NormalizeOne(bad,ffmpeg,ffprobe,Console.WriteLine);}catch(IOException){rejected=true;}
+        Check(rejected&&File.ReadAllText(bad)=="invalid","Invalid audio is not overwritten");
     }
 
     static IEnumerable<Control> Descendants(Control root){

@@ -33,6 +33,9 @@ internal sealed class ExplorerPreview : Form {
             Process.Start(new ProcessStartInfo{FileName=settings.ExplorerTextApp,Arguments="\""+path+"\"",UseShellExecute=true});
         }else Process.Start(path);
     }
+    internal static void EditScript(string path,Form owner){
+        Process.Start(new ProcessStartInfo{FileName="notepad.exe",Arguments=AudioNormalizer.Quote(path),UseShellExecute=false});
+    }
     void SetTextApp(){using(var d=new OpenFileDialog{Title="テキスト閲覧に使用するアプリ（EXE）",Filter="アプリ (*.exe)|*.exe",CheckFileExists=true})if(d.ShowDialog(this)==DialogResult.OK){settings.ExplorerTextApp=d.FileName;save();}}
     internal static string ReadText(string path){
         const int max=4*1024*1024;
@@ -76,5 +79,65 @@ internal sealed class ExplorerPreview : Form {
         media.MediaEnded+=delegate{media.Stop();};
         tick.Tick+=delegate{if(!ready||!media.NaturalDuration.HasTimeSpan)return;try{var duration=media.NaturalDuration.TimeSpan.TotalSeconds;var pos=media.Position.TotalSeconds;changing=true;seek.Value=Math.Max(0,Math.Min(1000,(int)(pos/Math.Max(.001,duration)*1000)));status.Text=media.Position.ToString(@"mm\:ss")+" / "+media.NaturalDuration.TimeSpan.ToString(@"mm\:ss")+"   "+Path.GetFileName(path);}catch{}finally{changing=false;}};
         Shown+=delegate{try{media.Source=new Uri(path);media.Play();tick.Start();}catch(Exception e){status.Text="再生できません: "+e.Message;}};
+    }
+}
+
+internal sealed class AudioMiniPlayer:UserControl {
+    readonly System.Windows.Media.MediaPlayer media=new System.Windows.Media.MediaPlayer();
+    readonly System.Windows.Forms.Timer tick=new System.Windows.Forms.Timer{Interval=300};
+    readonly Label title=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,Text="音楽プレイヤー"};
+    readonly TrackBar seek=new TrackBar{Dock=DockStyle.Fill,Minimum=0,Maximum=1000,TickStyle=TickStyle.None,Enabled=false,AutoSize=false};
+    string source,temp;
+    bool ready,closed;
+    int generation;
+    System.Threading.CancellationTokenSource pending;
+    internal string SourcePath{get{return source;}}
+    internal AudioMiniPlayer(){
+        Dock=DockStyle.Fill;BackColor=Color.FromArgb(32,40,53);ForeColor=Color.White;
+        var grid=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,ColumnCount=1,Margin=new Padding(0)};
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute,24));grid.RowStyles.Add(new RowStyle(SizeType.Absolute,23));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        grid.Controls.Add(title,0,0);grid.Controls.Add(seek,0,1);
+        var bar=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(0)};
+        bar.Controls.Add(Button("▶",delegate{if(ready)media.Play();else if(source!=null)Open(source);}));
+        bar.Controls.Add(Button("Ⅱ",delegate{if(ready)media.Pause();}));
+        bar.Controls.Add(Button("■ 停止",Stop));
+        var volume=new TrackBar{Minimum=0,Maximum=100,Value=65,Width=85,TickStyle=TickStyle.None,AutoSize=false,Height=30};
+        volume.Scroll+=delegate{media.Volume=volume.Value/100.0;};media.Volume=.65;bar.Controls.Add(volume);
+        grid.Controls.Add(bar,0,2);Controls.Add(grid);
+        seek.Scroll+=delegate{if(ready&&media.NaturalDuration.HasTimeSpan)media.Position=TimeSpan.FromTicks(media.NaturalDuration.TimeSpan.Ticks*seek.Value/1000);};
+        media.MediaOpened+=delegate{ready=true;seek.Enabled=media.NaturalDuration.HasTimeSpan;};
+        media.MediaEnded+=delegate{try{media.Stop();}catch{}};
+        media.MediaFailed+=delegate{ready=false;seek.Enabled=false;title.Text="再生不可: "+(source==null?"":Path.GetFileName(source));};
+        tick.Tick+=delegate{if(!ready||source==null||!media.NaturalDuration.HasTimeSpan)return;try{var duration=media.NaturalDuration.TimeSpan;var pos=media.Position;seek.Value=Math.Max(0,Math.Min(1000,(int)(1000*pos.TotalSeconds/Math.Max(.001,duration.TotalSeconds))));title.Text=pos.ToString(@"mm\:ss")+" / "+duration.ToString(@"mm\:ss")+"   "+Path.GetFileName(source);}catch{}};
+        tick.Start();Disposed+=delegate{closed=true;Stop();tick.Dispose();};
+    }
+    Button Button(string text,Action action){var b=new Button{Text=text,AutoSize=true,Height=31,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,ForeColor=Color.White,BackColor=Color.FromArgb(32,40,53)};b.Click+=delegate{try{action();}catch(Exception ex){title.Text=ex.Message;}};return b;}
+    internal void Stop(){
+        generation++;if(pending!=null){pending.Cancel();pending=null;}
+        ready=false;seek.Enabled=false;seek.Value=0;try{media.Stop();media.Close();}catch{}
+        if(temp!=null){try{File.Delete(temp);}catch{}temp=null;}source=null;title.Text="音楽プレイヤー（停止）";
+    }
+    internal async void Open(string path){
+        Stop();source=path;int id=generation;title.Text="読み込み中: "+Path.GetFileName(path);
+        string decoded=null;
+        var cts=new System.Threading.CancellationTokenSource();pending=cts;
+        try{
+            string ext=Path.GetExtension(path).ToLowerInvariant();
+            // MP3/WAV are natively supported. Decode other formats to PCM to
+            // avoid depending on the default association / Windows Ogg codecs.
+            if(ext!=".mp3"&&ext!=".wav"){
+                decoded=Path.Combine(Path.GetTempPath(),"BATLauncher-audio-"+Guid.NewGuid().ToString("N")+".wav");
+                string ffmpeg=AudioNormalizer.FindTool("ffmpeg");
+                string output=decoded;
+                await System.Threading.Tasks.Task.Run(()=>AudioNormalizer.RunTool(ffmpeg,new[]{"-hide_banner","-loglevel","error","-nostdin","-n","-i",path,"-map","0:a:0","-vn","-c:a","pcm_s16le",output},cts.Token));
+            }
+            if(closed||id!=generation)return;
+            temp=decoded;decoded=null;
+            media.Open(new Uri(temp??path));media.Play();title.Text=Path.GetFileName(path);
+        }catch(OperationCanceledException){}catch(Exception ex){if(!closed&&id==generation)title.Text="再生不可: "+ex.Message;}
+        finally{
+            if(decoded!=null)try{File.Delete(decoded);}catch{}
+            if(pending==cts)pending=null;cts.Dispose();
+        }
     }
 }
