@@ -418,6 +418,9 @@ def report(item, message):
 
 class RetryableSiteError(RuntimeError):
     """Site rejected or lost a generation before any ZIP was received."""
+    def __init__(self, message, reuse_track=False):
+        super().__init__(message)
+        self.reuse_track = reuse_track
 
 
 RETRY_RESET_GRACE = 3
@@ -429,6 +432,31 @@ DOWNLOAD_FINAL_GRACE = 8
 GENERATION_POLL_SECONDS = 1
 MAX_PROGRESS_LOOPS = 5
 MIN_LOOP_WATCH_SECONDS = 30
+PREPARE_STALL_SECONDS = 180
+SLASH_STALL_SECONDS = 50
+POLL_STALL_SECONDS = 20
+
+
+def attempt_stage(state, phase, seconds):
+    state["phase"] = phase
+    state["deadline"] = time.monotonic() + seconds
+
+
+async def track_ready(page, source):
+    # Only reuse the exact song with visible, nonempty metadata. Do not rely
+    # on the file input retaining its value after the site's upload handler.
+    if await visible_match(page.get_by_text(source.name, exact=True)) is None:
+        return False
+    for label in ("Song Title", "Song Artist"):
+        loc = page.get_by_role("textbox", name=label, exact=True).or_(page.get_by_placeholder(label, exact=True))
+        if await loc.count() != 1 or not await loc.is_visible() or not (await loc.input_value()).strip():
+            return False
+    return True
+
+
+async def generation_modal(page):
+    return page.locator(".modal.is-active").filter(has_text=re.compile(r"Generating Level:", re.I))
+
 
 
 class ProgressMessageWatch:
@@ -596,37 +624,56 @@ async def visible_match(locator):
 
 async def generate_once(page, source, item, timeout, event, state):
     from playwright.async_api import TimeoutError as PlaywrightTimeout
+    attempt_stage(state, "準備", PREPARE_STALL_SECONDS)
+    modal = await generation_modal(page)
+    resume_monitor = False
+    reuse = state.pop("reuse", False)
     try:
-        await prepare(page, source, item)
+        reused = False
+        if reuse and state.get("submitted") and await track_ready(page, source):
+            resume_monitor = await modal.count() == 1 and await modal.is_visible()
+            if resume_monitor:
+                report(item, "生成画面が復帰・再スラッシュせずZIP待ちを再開")
+                reused = True
+            else:
+                report(item, "曲選択済みの画面を検知・再アップロードせず再スラッシュ準備")
+                await configure(page)
+                reused = await track_ready(page, source)
+                if reused:
+                    resume_monitor = await modal.count() == 1 and await modal.is_visible()
+        if not reused:
+            await prepare(page, source, item)
     except PlaywrightTimeout as exc:
         raise RetryableSiteError("音源・サイトの準備がタイムアウトしました") from exc
     if event.done():
         return
+    attempt_stage(state, "スラッシュ", SLASH_STALL_SECONDS)
     button, is_slash = await find_generate_control(page)
-    await button.wait_for(state="visible", timeout=30000)
+    if not resume_monitor:
+        await button.wait_for(state="visible", timeout=30000)
     if (item.parent / "cancel").exists():
         atomic_text(item / TERMINAL, "CANCELED\n生成送信前に停止")
         return
-    report(item, "生成開始操作中")
-    # One submission per attempt; wait for the ZIP or confirmed failure before retrying.
-    if event.done():
-        return
-    state["submitted"] = True
     started = time.monotonic()
     original = (await button.text_content() or "").strip()
     if event.done():
         return
-    if is_slash:
-        await slash_block(page, button)
-    else:
-        await button.click(timeout=30000)
+    if not resume_monitor:
+        report(item, "再スラッシュ操作中" if reused and is_slash else "生成開始操作中")
+        # One submission per attempt; wait for ZIP or confirmed failure.
+        state["submitted"] = True
+        if is_slash:
+            await slash_block(page, button)
+        else:
+            await button.click(timeout=30000)
+        if is_slash:
+            report(item, "スラッシュ操作完了・生成開始を確認中")
     clicked_download = False
     download_attempts = 0
     last_download_click = None
-    modal = page.locator(".modal.is-active").filter(has_text=re.compile(r"Generating Level:", re.I))
     progress = modal.locator("progress")
-    confirmed = False
-    confirmed_at = None
+    confirmed = resume_monitor
+    confirmed_at = started if resume_monitor else None
     loop_limit = None
     watch = ProgressMessageWatch()
     completed_at = None
@@ -634,6 +681,7 @@ async def generate_once(page, source, item, timeout, event, state):
     reset_since = toast_since = None
     error_toast = page.get_by_text(re.compile(r"Something weird happened\.\s*Try again\?", re.I))
     while not event.done():
+        attempt_stage(state, "生成状態監視", POLL_STALL_SECONDS)
         now = time.monotonic()
         if now - started > timeout and completed_at is None and not event.done():
             raise RetryableSiteError("生成/ZIP待機タイムアウト")
@@ -706,7 +754,7 @@ async def generate_once(page, source, item, timeout, event, state):
                         toast_since = now
                         report(item, "生成エラー表示を検知: " + reason)
                     elif now - toast_since >= RETRY_TOAST_GRACE and not event.done():
-                        raise RetryableSiteError("BeatSage生成エラー: " + reason)
+                        raise RetryableSiteError("BeatSage生成エラー: " + reason, reuse_track=song_present)
                 else:
                     toast_since = None
                 if confirmed or not song_present:
@@ -714,9 +762,9 @@ async def generate_once(page, source, item, timeout, event, state):
                         reset_since = now
                         report(item, "画面復帰検知: " + reason)
                     elif now - reset_since >= RETRY_RESET_GRACE and not event.done():
-                        raise RetryableSiteError(reason + "（ZIP未受信）")
+                        raise RetryableSiteError(reason + "（ZIP未受信）", reuse_track=song_present)
                 if not confirmed and now - started > RETRY_START_GRACE and not event.done():
-                    raise RetryableSiteError("スラッシュ後に生成開始を確認できません")
+                    raise RetryableSiteError("スラッシュ後に生成開始を確認できません", reuse_track=song_present)
         if not is_slash and re.search("generate", original, re.I) and not clicked_download:
             download_button = page.get_by_role("button", name=re.compile(r"^\s*Download(?:\s+(?:Level|Map|Beatmap|ZIP))?\s*$", re.I))
             if await download_button.count() == 1 and await download_button.is_visible() and await download_button.is_enabled():
@@ -762,6 +810,40 @@ def retry_delay(failures):
     return min(120, 5 * 2 ** min(failures - 1, 5)) + (uuid.uuid4().int % 4000) / 1000
 
 
+async def watched_attempt(page, source, item, timeout, event, state):
+    attempt_stage(state, "準備", PREPARE_STALL_SECONDS)
+    task = asyncio.create_task(generate_once(page, source, item, timeout, event, state))
+    try:
+        while True:
+            done, _ = await asyncio.wait((task,event), timeout=1, return_when=asyncio.FIRST_COMPLETED)
+            if event in done:
+                return
+            if task in done:
+                await task
+                return
+            if time.monotonic() >= state["deadline"]:
+                phase = state.get("phase","準備")
+                raise RetryableSiteError(
+                    phase + "の操作応答が途絶えました",
+                    reuse_track=phase in ("スラッシュ","生成状態監視") and state.get("submitted",False)
+                )
+    finally:
+        if not task.done():
+            task.cancel()
+        # Retrieve exceptions without hiding the original error.
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def transient_browser_error(exc, page):
+    from playwright.async_api import Error as PlaywrightError
+    if not isinstance(exc, PlaywrightError):
+        return False
+    if page.is_closed():
+        return False
+    msg = str(exc).casefold()
+    return any(x in msg for x in ("timeout","timed out","execution context was destroyed","cannot find context with specified id"))
+
+
 async def generate(page, source, item, output, timeout):
     from playwright.async_api import TimeoutError as PlaywrightTimeout
     failures = 0
@@ -785,8 +867,13 @@ async def generate(page, source, item, output, timeout):
                 report(item, "停止")
                 return
             try:
-                await generate_once(page, source, item, timeout, event, state)
-            except (RetryableSiteError, PlaywrightTimeout) as exc:
+                await watched_attempt(page, source, item, timeout, event, state)
+            except Exception as exc:
+                if not isinstance(exc,(RetryableSiteError,PlaywrightTimeout)) and not transient_browser_error(exc,page):
+                    raise
+                state["reuse"] = getattr(exc,"reuse_track",False) or (
+                    not isinstance(exc,RetryableSiteError) and state.get("phase") in ("スラッシュ","生成状態監視") and state.get("submitted",False)
+                )
                 failures += 1
                 wait = retry_delay(failures)
                 report(item, f"生成失敗: {exc} / {failures}回目 / {wait:.0f}秒後に再試行")

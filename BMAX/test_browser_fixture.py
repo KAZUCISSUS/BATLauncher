@@ -99,6 +99,7 @@ async def main():
         let start = null;
         const song = document.getElementById('song');
         let changes=0;
+        let originalDocument=window.name!=='failed-once';
         let downloadClicks=0;
         document.getElementById('download').addEventListener('click', e=>{
           if(location.hash==='#fallback-retry' && ++downloadClicks===1) e.preventDefault();
@@ -117,6 +118,10 @@ async def main():
         red.addEventListener('mousedown', e=>{start=e.clientX;});
         red.addEventListener('mouseup', e=>{
           if(start===null || e.clientX-start<50 || !document.querySelector('[aria-label="Song Title"]').value || !document.querySelector('[aria-label="Song Artist"]').value) return;
+          if(location.hash==='#no-modal' && window.name!=='failed-once'){
+            window.name='failed-once';
+            return;
+          }
           document.getElementById('modal').classList.add('is-active');
           document.getElementById('modal').hidden=false;
           if(['#message-loop','#estimate-loop'].includes(location.hash) && window.name!=='failed-once'){
@@ -200,6 +205,8 @@ async def main():
                     assert await page.locator("#extension").evaluate("(el) => el.files.length") == 0
                     assert (item/"result.txt").read_text(encoding="utf-8").startswith("OK")
                     assert (item/"sample.zip").exists()
+                    if n in (4,11):
+                        assert await page.evaluate("() => originalDocument && changes === 1"), "Existing selected track must be reslashed without reloading/uploading"
                 finally:
                     await context.close()
             await asyncio.gather(*(track(n) for n in range(2)))
@@ -228,6 +235,9 @@ async def main():
             await track(9)
             agent.URL=pagefile.as_uri()+"#transient-toast"
             await track(10)
+            agent.RETRY_START_GRACE=1
+            agent.URL=pagefile.as_uri()+"#no-modal"
+            await track(11)
             page=await browser.new_page()
             try:
                 await page.set_content('<input type="file" accept=".mp3,.wav,.flac,audio/*" id="fallback"><input type="file" accept="image/*">')
@@ -245,7 +255,7 @@ async def main():
                 await page.close()
             await browser.close()
             await test_existing_browser_download(p, root, data, output)
-        assert len(list(output.glob("*/Info.dat")))==12
+        assert len(list(output.glob("*/Info.dat")))==13
         print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops, stale/transient toasts, repeated ZIP retrieval and estimated timeout: PASS")
 if __name__=="__main__":
     asyncio.run(main())

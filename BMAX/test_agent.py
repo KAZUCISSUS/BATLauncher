@@ -374,6 +374,20 @@ class RetryGenerationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(attempts),3)
                 save.assert_awaited_once_with(download,item,Path(td))
 
+    async def test_stalled_slash_monitor_retries_existing_song(self):
+        import asyncio
+        from unittest.mock import patch
+        event=asyncio.get_running_loop().create_future()
+        state={"submitted":True}
+        async def stuck(p,s,i,t,e,st):
+            agent.attempt_stage(st,"生成状態監視",0)
+            await asyncio.Event().wait()
+        with patch.object(agent,"generate_once",stuck):
+            with self.assertRaises(agent.RetryableSiteError) as err:
+                await agent.watched_attempt(None,Path("song.mp3"),None,60,event,state)
+        self.assertTrue(err.exception.reuse_track)
+        self.assertFalse(event.done())
+
     async def test_failed_attempt_releases_claim_for_update(self):
         from unittest.mock import AsyncMock, patch
         from types import SimpleNamespace
