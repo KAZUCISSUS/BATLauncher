@@ -88,6 +88,7 @@ class Launcher : Form {
     bool updating;
     ReleaseInfo latestRelease;
     Button updateButton;
+    VrKeyboard vrKeyboard;
     
     string startupWarning = "";
     public Launcher(string[] args) {
@@ -132,14 +133,18 @@ class Launcher : Form {
         root.Margin=new Padding(0);
         explorerFold=Make("»\n展\n開",delegate{SetExplorer(!explorerExpanded);},48);explorerFold.AutoSize=false;explorerFold.Dock=DockStyle.Fill;explorerFold.Margin=new Padding(0,4,0,4);normalHost.Controls.Add(explorerFold,1,0);
         Controls.Add(normalHost);
-        var top=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0),BackColor=Bg};
+        var top=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=new Padding(0),BackColor=Bg};
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,92));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,76));
         top.Controls.Add(new Label{Text="BAT Launcher",AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Font.FontFamily,13,FontStyle.Bold)},0,0);
         pin=Make("",delegate{TopMost=!TopMost;config.Topmost=TopMost;UpdatePin();SaveSettings();},36);pin.AutoSize=false;pin.Dock=DockStyle.Fill;top.Controls.Add(pin,1,0);UpdatePin();
         collapse=Make("折りたたむ",delegate{SetCompact(true);},36);collapse.AutoSize=false;collapse.Dock=DockStyle.Fill;top.Controls.Add(collapse,2,0);
         root.Controls.Add(top,0,0);
+        vrKeyboard=new VrKeyboard(configDir);
+        var vrKey=Make("VRキー",delegate{vrKeyboard.Toggle();},36);vrKey.AutoSize=false;vrKey.Dock=DockStyle.Fill;top.Controls.Add(vrKey,3,0);
+        FormClosed+=delegate{vrKeyboard.Dispose();};
         var drop=new Label{Text="ここへドラッグ＆ドロップ\nWAV / MP3 / ZIP / 動画 / フォルダ",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill,BackColor=Accent,Font=new Font(Font.FontFamily,12,FontStyle.Bold),Margin=new Padding(0,3,0,5)};
         root.Controls.Add(drop,0,1);
         var fileBar=Bar();count.AutoSize=true;count.Margin=new Padding(0,7,8,0);fileBar.Controls.Add(count);

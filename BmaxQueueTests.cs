@@ -24,6 +24,7 @@ internal static class BmaxQueueTests {
             if(File.ReadAllText(Path.Combine(sources,"000001","song-a.mp3"))!="first audio")return 6;
             if(File.ReadAllText(Path.Combine(sources,"000002","song-b.mp3"))!="second audio")return 7;
             Console.WriteLine("BMAX queue: one MP3 copy per song, eight attempts per song: PASS");
+            TestVrKeyboard(root);
             TestTargets(root);
             TestScheduling(root);
             TestManualFallback();
@@ -36,6 +37,31 @@ internal static class BmaxQueueTests {
             TestJunction(root);
             return 0;
         } finally {Directory.Delete(root,true);}
+    }
+    static void TestVrKeyboard(string root){
+        var m=new VrModifiers();m.Click(0,false);m.Click(1,false);m.Click(1,true);m.Consume();
+        Check(m.State[0]==0&&m.State[1]==2,"VR keyboard one-shot and fixed modifiers");
+        m.Click(1,false);Check(m.State[1]==0,"VR keyboard locked modifier release");
+        m.Click(2,true);m.Clear();Check(m.State.All(x=>x==0),"VR keyboard clear");
+        int expected=IntPtr.Size==8?40:28;
+        Check(System.Runtime.InteropServices.Marshal.SizeOf(typeof(VrInput.Input))==expected,"VR native INPUT structure size");
+        var events=VrInput.TextEvents("A_日");Check(events.Length==6&&events[0].data.key.scan==65&&events[1].data.key.flags==6&&events[4].data.key.scan=='日',"VR Unicode text events");
+        string path=Path.Combine(root,"vr","keyboard.xml");var settings=VrKeyboardSettings.Defaults();settings.Gap=444;settings.Mirror=true;settings.Phrases.Add("試験");settings.Skins.Add(new VrSkin{Name="test"});settings.SelectedSkin=1;settings.Skins[1].Vowels.KeyOpacity=30;settings.Save(path);
+        settings=VrKeyboardSettings.Load(path);Check(settings.Gap==444&&settings.Mirror&&settings.SelectedSkin==1&&settings.Skins[1].Vowels.KeyOpacity==30&&settings.Phrases.Contains("試験"),"VR keyboard settings round-trip");
+        settings.Gap=200;settings.Save(path);Check(VrKeyboardSettings.Load(path).Gap==200,"VR keyboard settings overwrite");
+        using(var keyboard=new VrKeyboard(Path.Combine(root,"vrui")))
+        using(var vowel=new VrPanel(keyboard,true))
+        using(var consonant=new VrPanel(keyboard,false)){
+            vowel.Build(45);consonant.Build(45);
+            Check(vowel.NonActivating&&consonant.NonActivating,"VR panels retain foreground focus");
+            var letters=vowel.KeyLabels.Concat(consonant.KeyLabels).Where(x=>x.Length==1&&x[0]>='A'&&x[0]<='Z').OrderBy(x=>x);
+            Check(String.Concat(letters)=="ABCDEFGHIJKLMNOPQRSTUVWXYZ","VR complete alphabet without duplicates");
+            Check("()[]-+_:;".All(c=>consonant.KeyLabels.Contains(c.ToString())),"VR direct symbol keys");
+            Check(Enumerable.Range(1,12).All(i=>consonant.KeyLabels.Contains("F"+i)),"VR F1-F12");
+            keyboard.Numpad=true;consonant.Build(45);Check(consonant.KeyLabels.Contains("NumLock"),"VR keypad shown");
+            keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;vowel.Build(45);Check(vowel.KeyLabels.Contains("test7"),"VR phrase pagination");
+        }
+        Console.WriteLine("VR keyboard modifiers, native input format and settings: PASS");
     }
     static void Check(bool value,string name){if(!value)throw new Exception(name);}
     static void TestTargets(string root){
