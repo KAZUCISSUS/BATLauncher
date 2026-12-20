@@ -26,6 +26,26 @@ internal sealed class ExplorerEntry {
     internal int MapStatus=-2; // -2 = not MP3, -1 = unreadable
 }
 internal static class ExplorerFiles {
+    internal static System.Diagnostics.ProcessStartInfo ScriptStartInfo(string path){
+        string full=Path.GetFullPath(path);
+        if(!File.Exists(full)||!new[]{".bat",".cmd"}.Contains(Path.GetExtension(full),StringComparer.OrdinalIgnoreCase))
+            throw new IOException("BAT/CMDファイルを確認してください。");
+        if(full.IndexOfAny(new[]{'"','\r','\n','\0'})>=0)throw new IOException("BATのパスに使用できない文字があります。");
+        string directory=Path.GetDirectoryName(full);
+        // CMD cannot start with a UNC current directory. PUSHD maps a UNC
+        // share temporarily and also selects the drive of a local folder.
+        // Do not CALL: its extra expansion would reinterpret percent signs.
+        var start=new System.Diagnostics.ProcessStartInfo{
+            FileName=Path.Combine(Environment.SystemDirectory,"cmd.exe"),
+            WorkingDirectory=directory.StartsWith(@"\\")?Environment.SystemDirectory:directory,
+            UseShellExecute=false,CreateNoWindow=false,
+            Arguments="/d /v:off /s /c \"pushd \"%BL_OPEN_DIR%\" && \".\\%BL_OPEN_NAME%\" \""
+        };
+        start.EnvironmentVariables["BL_OPEN_DIR"]=directory;
+        start.EnvironmentVariables["BL_OPEN_NAME"]=Path.GetFileName(full);
+        return start;
+    }
+
     internal static bool Matches(ExplorerEntry e,int filter,string text){
         string ext=System.IO.Path.GetExtension(e.Name);
         if(filter==1&&(e.Folder||!ext.Equals(".mp3",StringComparison.OrdinalIgnoreCase)))return false;
@@ -373,6 +393,8 @@ internal sealed class ExplorerPane:UserControl {
             preview.StartPosition=FormStartPosition.CenterScreen;
             preview.TopMost=owner!=null&&owner.TopMost;preview.ShowInTaskbar=true;
             previews.Add(preview);preview.FormClosed+=delegate{previews.Remove(preview);};preview.Show();
+        }else if(new[]{".bat",".cmd"}.Contains(ext,StringComparer.OrdinalIgnoreCase)){
+            using(var process=System.Diagnostics.Process.Start(ExplorerFiles.ScriptStartInfo(a[0]))){}
         }else System.Diagnostics.Process.Start(a[0]);
     }catch(Exception e){Fail(e);}}
     void EditBat(){

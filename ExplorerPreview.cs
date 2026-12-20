@@ -4,9 +4,51 @@ using System.Text;
 using System.Drawing;
 using System.Windows.Forms;
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using System.Windows.Forms.Integration;
 using MediaElement=System.Windows.Controls.MediaElement;
 using MediaState=System.Windows.Controls.MediaState;
+
+// The quick editor only changes a unique SET assignment, not references such
+// as %ID1%, comments, ID10, or unrelated variables. The original body remains
+// authoritative, including placeholders which are not valid ASCII IDs.
+internal static class DownloadIdFields {
+    internal static bool Applies(string path){return Path.GetFileName(path).Equals("yt-dlp.bat",StringComparison.OrdinalIgnoreCase);}
+    internal static bool IsValid(string value){return value!=null&&Regex.IsMatch(value,@"\A[A-Za-z0-9]*\z");}
+    internal static bool Find(string body,int number,out Group value){
+        if(number<1||number>3)throw new ArgumentOutOfRangeException("number");
+        string key="ID"+number;
+        var matches=Regex.Matches(body,@"(?im)^[ \t]*@?set[ \t]+(?:"""+key+@"=(?<v>[^\r\n""]*)""[ \t]*|"+key+@"=(?<v>[^\r\n]*))(?=\r?$)");
+        value=matches.Count==1?matches[0].Groups["v"]:null;
+        return value!=null;
+    }
+    internal static bool Replace(string body,int number,string input,out string result){
+        result=body;Group value;
+        if(!IsValid(input)||!Find(body,number,out value))return false;
+        result=body.Substring(0,value.Index)+input+body.Substring(value.Index+value.Length);
+        return true;
+    }
+}
+
+internal sealed class DownloadIdBox:TextBox {
+    internal DownloadIdBox(){
+        Multiline=false;AcceptsReturn=false;AcceptsTab=false;ImeMode=ImeMode.Disable;
+        Dock=DockStyle.Fill;BackColor=Color.FromArgb(32,40,53);ForeColor=Color.White;
+        Font=new Font("Consolas",11);Margin=new Padding(0,6,8,3);
+    }
+    protected override void OnKeyPress(KeyPressEventArgs e){
+        if(!Char.IsControl(e.KeyChar)&&!DownloadIdFields.IsValid(e.KeyChar.ToString()))e.Handled=true;
+        base.OnKeyPress(e);
+    }
+    protected override void WndProc(ref Message m){
+        // Reject the whole invalid paste, including line breaks, instead of
+        // silently taking the first line of a multiline clipboard value.
+        if(m.Msg==0x0302){
+            try{if(!Clipboard.ContainsText()||!DownloadIdFields.IsValid(Clipboard.GetText()))return;}catch{return;}
+        }
+        base.WndProc(ref m);
+    }
+}
 
 internal sealed class ExplorerPreview : Form {
     readonly string path;
@@ -46,8 +88,11 @@ internal sealed class ExplorerPreview : Form {
             catch(DecoderFallbackException){if(bom!=0)throw;encoding=Encoding.GetEncoding(932,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);decoded=encoding.GetString(original);}
             if(decoded.IndexOf('\0')>=0)throw new IOException("テキストとして読み込めません。");
             string newline=decoded.Contains("\r\n")?"\r\n":decoded.Contains("\n")?"\n":decoded.Contains("\r")?"\r":"\r\n";
-            var grid=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Padding=new Padding(8)};
-            grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));grid.RowStyles.Add(new RowStyle(SizeType.Absolute,55));
+            bool quickIds=DownloadIdFields.Applies(path);
+            var grid=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=quickIds?3:2,Padding=new Padding(8)};
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            if(quickIds)grid.RowStyles.Add(new RowStyle(SizeType.Absolute,43));
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute,55));
             var body=new TextBox{Dock=DockStyle.Fill,Multiline=true,AcceptsTab=true,AcceptsReturn=true,WordWrap=false,ScrollBars=ScrollBars.Both,BackColor=Color.FromArgb(32,40,53),ForeColor=Color.White,Font=new Font("Consolas",11),MaxLength=4*1024*1024};
             body.Text=decoded.Replace("\r\n","\n").Replace("\r","\n").Replace("\n","\r\n");
             string baseline=body.Text;
@@ -68,9 +113,64 @@ internal sealed class ExplorerPreview : Form {
             var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};
             Action<string,Action> add=delegate(string label,Action cb){var b=new Button{Text=label,AutoSize=true,Height=38,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(32,40,53),ForeColor=Color.White};b.Click+=delegate{cb();};bar.Controls.Add(b);};
             add("保存",delegate{write();});add("選択範囲コピー",delegate{if(body.SelectionLength>0)Clipboard.SetText(body.SelectedText);});add("全文コピー",delegate{if(body.TextLength>0)Clipboard.SetText(body.Text);});add("← 戻る",editor.Close);
-            body.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.Control&&e.KeyCode==Keys.S){e.SuppressKeyPress=true;write();}};
+            editor.KeyPreview=true;editor.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.Control&&e.KeyCode==Keys.S){e.SuppressKeyPress=true;write();}};
             editor.FormClosing+=delegate(object sender,FormClosingEventArgs e){if(body.Text==baseline)return;var answer=MessageBox.Show(editor,"変更内容を保存しますか？","BAT編集",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);if(answer==DialogResult.Cancel||(answer==DialogResult.Yes&&!write()))e.Cancel=true;};
-            grid.Controls.Add(body,0,0);grid.Controls.Add(bar,0,1);editor.Controls.Add(grid);editor.ShowDialog(owner);
+            grid.Controls.Add(body,0,0);
+            if(quickIds){
+                var ids=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=6,RowCount=1,Margin=new Padding(0)};
+                var boxes=new DownloadIdBox[3];var labels=new Label[3];
+                bool syncing=false;
+                Action refresh=delegate{
+                    if(syncing)return;
+                    syncing=true;
+                    try{
+                        for(int i=0;i<3;i++){
+                            Group v;bool found=DownloadIdFields.Find(body.Text,i+1,out v);
+                            bool valid=found&&DownloadIdFields.IsValid(v.Value);
+                            string current=valid?v.Value:"";
+                            boxes[i].Enabled=found;
+                            labels[i].ForeColor=found&&valid?Color.White:Color.Gold;
+                            if(boxes[i].Text!=current)boxes[i].Text=current;
+                        }
+                    }finally{syncing=false;}
+                };
+                for(int i=0;i<3;i++){
+                    int number=i+1;
+                    ids.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,43));
+                    ids.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
+                    var label=new Label{Text="ID"+number,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Margin=new Padding(0)};
+                    var box=new DownloadIdBox{ Name="ID"+number,AccessibleName="ID"+number };
+                    labels[i]=label;boxes[i]=box;ids.Controls.Add(label,i*2,0);ids.Controls.Add(box,i*2+1,0);
+                    box.TextChanged+=delegate{
+                        if(syncing)return;
+                        Group old;string next;
+                        if(!DownloadIdFields.Find(body.Text,number,out old)||!DownloadIdFields.Replace(body.Text,number,box.Text,out next)){refresh();return;}
+                        if(next==body.Text)return;
+                        // Preserve the normal editor's undo history and other
+                        // lines by replacing only the ID value selection.
+                        syncing=true;
+                        try{
+                            int start=body.SelectionStart,length=body.SelectionLength;
+                            int delta=box.Text.Length-old.Length;
+                            body.Select(old.Index,old.Length);body.SelectedText=box.Text;
+                            int adjusted=start>=old.Index+old.Length?start+delta:start;
+                            body.Select(Math.Max(0,Math.Min(body.TextLength,adjusted)),Math.Min(length,Math.Max(0,body.TextLength-adjusted)));
+                        }finally{syncing=false;}
+                        refresh();
+                    };
+                    // Blank quick box can stand for a non-ASCII placeholder.
+                    // Explicit Delete clears that assignment without altering
+                    // it merely by opening the editor.
+                    box.KeyDown+=delegate(object sender,KeyEventArgs e){
+                        Group old;if((e.KeyCode==Keys.Delete||e.KeyCode==Keys.Back)&&box.TextLength==0&&DownloadIdFields.Find(body.Text,number,out old)&&old.Length>0){
+                            body.Select(old.Index,old.Length);body.SelectedText="";e.SuppressKeyPress=true;refresh();
+                        }
+                    };
+                }
+                body.TextChanged+=delegate{refresh();};
+                refresh();grid.Controls.Add(ids,0,1);
+            }
+            grid.Controls.Add(bar,0,quickIds?2:1);editor.Controls.Add(grid);editor.ShowDialog(owner);
         }
     }
     void SetTextApp(){using(var d=new OpenFileDialog{Title="テキスト閲覧に使用するアプリ（EXE）",Filter="アプリ (*.exe)|*.exe",CheckFileExists=true})if(d.ShowDialog(this)==DialogResult.OK){settings.ExplorerTextApp=d.FileName;save();}}

@@ -28,6 +28,8 @@ internal static class BmaxQueueTests {
             TestScheduling(root);
             TestManualFallback();
             TestExplorer(root);
+            TestDownloadIds(root);
+            TestScriptWorkingDirectory(root);
             TestMp3Status(root);
             TestAudio(root);
             TestJunction(root);
@@ -195,6 +197,66 @@ internal static class BmaxQueueTests {
         }
         using(var preview=new ExplorerPreview(lyrics,settings,delegate{},true)){Check(preview.Controls.Count>0,"Text preview controls created");}
         Console.WriteLine("Explorer tab settings, sorting, fold, independent text preview and file operations: PASS");
+    }
+
+    static void TestDownloadIds(string root){
+        string original="@echo off\r\nset ID1=abc123\r\nSET \"ID2=\"\r\nset ID3=動画3のIDをここに入力\r\nset ID10=untouched\r\nrem set ID1=comment\r\nset ID=%ID1%\r\n";
+        string result;System.Text.RegularExpressions.Group value;
+        Check(DownloadIdFields.Applies("YT-DLP.BAT")&&!DownloadIdFields.Applies("another.bat"),"Only yt-dlp.bat quick controls");
+        Check(DownloadIdFields.Find(original,1,out value)&&value.Value=="abc123","Initial ID value");
+        Check(DownloadIdFields.Replace(original,2,"A0bC9",out result)&&result==original.Replace("SET \"ID2=\"","SET \"ID2=A0bC9\""),"Quoted ID only");
+        Check(DownloadIdFields.Replace(original,3,"Z123",out result)&&result==original.Replace("動画3のIDをここに入力","Z123"),"Replace placeholder only");
+        Check(DownloadIdFields.Replace(original,1,"",out result)&&result==original.Replace("ID1=abc123","ID1="),"Clear ID");
+        foreach(string invalid in new[]{"a-b","a_b","a b","あいう","a\r\nb","a!","Ａ１"})
+            Check(!DownloadIdFields.Replace(original,1,invalid,out result)&&result==original,"Reject non-ASCII-alphanumeric "+invalid);
+        Check(!DownloadIdFields.Replace(original+"set ID1=duplicate\r\n",1,"test",out result),"Duplicate assignment refused");
+        Check(!DownloadIdFields.Replace("rem ID1=x\n",1,"test",out result),"Missing assignment refused");
+        string path=Path.Combine(root,"yt-dlp.bat");
+        File.WriteAllText(path,original,new System.Text.UTF8Encoding(false));
+        Exception failure=null;
+        using(var timer=new System.Windows.Forms.Timer{Interval=100}){
+            timer.Tick+=delegate{
+                var editor=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="yt-dlp.bat - BAT編集");
+                if(editor==null)return;
+                timer.Stop();
+                var body=Descendants(editor).OfType<TextBox>().Single(x=>x.Multiline);
+                try{
+                    var boxes=Descendants(editor).OfType<DownloadIdBox>().OrderBy(x=>x.Name).ToArray();
+                    Check(boxes.Length==3&&boxes[0].Text=="abc123"&&boxes[1].Text==""&&boxes[2].Text=="","Three initial quick controls");
+                    Check(body.Text==original,"Opening preserves non-ASCII placeholder");
+                    boxes[0].Text="New012";
+                    Check(body.Text==original.Replace("ID1=abc123","ID1=New012"),"Live body replacement");
+                    boxes[1].Text="bad!";
+                    Check(boxes[1].Text==""&&body.Text.Contains("SET \"ID2=\""),"Invalid edit never enters body");
+                    boxes[2].Text="Last123";
+                    body.Text=body.Text.Replace("New012","Manual456");
+                    Check(boxes[0].Text=="Manual456"&&boxes[2].Text=="Last123","Manual body edits reflected");
+                    Descendants(editor).OfType<Button>().Single(x=>x.Text=="保存").PerformClick();
+                    Check(File.ReadAllText(path)==original.Replace("abc123","Manual456").Replace("動画3のIDをここに入力","Last123"),"Saved IDs only");
+                }catch(Exception ex){failure=ex;body.Text=File.ReadAllText(path);}
+                editor.Close();
+            };
+            timer.Start();ExplorerPreview.EditScript(path,null,delegate{return true;});timer.Stop();
+        }
+        if(failure!=null)throw failure;
+        Console.WriteLine("yt-dlp editor quick ID fields: PASS");
+    }
+    static void TestScriptWorkingDirectory(string root){
+        string folder=Path.Combine(root,"BAT folder & 100% !");
+        Directory.CreateDirectory(folder);
+        string script=Path.Combine(folder,"test script.bat");
+        File.WriteAllText(script,"@echo off\r\n> \"fixture.mp4\" echo video\r\n> \"cinema-video.json\" echo json\r\nexit /b 0\r\n",System.Text.Encoding.ASCII);
+        var start=ExplorerFiles.ScriptStartInfo(script);
+        Check(start.WorkingDirectory==folder,"Explorer BAT working directory");
+        start.CreateNoWindow=true;
+        using(var proc=Process.Start(start)){
+            if(!proc.WaitForExit(15000)){proc.Kill();throw new Exception("BAT start timed out");}
+            Check(proc.ExitCode==0,"BAT exit code "+proc.ExitCode);
+        }
+        Check(File.ReadAllText(Path.Combine(folder,"fixture.mp4")).Trim()=="video","Relative video created beside BAT");
+        Check(File.ReadAllText(Path.Combine(folder,"cinema-video.json")).Trim()=="json","Relative JSON created beside BAT");
+        Check(!File.Exists(Path.Combine(root,"fixture.mp4")),"No file in unrelated directory");
+        Console.WriteLine("Explorer BAT relative outputs: PASS");
     }
 
     static void TestJunction(string root){
