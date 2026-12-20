@@ -627,9 +627,15 @@ async def visible_match(locator):
 GENERATION_SNAPSHOT_JS = r"""({filename, click}) => {
     const norm = s => (s || '').replace(/\s+/g, ' ').trim();
     const visible = e => {
-        if (!e || !e.isConnected || !e.getClientRects().length) return false;
-        const css = getComputedStyle(e);
-        return css.visibility !== 'hidden' && css.visibility !== 'collapse' && css.display !== 'none';
+        if (!e || !e.isConnected) return false;
+        // No bounding boxes or innerText: those can force a layout pass on
+        // an occluded Edge window. Check the element and its ancestors.
+        for (let n=e; n; n=n.parentElement) {
+            if (n.hidden || n.getAttribute('aria-hidden') === 'true') return false;
+            const css = getComputedStyle(n);
+            if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
+        }
+        return true;
     };
     const text = e => norm(e.textContent);
     const exact = (root, pattern) => {
@@ -657,7 +663,16 @@ GENERATION_SNAPSHOT_JS = r"""({filename, click}) => {
         /Something weird happened\.\s*Try again\?/i.test(e.textContent || '') &&
         !Array.from(e.children).some(c => /Something weird happened\.\s*Try again\?/i.test(c.textContent || '')) &&
         visible(e));
-    const result = {modal: !!modal, text: modal?.innerText || '', download: !!retry,
+    const readText = e => {
+        if (e.nodeType === Node.TEXT_NODE) return e.nodeValue;
+        if (e.nodeType !== Node.ELEMENT_NODE || !visible(e)) return '';
+        if (e.tagName === 'BR') return '\n';
+        const content = Array.from(e.childNodes).map(readText).join('');
+        return /^(P|DIV|H[1-6]|SECTION|ARTICLE|HEADER|FOOTER|LI|PROGRESS|BUTTON|A)$/.test(e.tagName)
+            ? '\n' + content + '\n' : content;
+    };
+    const modalText = modal ? readText(modal) : '';
+    const result = {modal: !!modal, text: modalText || modal?.textContent || '', download: !!retry,
         percent: bar && bar.hasAttribute('value') ? Math.floor(100 * bar.value / (bar.max || 100)) : null,
         song, toast, clicked: false};
     // Re-check in the same evaluation, only click a unique completed-modal
@@ -668,7 +683,31 @@ GENERATION_SNAPSHOT_JS = r"""({filename, click}) => {
 
 
 async def generation_snapshot(page, source, click=False):
-    return await page.evaluate(GENERATION_SNAPSHOT_JS, {"filename": source.name, "click": click})
+    args = {"filename": source.name, "click": click}
+    # A dedicated CDP session avoids Playwright's execution-context and
+    # navigation lifecycle waits during simultaneous browser downloads.
+    session = getattr(page, "_bmax_status_session", None)
+    if session is None:
+        return await page.evaluate(GENERATION_SNAPSHOT_JS, args)
+    payload = {"expression": "(" + GENERATION_SNAPSHOT_JS + ")(" + json.dumps(args) + ")",
+               "returnByValue": True, "awaitPromise": False, "userGesture": click,
+               "timeout": 12000}
+    try:
+        response = await asyncio.wait_for(session.send("Runtime.evaluate", payload), timeout=18)
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        raise RetryableSiteError("CDP直接照会がタイムアウト（生成・ZIP状態を再確認）", reuse_track=True) from exc
+    if response.get("exceptionDetails") or not isinstance(response.get("result", {}).get("value"), dict):
+        raise RetryableSiteError("CDP直接照会が一時的に失敗（生成・ZIP状態を再確認）", reuse_track=True)
+    return response["result"]["value"]
+
+
+async def attach_status_sessions(pages):
+    async def attach(page):
+        page._bmax_status_session = await asyncio.wait_for(page.context.new_cdp_session(page), timeout=15)
+        await asyncio.wait_for(page._bmax_status_session.send("Runtime.evaluate", {
+            "expression":"1", "returnByValue":True}), timeout=15)
+    await asyncio.gather(*(attach(p) for p in pages))
+    print(f"生成監視: {len(pages)}画面の独立CDPセッションに接続済み", flush=True)
 
 
 async def generate_once(page, source, item, timeout, event, state):
@@ -734,7 +773,9 @@ async def generate_once(page, source, item, timeout, event, state):
         if now - started > timeout and completed_at is None and not event.done():
             raise RetryableSiteError("生成/ZIP待機タイムアウト")
         if is_slash:
+            state["detail"] = "CDP直接照会" if getattr(page, "_bmax_status_session", None) is not None else "画面照会"
             snap = await generation_snapshot(page, source)
+            state["detail"] = "状態判定"
             now = time.monotonic()
             if snap["modal"]:
                 reset_since = toast_since = None
@@ -758,8 +799,16 @@ async def generate_once(page, source, item, timeout, event, state):
                         last_download_click = now
                         report(item, f"生成済みZIPの再取得 {download_attempts}/{DOWNLOAD_RETRY_LIMIT}（再生成なし）")
                         if not event.done():
-                            result = await generation_snapshot(page, source, click=True)
-                            if not result["clicked"]:
+                            # One recovery click at a time for pages sharing a
+                            # browser profile. Never wait for a new download
+                            # while holding the lock.
+                            lock = getattr(page.context, "_bmax_download_click_lock", None)
+                            if lock is None:
+                                lock = page.context._bmax_download_click_lock = asyncio.Lock()
+                            state["detail"] = "ZIP再取得操作"
+                            async with lock:
+                                result = {"clicked": False} if event.done() else await generation_snapshot(page, source, click=True)
+                            if not result["clicked"] and not event.done():
                                 report(item, "ZIP再取得操作前に画面が変化・再確認します")
                     elif download_attempts >= DOWNLOAD_RETRY_LIMIT and now >= last_download_click + DOWNLOAD_FINAL_GRACE and not event.done():
                         raise RetryableSiteError("生成完了後もZIPを受信できませんでした")
@@ -858,7 +907,7 @@ async def watched_attempt(page, source, item, timeout, event, state):
             if time.monotonic() >= state["deadline"]:
                 phase = state.get("phase","準備")
                 raise RetryableSiteError(
-                    phase + "の操作応答が途絶えました",
+                    phase + "の操作応答が途絶えました" + ("（" + state["detail"] + "）" if state.get("detail") else ""),
                     reuse_track=state.get("submitted",False) and (phase in ("スラッシュ","生成状態監視") or state.get("recovering",False))
                 )
     finally:
@@ -1408,6 +1457,7 @@ async def run_agent(probe=False):
             print("BeatSage 設定確認 OK（生成は未実行）", flush=True)
             if probe:
                 return
+            await attach_status_sessions(pages)
             beat = asyncio.create_task(heartbeat(queue))
             lock, occupied = asyncio.Lock(), set()
             drained = asyncio.Event()

@@ -36,30 +36,38 @@ async def test_existing_browser_download(p, root, data, output):
             # Keep the unrelated about:blank page untouched. Set up the
             # BeatSage URL via an offline intercepted response, not the live site.
             original = b.contexts[0].pages[0]
-            page = await b.contexts[0].new_page()
-            html = '<a id="zip" download="sample.zip" href="data:application/zip;base64,' + data + '">ZIP</a>'
-            await page.route("https://beatsage.com/**", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
-            await page.goto("https://beatsage.com/")
-            relay = await agent.connect_selected_targets(p, f"ws://127.0.0.1:{port}{token}", False, 1)
+            html = ('<div class="modal is-active"><p>Generating Level: sample.mp3</p>'
+                    '<progress value="100" max="100"></progress><a download="sample.zip" '
+                    'href="data:application/zip;base64,' + data +
+                    '">Click here if the download didn&#39;t begin</a></div>')
+            pages = [await b.contexts[0].new_page() for _ in range(8)]
+            for page in pages:
+                await page.route("https://beatsage.com/**", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
+                await page.goto("https://beatsage.com/")
+            relay = await agent.connect_selected_targets(p, f"ws://127.0.0.1:{port}{token}", False, 8)
             try:
-                assert len(relay.contexts[0].pages) == 1
-                selected = relay.contexts[0].pages[0]
-                assert selected.url == "https://beatsage.com/"
-                assert await selected.locator("#zip").count() == 1
-                item = root / "existing-cdp"
-                item.mkdir()
-                async with selected.expect_download(timeout=15000) as waiting:
-                    await selected.locator("#zip").click()
-                download = await waiting.value
-                await agent.store_download(download, item, output)
-                final = Path((item / "result.txt").read_text(encoding="utf-8").splitlines()[1])
-                assert (final / "Info.dat").is_file()
-                assert (item / "sample.zip").is_file()
+                selected = relay.contexts[0].pages
+                assert len(selected) == 8
+                await agent.attach_status_sessions(selected)
+                async def recover(n, page):
+                    assert page.url == "https://beatsage.com/"
+                    snap = await agent.generation_snapshot(page, Path("sample.mp3"))
+                    assert snap["modal"] and snap["download"] and snap["percent"] == 100
+                    item = root / ("existing-cdp-" + str(n))
+                    item.mkdir()
+                    async with page.expect_download(timeout=20000) as waiting:
+                        result = await agent.generation_snapshot(page, Path("sample.mp3"), click=True)
+                        assert result["clicked"]
+                    await agent.store_download(await waiting.value, item, output)
+                    final = Path((item / "result.txt").read_text(encoding="utf-8").splitlines()[1])
+                    assert (final / "Info.dat").is_file()
+                    assert (item / "sample.zip").is_file()
+                await asyncio.gather(*(recover(n,page) for n,page in enumerate(selected)))
                 await agent.restore_download_behavior(relay)
             finally:
                 await agent.stop_target_relay(relay._bmax_relay)
-            assert not original.is_closed() and not page.is_closed()
-            print("Selected existing CDP targets only, ZIP capture, archive extraction and browser preserved: PASS")
+            assert not original.is_closed() and all(not p.is_closed() for p in pages)
+            print("8 selected existing pages in one browser context, independent CDP snapshots, ZIP capture: PASS")
         finally:
             await agent.restore_download_behavior(b)
             # Close only this disposable subprocess cleanly; the production
@@ -259,7 +267,7 @@ async def main():
                 await page.close()
             await browser.close()
             await test_existing_browser_download(p, root, data, output)
-        assert len(list(output.glob("*/Info.dat")))==21
+        assert len(list(output.glob("*/Info.dat")))==28
         print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops, stale/transient toasts, repeated ZIP retrieval and estimated timeout: PASS")
 if __name__=="__main__":
     asyncio.run(main())
