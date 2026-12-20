@@ -183,7 +183,7 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(b,browser)
         self.assertEqual(len(pages),8)
         self.assertFalse(owned)
-        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=False, is_local=True, timeout=60000)
+        pw.chromium.connect_over_cdp.assert_awaited_once_with(agent.EDGE_CHANNEL, no_defaults=False, is_local=True, timeout=30000)
         pw.chromium.launch.assert_not_awaited()
 
     async def test_legacy_404_channel_fallback(self):
@@ -199,14 +199,14 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         from playwright.async_api import TimeoutError
         pw, browser = self.mock_browser()
         pw.chromium.connect_over_cdp.side_effect = [RuntimeError("Unexpected status 404"), TimeoutError("ws connected, handshake timed out"), browser]
-        with patch.object(agent,"EDGE_CONNECT_RETRY_DELAY",0):
+        with patch.object(agent,"EDGE_CONNECT_RETRY_DELAY",0), patch.object(agent,"diagnose_edge",return_value=True):
             b, pages, owned = await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":"http://127.0.0.1:9222"})
         self.assertIs(b,browser)
         self.assertEqual(len(pages),8)
         self.assertFalse(owned)
         self.assertEqual([c.args[0] for c in pw.chromium.connect_over_cdp.await_args_list],
                          ["http://127.0.0.1:9222",agent.EDGE_CHANNEL,agent.EDGE_CHANNEL])
-        self.assertEqual([c.kwargs["timeout"] for c in pw.chromium.connect_over_cdp.await_args_list],[15000,60000,90000])
+        self.assertEqual([c.kwargs["timeout"] for c in pw.chromium.connect_over_cdp.await_args_list],[15000,30000,20000])
         pw.chromium.launch.assert_not_awaited()
 
     async def test_channel_timeout_exhausted(self):
@@ -214,12 +214,20 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         from playwright.async_api import TimeoutError
         pw, _ = self.mock_browser()
         pw.chromium.connect_over_cdp.side_effect = TimeoutError("ws connected, handshake timed out")
-        with patch.object(agent,"EDGE_CONNECT_RETRY_DELAY",0):
+        with patch.object(agent,"EDGE_CONNECT_RETRY_DELAY",0), patch.object(agent,"diagnose_edge",return_value=False) as diagnostic:
             with self.assertRaises(agent.EdgeConnectionError):
                 await agent.browser_pages(pw, {"slots":8}, probe=True)
-        self.assertEqual(pw.chromium.connect_over_cdp.await_count,2)
+        self.assertEqual(pw.chromium.connect_over_cdp.await_count,1)
+        diagnostic.assert_awaited_once()
         self.assertTrue(all(c.kwargs["no_defaults"] for c in pw.chromium.connect_over_cdp.await_args_list))
         pw.chromium.launch.assert_not_awaited()
+
+    def test_diagnostic_endpoint_local_only(self):
+        self.assertEqual(agent.diagnostic_ws_endpoint("ws://localhost:9222/devtools/browser/test-123"),
+                         "ws://127.0.0.1:9222/devtools/browser/test-123")
+        for url in ["ws://example.com:9222/devtools/browser/test","ws://localhost:99999/devtools/browser/test",
+                    "ws://localhost:9222/devtools/page/test","http://localhost:9222"]:
+            self.assertIsNone(agent.diagnostic_ws_endpoint(url))
 
     async def test_channel_permission_denied_is_not_retried(self):
         pw, _ = self.mock_browser()

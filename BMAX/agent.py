@@ -816,8 +816,9 @@ async def generate(page, source, item, output, timeout):
 
 
 EDGE_CHANNEL = "remote-debugging://msedge"
-EDGE_CONNECT_TIMEOUTS = (60000, 90000)
-EDGE_CONNECT_RETRY_DELAY = 3
+EDGE_CONNECT_TIMEOUT = 30000
+EDGE_RETRY_TIMEOUT = 20000
+EDGE_CONNECT_RETRY_DELAY = 1
 
 
 class EdgeConnectionError(RuntimeError):
@@ -829,23 +830,156 @@ def edge_timeout(exc):
     return isinstance(exc, (PlaywrightTimeout, TimeoutError))
 
 
+def diagnostic_ws_endpoint(error):
+    # Accept only the loopback browser websocket observed by Playwright.
+    # Never connect to a URL scraped from a page or a remote host.
+    matches = re.findall(
+        r"ws://(?:localhost|127\.0\.0\.1):(\d{1,5})/devtools/browser/([A-Za-z0-9-]+)",
+        str(error)
+    )
+    if not matches:
+        return None
+    port, token = matches[-1]
+    if not 1 <= int(port) <= 65535:
+        return None
+    return f"ws://127.0.0.1:{port}/devtools/browser/{token}"
+
+
+# Use the Node runtime bundled with the installed Playwright; no pip install,
+# browser launch, proxy, extension, or change to remote-debugging permissions.
+# Only browser version, target list and a non-mutating expression are requested.
+EDGE_DIAGNOSTIC_JS = r"""
+(async () => {
+  let ws, id = 0;
+  const pending = new Map();
+  const report = {stage: 'websocket', version: '', count: 0, checked: 0, bad: []};
+  const finish = (status) => {
+    report.status = status;
+    console.log(JSON.stringify(report));
+    if (ws) ws.close();
+    setTimeout(() => process.exit(0), 100);
+  };
+  try {
+    ws = new WebSocket(process.argv[1]);
+    ws.addEventListener('message', ev => {
+      try {
+        const m = JSON.parse(ev.data);
+        const p = pending.get(m.id);
+        if (!p) return;
+        pending.delete(m.id); clearTimeout(p.timer);
+        if (m.error) p.reject(new Error('CDP error ' + m.error.code));
+        else p.resolve(m.result || {});
+      } catch (_) {}
+    });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('WebSocket timeout')), 10000);
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, {once:true});
+      ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('WebSocket error')); }, {once:true});
+      ws.addEventListener('close', () => { clearTimeout(timer); reject(new Error('WebSocket closed')); }, {once:true});
+    });
+    function call(method, params = {}, sessionId = undefined) {
+      return new Promise((resolve,reject) => {
+        const n = ++id;
+        const timer = setTimeout(() => { pending.delete(n); reject(new Error('timeout')); }, 6500);
+        pending.set(n,{resolve,reject,timer});
+        try { ws.send(JSON.stringify({id:n,method,params,sessionId})); }
+        catch (e) { clearTimeout(timer); pending.delete(n); reject(e); }
+      });
+    }
+    report.stage = 'Browser.getVersion';
+    const v = await call('Browser.getVersion');
+    report.version = String(v.product || '').slice(0,100);
+    report.stage = 'Target.getTargets';
+    const t = await call('Target.getTargets');
+    const pages = (t.targetInfos || []).filter(p => p.type === 'page');
+    report.count = pages.length;
+    report.stage = 'page response';
+    // Test in parallel so one hung renderer cannot block every other check.
+    // A cap avoids a flood of debugger sessions on very large browsers.
+    const inspected = pages.slice(0,32);
+    await Promise.all(inspected.map(async (p,i) => {
+      let session;
+      let phase = 'attach';
+      try {
+        const a = await call('Target.attachToTarget',{targetId:p.targetId,flatten:true});
+        session = a.sessionId;
+        phase = 'Runtime.evaluate';
+        await call('Runtime.evaluate',{expression:'1',returnByValue:true},session);
+      } catch(e) {
+        // The tab title is displayed only locally so the user can find it;
+        // no URL, page content, cookies, or title for healthy tabs is logged.
+        report.bad.push({index:i+1,beatSage:String(p.url||'').startsWith('https://beatsage.com/'),
+          title:String(p.title || '(no title)').replace(/[\r\n\x00-\x1f]/g,' ').slice(0,100),phase,error:String(e.message||e).slice(0,80)});
+      } finally {
+        report.checked++;
+      }
+    }));
+    // Closing this websocket detaches diagnostic sessions, not browser tabs.
+    finish(report.bad.length ? 'unresponsive' : report.checked !== report.count ? 'partial' : 'ok');
+  } catch(e) {
+    report.error = String(e.message||e).slice(0,120);
+    finish('failed');
+  }
+})();
+"""
+
+
+async def diagnose_edge(error):
+    from importlib.metadata import version
+    endpoint = diagnostic_ws_endpoint(error)
+    print("接続診断: Playwright " + version("playwright"), flush=True)
+    if endpoint is None:
+        print("診断対象のローカルWebSocketを特定できませんでした。", flush=True)
+        return False
+    print("Edgeの基本応答と各タブの生存確認（最大35秒・生成/更新/終了なし）", flush=True)
+    try:
+        from playwright._impl._driver import compute_driver_executable
+        node, _ = compute_driver_executable()
+        run = await asyncio.to_thread(
+            subprocess.run, [node, "-e", EDGE_DIAGNOSTIC_JS, endpoint],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=35, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        if run.returncode != 0 or not run.stdout.strip():
+            print("診断用WebSocketクライアントを実行できませんでした。", flush=True)
+            return False
+        result = json.loads(run.stdout.strip().splitlines()[-1])
+    except Exception as exc:
+        print("接続診断失敗: " + type(exc).__name__, flush=True)
+        return False
+    print(f"CDP診断: {result.get('status')} / {result.get('stage')} / {result.get('version') or 'Edgeバージョン未取得'}", flush=True)
+    print(f"ページ応答: {result.get('checked',0)} / {result.get('count',0)} 件確認", flush=True)
+    for tab in result.get("bad", []):
+        kind = "BeatSage" if tab.get("beatSage") else "その他のタブ"
+        print(f"応答なし・要確認 [{kind}] {tab.get('title')} / {tab.get('phase')} / {tab.get('error')}", flush=True)
+    if result.get("bad"):
+        print("該当タブのみ、未保存の作業や生成がないことを確認して手動で再読み込みしてください。", flush=True)
+        print("ログを共有する場合、非公開タブのタイトルは伏せて構いません。", flush=True)
+    elif result.get("status") == "failed":
+        print("ブラウザ自体の応答に問題があります: " + str(result.get("error","")), flush=True)
+    elif result.get("status") == "partial":
+        print("タブ数が多いため一部のみ確認しました。", flush=True)
+    return result.get("status") == "ok" and result.get("count",0) > 0
+
+
 async def connect_existing_edge(pw, endpoint, probe):
-    # Retry a slow CDP handshake only. A denied permission is not retried
-    # or bypassed. Playwright disposes failed connection attempts itself.
-    for index, timeout in enumerate(EDGE_CONNECT_TIMEOUTS, 1):
-        print(f"既存Edge接続確認 {index}/{len(EDGE_CONNECT_TIMEOUTS)}（最大{timeout//1000}秒）"
-              " / Edgeに接続許可が表示された場合は確認してください", flush=True)
+    print("既存Edge接続確認（最大30秒） / Edgeに接続許可が表示された場合は確認してください", flush=True)
+    try:
+        return await pw.chromium.connect_over_cdp(endpoint, no_defaults=probe, is_local=True, timeout=EDGE_CONNECT_TIMEOUT)
+    except Exception as exc:
+        if not edge_timeout(exc):
+            raise EdgeConnectionError(str(exc)) from exc
+        # Do not repeat the same long timeout blindly. Identify the stage and
+        # unresponsive tab(s); retry once only when every inspected page answers.
+        healthy = await diagnose_edge(exc)
+        if not healthy:
+            raise EdgeConnectionError(str(exc)) from exc
+        print("CDPと各ページは応答しています。Playwright接続を1回だけ再確認（最大20秒）", flush=True)
+        await asyncio.sleep(EDGE_CONNECT_RETRY_DELAY)
         try:
-            return await pw.chromium.connect_over_cdp(
-                endpoint, no_defaults=probe, is_local=True, timeout=timeout
-            )
-        except Exception as exc:
-            if not edge_timeout(exc):
-                raise EdgeConnectionError(str(exc)) from exc
-            if index == len(EDGE_CONNECT_TIMEOUTS):
-                raise EdgeConnectionError(str(exc)) from exc
-            print("Edgeの接続応答がタイムアウトしました。既存画面のまま再接続します。", flush=True)
-            await asyncio.sleep(EDGE_CONNECT_RETRY_DELAY)
+            return await pw.chromium.connect_over_cdp(endpoint, no_defaults=probe, is_local=True, timeout=EDGE_RETRY_TIMEOUT)
+        except Exception as retry:
+            raise EdgeConnectionError(str(retry)) from retry
 
 
 def local_endpoint(config):
@@ -1073,9 +1207,8 @@ def main():
             asyncio.run(run_agent(args.probe))
         except EdgeConnectionError as exc:
             print("既存Edgeの接続を完了できませんでした。生成・既存画面の操作は未実行です。", flush=True)
-            print("Edgeで edge://inspect/#remote-debugging を開き、リモートデバッグが有効か確認してください。", flush=True)
-            print("接続許可ダイアログが表示されている場合は、BMAXからの接続であることを確認して許可してください。", flush=True)
-            print("既存のBeatSage画面を閉じずにStartAgent.batを再実行してください。", flush=True)
+            print("上にCDP診断結果が出た場合は、その内容に従ってください。同じ接続の繰り返しは不要です。", flush=True)
+            print("応答なしのタブが特定できた場合のみ、未保存作業がないことを確認して再読み込みしてください。", flush=True)
             print("接続エラー詳細: " + str(exc), flush=True)
             raise SystemExit(1)
 
