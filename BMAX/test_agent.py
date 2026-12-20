@@ -38,8 +38,8 @@ class AgentTests(unittest.TestCase):
         def fake_winrar(args, **kwargs):
             self.assertEqual(args[1], "x")
             self.assertIn("-o-", args)
-            self.assertEqual(Path(args[-2]), self.archive)
-            self.assertFalse(Path(args[-1]).is_relative_to(self.output))
+            self.assertTrue(Path(args[-2]).samefile(self.archive))
+            self.assertFalse(Path(args[-1]).resolve().is_relative_to(self.output.resolve()))
             with zipfile.ZipFile(args[-2]) as z:
                 z.extractall(args[-1])
         with patch.object(agent, "find_winrar", return_value=Path("WinRAR.exe")), patch.object(agent.subprocess, "run", side_effect=fake_winrar) as run:
