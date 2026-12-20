@@ -10,7 +10,7 @@ using Microsoft.Win32;
 internal static class BmaxEdgeSetup {
     const string Host="com.kazucissus.bmax";
     const string Id="gbmgkcnijgpgildmpbfmicgddnifaffn";
-    static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"BATLauncher","BMAX");
+    static readonly string Root=Path.Combine((Environment.GetEnvironmentVariable("LOCALAPPDATA")??Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)),"BATLauncher","BMAX");
     static readonly string Install=Path.Combine(Root,"edge");
     static string Python { get { return Path.Combine(Root,"venv","Scripts","python.exe"); } }
     static string Escape(string s){return s.Replace("\\","\\\\").Replace("\"","\\\"");}

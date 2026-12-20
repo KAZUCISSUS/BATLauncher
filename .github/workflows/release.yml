@@ -53,8 +53,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Browser fixture failed' }
           python BMAX/test_edge_browser.py
           if ($LASTEXITCODE -ne 0) { throw 'Edge extension browser test failed' }
-          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /out:dist/BMAXEdgeSetup.exe BMAX/BMAXEdgeSetup.cs "/resource:BMAX/agent.py,agent.py" "/resource:BMAX/edge_host.py,edge_host.py" "/resource:BMAX/version.txt,version.txt" "/resource:BMAX/edge/manifest.json,manifest.json" "/resource:BMAX/edge/worker.js,worker.js"
+          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /out:dist/BMAXEdgeSetup.exe (Join-Path $PWD "BMAX\BMAXEdgeSetup.cs") "/resource:BMAX\agent.py,agent.py" "/resource:BMAX\edge_host.py,edge_host.py" "/resource:BMAX\version.txt,version.txt" "/resource:BMAX\edge\manifest.json,manifest.json" "/resource:BMAX\edge\worker.js,worker.js"
           if ($LASTEXITCODE -ne 0) { throw 'BMAX Edge Setup compile failed' }
+          python BMAX/test_edge_native_exe.py dist/BMAXEdgeSetup.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native messaging executable test failed' }
           node --check BMAX/edge/worker.js
           if ($LASTEXITCODE -ne 0) { throw 'Extension syntax check failed' }
           $files = @('agent.py','update_agent.py','Setup.bat','Probe.bat','StartAgent.bat','InstallStartup.bat','RemoveStartup.bat','UpdateAgent.bat','README.txt','version.txt','test_agent.py','test_checkbox.py','test_browser_fixture.py','test_update_agent.py')
