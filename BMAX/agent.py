@@ -2,6 +2,10 @@
 import argparse
 import asyncio
 import json
+import io
+import urllib.request
+import urllib.error
+import urllib.parse
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -750,6 +754,8 @@ async def generate_once(page, source, item, timeout, event, state):
     if not resume_monitor:
         report(item, "再スラッシュ操作中" if reused and is_slash else "生成開始操作中")
         # One submission per attempt; wait for ZIP or confirmed failure.
+        if state.get("recovery") is not None:
+            state["recovery"].reset()
         state["submitted"] = True
         if is_slash:
             await slash_block(page, button)
@@ -927,6 +933,168 @@ def transient_browser_error(exc, page):
     return any(x in msg for x in ("timeout","timed out","execution context was destroyed","cannot find context with specified id"))
 
 
+# Only the exact existing BeatSage job URLs observed in the selected page.
+# No new server-side generation is requested outside the slash gesture.
+JOB_URL = re.compile(r"https://beatsage\.com/beatsaber_custom_level_(heartbeat|download)/([A-Za-z0-9_-]{1,160})(?:\?[^#]*)?")
+DOWNLOAD_URL = re.compile(r"^https://beatsage\.com/beatsaber_custom_level_download/[A-Za-z0-9_-]{1,160}(?:\?[^#]*)?$")
+MAX_DIRECT_ZIP = 128 * 1024 * 1024
+
+
+def existing_job_url(url):
+    match = JOB_URL.fullmatch(url)
+    return (match.group(1), match.group(2)) if match else None
+
+
+class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Never follow redirects to arbitrary hosts or local network addresses.
+        if not existing_job_url(newurl):
+            raise urllib.error.HTTPError(req.full_url, code, "unexpected redirect", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class DirectZip:
+    def __init__(self, name, data):
+        self.suggested_filename = name
+        self.data = data
+
+    async def save_as(self, path):
+        await asyncio.to_thread(Path(path).write_bytes, self.data)
+
+
+def direct_get(url, limit):
+    if not existing_job_url(url):
+        raise ValueError("BeatSageの既存ジョブURLではありません")
+    opener = urllib.request.build_opener(SameOriginRedirect())
+    req = urllib.request.Request(url, headers={"User-Agent":"BMAX Agent", "Accept":"*/*"})
+    with opener.open(req, timeout=15) as response:
+        data = response.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("応答が上限を超えています")
+        return data, response.headers
+
+
+def direct_zip(url, source):
+    data, headers = direct_get(url, MAX_DIRECT_ZIP)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        validated_zip(z)
+    name = headers.get_filename() or (source.stem + ".zip")
+    if not name.lower().endswith(".zip"):
+        name += ".zip"
+    return DirectZip(name, data)
+
+
+class ExistingJobRecovery:
+    """Track the actual generation ID and recover its existing ZIP over HTTP."""
+    def __init__(self, page, source, item, event, state):
+        self.page, self.source, self.item, self.event, self.state = page, source, item, event, state
+        self.job_id = None
+        self.heartbeat_url = None
+        self.download_url = None
+        self.lock = asyncio.Lock()
+        self.route_installed = False
+        self.callback = self.observe
+        self.route_callback = self.intercept
+
+    def reset(self):
+        self.job_id = self.heartbeat_url = self.download_url = None
+
+    def observe(self, request):
+        if not self.state.get("submitted") or self.event.done() or request.method != "GET":
+            return
+        match = existing_job_url(request.url)
+        if not match:
+            return
+        kind, job_id = match
+        if self.job_id is None:
+            self.job_id = job_id
+            report(self.item, "BeatSage既存ジョブIDを記録・HTTP復旧可能")
+        if self.job_id != job_id:
+            return
+        if kind == "heartbeat":
+            self.heartbeat_url = request.url
+        else:
+            self.download_url = request.url
+
+    async def install(self):
+        self.page.on("request", self.callback)
+        try:
+            await asyncio.wait_for(self.page.route(DOWNLOAD_URL, self.route_callback), timeout=15)
+            self.route_installed = True
+        except Exception:
+            self.page.remove_listener("request", self.callback)
+            raise
+
+    async def close(self):
+        self.page.remove_listener("request", self.callback)
+        if self.route_installed:
+            try:
+                await asyncio.wait_for(self.page.unroute(DOWNLOAD_URL, self.route_callback), timeout=10)
+            except Exception:
+                pass
+
+    async def intercept(self, route):
+        req = route.request
+        match = existing_job_url(req.url)
+        if not match or req.method != "GET" or not self.state.get("submitted"):
+            await route.continue_()
+            return
+        # Capture only the matching job currently submitted by this slot.
+        if self.job_id is None:
+            self.observe(req)
+        if match[1] != self.job_id:
+            await route.continue_()
+            return
+        async with self.lock:
+            if self.event.done():
+                # A late duplicate request must not re-enter Edge download.
+                await route.fulfill(status=204)
+                return
+            try:
+                download = await asyncio.to_thread(direct_zip, req.url, self.source)
+            except Exception as exc:
+                report(self.item, "HTTP直接ZIP取得不可・通常ダウンロードへ: " + type(exc).__name__)
+                await route.continue_()
+                return
+            # Finish the intercepted request before reporting success. A
+            # no-content response prevents the native download manager path.
+            try:
+                await asyncio.wait_for(route.fulfill(status=204), timeout=8)
+            except Exception:
+                pass
+            if not self.event.done():
+                report(self.item, "ブラウザのダウンロード機構を通さずHTTPでZIPを取得")
+                self.event.set_result(download)
+
+    async def recover(self):
+        if self.event.done():
+            return True
+        if not self.job_id:
+            report(self.item, "HTTP復旧不可: BeatSageの既存ジョブURL未検出")
+            return False
+        async with self.lock:
+            if self.event.done():
+                return True
+            try:
+                if not self.download_url:
+                    if not self.heartbeat_url:
+                        return False
+                    raw, _ = await asyncio.to_thread(direct_get, self.heartbeat_url, 1024 * 1024)
+                    status = str(json.loads(raw).get("status", "")).casefold()
+                    if status != "done":
+                        report(self.item, "HTTP既存ジョブ確認: " + (status or "未完了"))
+                        return False
+                url = self.download_url or ("https://beatsage.com/beatsaber_custom_level_download/" + self.job_id)
+                download = await asyncio.to_thread(direct_zip, url, self.source)
+                if not self.event.done():
+                    report(self.item, "CDP応答なし・既存ジョブのZIPをHTTP経由で回収")
+                    self.event.set_result(download)
+                return True
+            except Exception as exc:
+                report(self.item, "HTTP既存ジョブ回収不可: " + type(exc).__name__)
+                return False
+
+
 async def generate(page, source, item, output, timeout):
     from playwright.async_api import TimeoutError as PlaywrightTimeout
     failures = 0
@@ -940,7 +1108,12 @@ async def generate(page, source, item, output, timeout):
     # Keep the listener alive through retry cooldowns: a late ZIP from this same
     # song/slot is still a success and prevents another generation.
     page.on("download", on_download)
+    recovery = None
     try:
+        if getattr(page, "_bmax_status_session", None) is not None:
+            recovery = ExistingJobRecovery(page, source, item, event, state)
+            await recovery.install()
+            state["recovery"] = recovery
         while True:
             if event.done():
                 await store_download(event.result(), item, output)
@@ -957,6 +1130,10 @@ async def generate(page, source, item, output, timeout):
                 state["reuse"] = getattr(exc,"reuse_track",False) or (
                     not isinstance(exc,RetryableSiteError) and state.get("submitted",False) and (state.get("phase") in ("スラッシュ","生成状態監視") or state.get("recovering",False))
                 )
+                # CDP may be blocked across the entire Edge profile. A
+                # previously observed job ID can still be recovered via HTTPS.
+                if recovery is not None and state.get("reuse") and await recovery.recover():
+                    continue
                 failures += 1
                 wait = retry_delay(failures)
                 report(item, f"生成失敗: {exc} / {failures}回目 / {wait:.0f}秒後に再試行")
@@ -982,6 +1159,8 @@ async def generate(page, source, item, output, timeout):
                     await store_download(event.result(), item, output)
                 return
     finally:
+        if recovery is not None:
+            await recovery.close()
         page.remove_listener("download", on_download)
 
 

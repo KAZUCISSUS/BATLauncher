@@ -418,6 +418,42 @@ class RetryGenerationTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+class ExistingJobHttpTests(unittest.IsolatedAsyncioTestCase):
+    async def test_identifiers_are_scoped_and_http_recovery_survives_cdp_stall(self):
+        import asyncio
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        event = asyncio.get_running_loop().create_future()
+        state = {"submitted":True}
+        recovery = agent.ExistingJobRecovery(None,Path("song.mp3"),None,event,state)
+        url = "https://beatsage.com/beatsaber_custom_level_heartbeat/job_123"
+        recovery.observe(SimpleNamespace(method="GET",url=url))
+        recovery.observe(SimpleNamespace(method="GET",url=url.replace("job_123","other")))
+        self.assertEqual(recovery.job_id,"job_123")
+        self.assertIsNone(agent.existing_job_url("https://evil.example/beatsaber_custom_level_heartbeat/job_123"))
+        self.assertIsNone(agent.existing_job_url("https://beatsage.com/beatsaber_custom_level_download/../other"))
+        download = object()
+        with patch.object(agent,"direct_get",return_value=(b'{"status":"done"}',{})), patch.object(agent,"direct_zip",return_value=download) as get:
+            self.assertTrue(await recovery.recover())
+            get.assert_called_once_with("https://beatsage.com/beatsaber_custom_level_download/job_123",Path("song.mp3"))
+        self.assertIs(event.result(),download)
+
+    async def test_matching_download_intercept_does_not_enter_native_download_manager(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from types import SimpleNamespace
+        event=asyncio.get_running_loop().create_future()
+        recovery=agent.ExistingJobRecovery(None,Path("song.mp3"),None,event,{"submitted":True})
+        url="https://beatsage.com/beatsaber_custom_level_download/slot1"
+        req=SimpleNamespace(method="GET",url=url)
+        route=SimpleNamespace(request=req,continue_=AsyncMock(),fulfill=AsyncMock())
+        download=object()
+        with patch.object(agent,"direct_zip",return_value=download):
+            await recovery.intercept(route)
+        route.fulfill.assert_awaited_once_with(status=204)
+        route.continue_.assert_not_awaited()
+        self.assertIs(event.result(),download)
+
 class ProgressWatchTests(unittest.TestCase):
     def test_five_loops_counted_once_each(self):
         watch=agent.ProgressMessageWatch()

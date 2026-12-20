@@ -42,7 +42,7 @@ async def test_existing_browser_download(p, root, data, output):
                     '">Click here if the download didn&#39;t begin</a></div>')
             pages = [await b.contexts[0].new_page() for _ in range(8)]
             for page in pages:
-                await page.route("https://beatsage.com/**", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
+                await page.route("https://beatsage.com/", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
                 await page.goto("https://beatsage.com/")
             relay = await agent.connect_selected_targets(p, f"ws://127.0.0.1:{port}{token}", False, 8)
             try:
@@ -63,6 +63,31 @@ async def test_existing_browser_download(p, root, data, output):
                     assert (final / "Info.dat").is_file()
                     assert (item / "sample.zip").is_file()
                 await asyncio.gather(*(recover(n,page) for n,page in enumerate(selected)))
+                from unittest.mock import patch
+                # A generated download URL per slot; test actual page routing
+                # and direct ZIP handoff, without sending a real public request.
+                async def direct_recover(n, page):
+                    item = root / ("http-recovery-" + str(n))
+                    item.mkdir()
+                    event = asyncio.get_running_loop().create_future()
+                    state = {"submitted":True}
+                    rec = agent.ExistingJobRecovery(page,Path("sample.mp3"),item,event,state)
+                    await rec.install()
+                    try:
+                        native = []
+                        page.on("download", native.append)
+                        href = "https://beatsage.com/beatsaber_custom_level_download/slot" + str(n)
+                        await page.evaluate("(href) => { const a=document.querySelector('a'); a.href=href; a.removeAttribute('download'); }",href)
+                        await agent.generation_snapshot(page,Path("sample.mp3"),click=True)
+                        download = await asyncio.wait_for(event,15)
+                        await agent.store_download(download,item,output)
+                        assert not native, "Native browser download should be bypassed"
+                        assert (item/"sample.zip").is_file()
+                        page.remove_listener("download",native.append)
+                    finally:
+                        await rec.close()
+                with patch.object(agent,"direct_zip",side_effect=lambda url, source: agent.DirectZip("sample.zip",base64.b64decode(data))):
+                    await asyncio.gather(*(direct_recover(n,page) for n,page in enumerate(selected)))
                 await agent.restore_download_behavior(relay)
             finally:
                 await agent.stop_target_relay(relay._bmax_relay)
@@ -267,7 +292,7 @@ async def main():
                 await page.close()
             await browser.close()
             await test_existing_browser_download(p, root, data, output)
-        assert len(list(output.glob("*/Info.dat")))==28
+        assert len(list(output.glob("*/Info.dat")))==36
         print("Offline browser fixture: concurrent tracks, ZIP fallback, upload retry, reset recovery, five loops, stale/transient toasts, repeated ZIP retrieval and estimated timeout: PASS")
 if __name__=="__main__":
     asyncio.run(main())
