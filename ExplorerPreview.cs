@@ -15,6 +15,12 @@ using MediaState=System.Windows.Controls.MediaState;
 internal static class DownloadIdFields {
     internal static bool Applies(string path){return Path.GetFileName(path).Equals("yt-dlp.bat",StringComparison.OrdinalIgnoreCase);}
     internal static bool IsValid(string value){return value!=null&&Regex.IsMatch(value,@"\A[A-Za-z0-9_-]*\z");}
+    internal static bool TryPreparePaste(string clipboard,out string id){
+        // YouTube Studio may append CRLF/LF to a copied ID. Drop only trailing
+        // line terminators; never join multiple IDs or strip other characters.
+        id=clipboard==null?null:clipboard.TrimEnd('\r','\n');
+        return !String.IsNullOrEmpty(id)&&IsValid(id);
+    }
     internal static bool Find(string body,int number,out Group value){
         if(number<1||number>3)throw new ArgumentOutOfRangeException("number");
         string key="ID"+number;
@@ -40,12 +46,22 @@ internal sealed class DownloadIdBox:TextBox {
         if(!Char.IsControl(e.KeyChar)&&!DownloadIdFields.IsValid(e.KeyChar.ToString()))e.Handled=true;
         base.OnKeyPress(e);
     }
-    protected override void WndProc(ref Message m){
-        // Reject the whole invalid paste, including line breaks, instead of
-        // silently taking the first line of a multiline clipboard value.
-        if(m.Msg==0x0302){
-            try{if(!Clipboard.ContainsText()||!DownloadIdFields.IsValid(Clipboard.GetText()))return;}catch{return;}
+    void PasteId(){
+        try{
+            string id;
+            if(!Clipboard.ContainsText()||!DownloadIdFields.TryPreparePaste(Clipboard.GetText(),out id))return;
+            // Insert only the validated value, never change the clipboard.
+            SelectedText=id;
+        }catch(System.Runtime.InteropServices.ExternalException){ }
+    }
+    protected override bool ProcessCmdKey(ref Message msg,Keys keyData){
+        if(keyData==(Keys.Control|Keys.V)||keyData==(Keys.Shift|Keys.Insert)){
+            PasteId();return true;
         }
+        return base.ProcessCmdKey(ref msg,keyData);
+    }
+    protected override void WndProc(ref Message m){
+        if(m.Msg==0x0302){PasteId();return;} // WM_PASTE: context menu, Paste()
         base.WndProc(ref m);
     }
 }

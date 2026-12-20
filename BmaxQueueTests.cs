@@ -280,6 +280,11 @@ internal static class BmaxQueueTests {
         Check(DownloadIdFields.Replace(original,1,"",out result)&&result==original.Replace("ID1=abc123","ID1="),"Clear ID");
         foreach(string invalid in new[]{"a b","あいう","a\r\nb","a!","Ａ１"})
             Check(!DownloadIdFields.Replace(original,1,invalid,out result)&&result==original,"Reject invalid YouTube ID character "+invalid);
+        string pasted;
+        foreach(string raw in new[]{"Ab_-12345XY","Ab_-12345XY\r\n","Ab_-12345XY\n","Ab_-12345XY\r","Ab_-12345XY\r\n\r\n"})
+            Check(DownloadIdFields.TryPreparePaste(raw,out pasted)&&pasted=="Ab_-12345XY","Trailing copied line breaks ignored");
+        foreach(string raw in new[]{"Ab\nCD","Ab CD","Ab!\r\n","\r\n"," https://youtu.be/Ab"})
+            Check(!DownloadIdFields.TryPreparePaste(raw,out pasted),"Invalid or multi-line paste not inserted");
         Check(!DownloadIdFields.Replace(original+"set ID1=duplicate\r\n",1,"test",out result),"Duplicate assignment refused");
         Check(!DownloadIdFields.Replace("rem ID1=x\n",1,"test",out result),"Missing assignment refused");
         string path=Path.Combine(root,"yt-dlp.bat");
@@ -295,7 +300,12 @@ internal static class BmaxQueueTests {
                     var boxes=Descendants(editor).OfType<DownloadIdBox>().OrderBy(x=>x.Name).ToArray();
                     Check(boxes.Length==3&&boxes[0].Text=="abc123"&&boxes[1].Text==""&&boxes[2].Text=="","Three initial quick controls");
                     Check(body.Text==original,"Opening preserves non-ASCII placeholder");
-                    boxes[0].Text="New_0-12";
+                    // Real WM_PASTE with the same CRLF that YouTube copies.
+                    Clipboard.SetText("New_0-12\r\n");
+                    boxes[0].SelectAll();boxes[0].Paste();
+                    Check(boxes[0].Text=="New_0-12"&&Clipboard.GetText()=="New_0-12\r\n","Paste strips newline without changing clipboard");
+                    Clipboard.SetText("a\r\nb");boxes[0].SelectAll();boxes[0].Paste();
+                    Check(boxes[0].Text=="New_0-12","Multiple lines refused without modifying current ID");
                     Check(body.Text==original.Replace("ID1=abc123","ID1=New_0-12"),"Live body replacement");
                     boxes[1].Text="bad!";
                     Check(boxes[1].Text==""&&body.Text.Contains("SET \"ID2=\""),"Invalid edit never enters body");
