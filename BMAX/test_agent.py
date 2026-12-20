@@ -30,6 +30,53 @@ class AgentTests(unittest.TestCase):
         self.assertTrue((a / "Info.dat").is_file())
         self.assertTrue((b / "Info.dat").is_file())
 
+    def test_winrar_local_extraction_and_fallback(self):
+        from unittest.mock import patch
+        import subprocess
+        self.archive_with({"nested/Info.dat": "{}", "nested/audio.ogg": "sample"})
+        notices = []
+        def fake_winrar(args, **kwargs):
+            self.assertEqual(args[1], "x")
+            self.assertIn("-o-", args)
+            self.assertEqual(Path(args[-2]), self.archive)
+            self.assertFalse(Path(args[-1]).is_relative_to(self.output))
+            with zipfile.ZipFile(args[-2]) as z:
+                z.extractall(args[-1])
+        with patch.object(agent, "find_winrar", return_value=Path("WinRAR.exe")), patch.object(agent.subprocess, "run", side_effect=fake_winrar) as run:
+            final=Path(agent.extract_archive(self.archive, self.output, "test.zip", notices.append))
+            run.assert_called_once()
+        self.assertEqual((final/"audio.ogg").read_text(), "sample")
+        self.assertTrue(any("WinRARローカル" in n for n in notices))
+        with patch.object(agent, "find_winrar", return_value=Path("WinRAR.exe")), patch.object(agent.subprocess, "run", side_effect=subprocess.CalledProcessError(2, "WinRAR")):
+            final=Path(agent.extract_archive(self.archive, self.output, "test.zip", notices.append))
+        self.assertEqual(final.name,"test (2)")
+        self.assertTrue(any("Pythonへ切替" in n for n in notices))
+
+    def test_parallel_extract_and_unique_publish(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        import threading
+        self.archive_with({"Info.dat": "{}", "audio.ogg": "audio"})
+        barrier = threading.Barrier(4)
+        original = agent.python_extract
+        def simultaneous(*args):
+            barrier.wait(timeout=10)
+            original(*args)
+        with patch.object(agent, "find_winrar", return_value=None), patch.object(agent, "python_extract", side_effect=simultaneous):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results=list(pool.map(lambda n: agent.extract_archive(self.archive,self.output,"same.zip"), range(4)))
+        self.assertEqual(len(set(results)), 4)
+        self.assertEqual({p.name for p in self.output.iterdir()}, {"same","same (2)","same (3)","same (4)"})
+        self.assertTrue(all((Path(r)/"Info.dat").is_file() for r in results))
+
+    def test_bad_zip_is_rejected_before_calling_winrar(self):
+        from unittest.mock import patch
+        self.archive_with({"Info.dat":"{}", "../escape.txt":"bad"})
+        with patch.object(agent,"find_winrar",return_value=Path("WinRAR.exe")), patch.object(agent.subprocess,"run") as run:
+            with self.assertRaises(ValueError):
+                agent.extract_archive(self.archive,self.output,"bad.zip")
+            run.assert_not_called()
+
     def test_traversal(self):
         self.archive_with({"Info.dat": "{}", "../escape.txt": "bad"})
         with self.assertRaises(ValueError):

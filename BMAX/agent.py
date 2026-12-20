@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -20,7 +21,9 @@ DIFFICULTIES = {"Normal": False, "Hard": False, "Expert": False, "Expert+": True
 MODES = {"Standard": True, "No Arrows": False, "One Saber": False, "90 Degrees": False, "360 Degrees": False}
 EVENTS = {"Bombs": False, "Dot Blocks": False, "Obstacles": False, "Dynamic Light Show": False}
 TERMINAL = "result.txt"
-EXTRACT_LOCK = threading.Lock()
+PUBLISH_LOCK = threading.Lock()
+# Do not saturate the shared disk with eight simultaneous SMB transfers.
+TRANSFER_SLOTS = threading.BoundedSemaphore(3)
 
 
 def atomic_text(path, value):
@@ -46,58 +49,180 @@ def archive_name(name):
     return name
 
 
-def extract_archive(zippath, target, name):
-    with EXTRACT_LOCK:
-        return _extract_archive(zippath, target, name)
+def find_winrar():
+    if os.name != "nt":
+        return None
+    candidates = []
+    for variable in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        if os.environ.get(variable):
+            candidates.append(Path(os.environ[variable]) / "WinRAR" / "WinRAR.exe")
+    try:
+        import winreg
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe",
+                                        0, winreg.KEY_READ | view) as key:
+                        value, _ = winreg.QueryValueEx(key, None)
+                        candidates.append(Path(os.path.expandvars(value.strip('"'))))
+                except OSError:
+                    pass
+    except ImportError:
+        pass
+    for candidate in candidates:
+        if candidate.is_file() and candidate.name.casefold() == "winrar.exe":
+            return candidate
+    return None
 
-def _extract_archive(zippath, target, name):
-    """Validate all entries; extract into a staging folder, then publish non-destructively."""
+
+def validated_zip(z):
+    entries = z.infolist()
+    if len(entries) > 5000 or sum(i.file_size for i in entries) > 2 * 1024**3:
+        raise ValueError("ZIPが安全上限を超えています")
+    seen = set()
+    files = {}
+    winrar_safe = True
+    for i in entries:
+        raw = i.orig_filename.replace("\\", "/")
+        parts = raw.rstrip("/").split("/")
+        kind = stat.S_IFMT(i.external_attr >> 16)
+        if any(not p or p in (".", "..") or re.search(r'[<>:"|?*\x00-\x1f]', p)
+               or p.endswith((" ", ".")) or re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", p, re.I)
+               for p in parts) or kind not in (0, stat.S_IFREG, stat.S_IFDIR) or i.external_attr & 0x400:
+            raise ValueError("危険なZIPのパス: " + raw)
+        if i.flag_bits & 1:
+            raise ValueError("暗号化ZIPは対象外です")
+        key = "/".join(parts).casefold()
+        if key in seen:
+            raise ValueError("ZIP内の重複パス: " + raw)
+        seen.add(key)
+        if not i.is_dir():
+            files[key] = i.file_size
+            # Check central-directory and local-header filename consistency.
+            with z.open(i):
+                pass
+        # Alternate Unicode names, Unix link metadata, etc. are not passed
+        # to an external extractor; Python uses the validated central path.
+        extra = i.extra
+        while len(extra) >= 4:
+            code = int.from_bytes(extra[:2], "little")
+            size = int.from_bytes(extra[2:4], "little")
+            if code not in (0x0001, 0x5455, 0x000a):
+                winrar_safe = False
+            extra = extra[4 + size:]
+        if extra:
+            winrar_safe = False
+    if sum(key.split("/")[-1] == "info.dat" for key in files) != 1:
+        raise ValueError("ZIP内のInfo.datが1個ではありません")
+    for key in seen:
+        if any("/".join(key.split("/")[:n]) in files for n in range(1, len(key.split("/")))):
+            raise ValueError("ZIP内のファイルとフォルダが競合しています: " + key)
+    return entries, files, winrar_safe
+
+
+def python_extract(z, entries, directory):
+    for i in entries:
+        parts = i.filename.replace("\\", "/").rstrip("/").split("/")
+        dest = directory.joinpath(*parts)
+        if i.is_dir():
+            dest.mkdir(parents=True, exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(i) as src, dest.open("xb") as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+
+
+def verified_map_root(directory, expected):
+    actual = {}
+    infos = []
+    for folder, dirs, files in os.walk(directory, followlinks=False):
+        for name in dirs + files:
+            path = Path(folder) / name
+            attrs = path.lstat()
+            if stat.S_ISLNK(attrs.st_mode) or getattr(attrs, "st_file_attributes", 0) & 0x400:
+                raise ValueError("解凍先にリンク・ジャンクションがあります: " + str(path))
+            if name in files:
+                if not stat.S_ISREG(attrs.st_mode):
+                    raise ValueError("通常ファイル以外が解凍されています")
+                key = path.relative_to(directory).as_posix().casefold()
+                if key in actual:
+                    raise ValueError("解凍先に重複ファイルがあります")
+                actual[key] = attrs.st_size
+                if name.casefold() == "info.dat":
+                    infos.append(path)
+    if actual != expected or len(infos) != 1:
+        raise ValueError("ZIP内容と解凍済みファイルが一致しません")
+    return infos[0].parent
+
+
+def extract_archive(zippath, target, name, notify=lambda message: None):
+    """Extract on local disk, transfer complete map, lock only final publication."""
     target = Path(target)
     if not target.is_dir():
         raise ValueError("解凍先が存在しません: " + str(target))
-    staging = Path(tempfile.mkdtemp(prefix=".beatsage-", dir=target))
-    try:
-        seen = set()
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="beatsage-extract-") as local:
+        local_dir = Path(local) / "map"
+        local_dir.mkdir()
         with zipfile.ZipFile(zippath) as z:
-            entries = z.infolist()
-            if len(entries) > 5000 or sum(i.file_size for i in entries) > 2 * 1024**3:
-                raise ValueError("ZIPが安全上限を超えています")
-            for i in entries:
-                raw = i.filename.replace("\\", "/")
-                parts = raw.rstrip("/").split("/")
-                if any(not p or p in (".", "..") or re.search(r'[<>:"|?*\x00-\x1f]', p)
-                       or p.endswith((" ", ".")) or re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", p, re.I)
-                       for p in parts) or stat.S_ISLNK(i.external_attr >> 16):
-                    raise ValueError("危険なZIPのパス: " + raw)
-                key = "/".join(parts).casefold()
-                if key in seen:
-                    raise ValueError("ZIP内の重複パス: " + raw)
-                seen.add(key)
-                dest = staging.joinpath(*parts)
-                if i.is_dir():
-                    dest.mkdir(parents=True, exist_ok=True)
-                else:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    with z.open(i) as src, dest.open("xb") as dst:
-                        shutil.copyfileobj(src, dst)
-        infos = [p for p in staging.rglob("*") if p.is_file() and p.name.lower() == "info.dat"]
-        if len(infos) != 1:
-            raise ValueError("ZIP内のInfo.datが1個ではありません")
-        root = infos[0].parent
-        base = archive_name(name)
-        for index in range(1, 10000):
-            final = target / (base if index == 1 else base + " (" + str(index) + ")")
-            if final.exists():
-                continue
-            # On Windows rename refuses existing target; the agent is single-instance.
+            entries, expected, winrar_safe = validated_zip(z)
+            winrar = find_winrar() if winrar_safe else None
+            if winrar:
+                notify("WinRARローカル書庫別解凍中")
+                try:
+                    subprocess.run([str(winrar), "x", "-cfg-", "-ibck", "-inul", "-o-", "-y",
+                                    str(Path(zippath).resolve()), str(local_dir) + os.sep],
+                                   check=True, timeout=120,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    root = verified_map_root(local_dir, expected)
+                except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                    notify("WinRAR解凍失敗・Pythonへ切替: " + str(exc))
+                    shutil.rmtree(local_dir)
+                    local_dir.mkdir()
+                    python_extract(z, entries, local_dir)
+                    root = verified_map_root(local_dir, expected)
+            else:
+                notify("Pythonローカル書庫別解凍中（WinRAR未検出または非対応ZIP）")
+                python_extract(z, entries, local_dir)
+                root = verified_map_root(local_dir, expected)
+        notify(f"ローカル解凍完了 {time.monotonic()-started:.1f}秒 / メインPCへ転送待ち")
+        # Keep incomplete output out of the visible map folder. Different map
+        # transfers can run concurrently without holding the naming lock.
+        with TRANSFER_SLOTS:
+            transfer_start = time.monotonic()
+            notify("メインPCへ解凍済みフォルダ転送中")
+            staging = Path(tempfile.mkdtemp(prefix=".beatsage-", dir=target))
             try:
-                root.rename(final)
+                staged = staging / "map"
+                shutil.copytree(root, staged)
+                base = archive_name(name)
+                with PUBLISH_LOCK:
+                    for index in range(1, 10000):
+                        final = target / (base if index == 1 else base + " (" + str(index) + ")")
+                        if final.exists():
+                            continue
+                        try:
+                            staged.rename(final)
+                            break
+                        except FileExistsError:
+                            continue
+                    else:
+                        raise ValueError("解凍先の連番上限")
+                notify(f"フォルダ転送完了 {time.monotonic()-transfer_start:.1f}秒")
                 return str(final)
-            except FileExistsError:
-                continue
-        raise ValueError("解凍先の連番上限")
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+
+
+def archive_received_zip(source, destination):
+    """Copy the retained ZIP once, then publish it on the queue."""
+    temp = destination.with_name(destination.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        with TRANSFER_SLOTS:
+            shutil.copyfile(source, temp)
+            os.replace(temp, destination)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        temp.unlink(missing_ok=True)
 
 
 PATTERNS_PER_SONG = 8
@@ -606,11 +731,30 @@ async def store_download(download, item, output):
         raise RuntimeError("ZIP以外のダウンロードを検出しました")
     zipname = archive_name(download.suggested_filename) + ".zip"
     zip_path = item / zipname
-    await asyncio.wait_for(download.save_as(str(zip_path)), timeout=180)
-    report(item, "書庫別解凍中")
-    final = await asyncio.to_thread(extract_archive, zip_path, output, zipname)
-    atomic_text(item / TERMINAL, "OK\n" + final)
-    report(item, "書庫別解凍完了: " + final)
+    # Keep the download local, then send the retained ZIP once. The extractor
+    # also uses this local ZIP, never reads it back from the SMB queue.
+    recovery = LOCAL / "downloads"
+    recovery.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="beatsage-", dir=recovery))
+    local_zip = directory / zipname
+    saved = False
+    try:
+        started = time.monotonic()
+        await asyncio.wait_for(download.save_as(str(local_zip)), timeout=180)
+        report(item, f"ZIPローカル保存完了 {time.monotonic()-started:.1f}秒 / {local_zip.stat().st_size:,} bytes")
+        started = time.monotonic()
+        report(item, "ZIP書庫を共有キューへ保存中")
+        await asyncio.to_thread(archive_received_zip, local_zip, zip_path)
+        saved = True
+        report(item, f"ZIP共有保存完了 {time.monotonic()-started:.1f}秒")
+        final = await asyncio.to_thread(extract_archive, local_zip, output, zipname, lambda message: report(item, message))
+        atomic_text(item / TERMINAL, "OK\n" + final)
+        report(item, "書庫別解凍完了: " + final)
+    finally:
+        if saved or not local_zip.exists():
+            shutil.rmtree(directory, ignore_errors=True)
+        else:
+            print("ZIP共有保存失敗・ローカル保管先: " + str(local_zip), flush=True)
 
 
 def retry_delay(failures):
