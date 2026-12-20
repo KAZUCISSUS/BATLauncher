@@ -33,13 +33,13 @@ jobs:
             $wpfRefs += "/reference:$p"
           }
           New-Item -ItemType Directory -Force dist | Out-Null
-          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BATLauncher.exe BATLauncher.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs
+          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BATLauncher.exe BATLauncher.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs "/resource:CinemaProject.py,CinemaProject.py"
           if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed' }
           & $csc /nologo /target:exe /codepage:65001 /reference:System.dll /reference:System.Windows.Forms.dll /out:dist/OnlineUpdateTests.exe OnlineUpdate.cs OnlineUpdateTests.cs
           if ($LASTEXITCODE -ne 0) { throw 'C# test compilation failed' }
           & dist/OnlineUpdateTests.exe
           if ($LASTEXITCODE -ne 0) { throw 'Update manifest test failed' }
-          & $csc /nologo /target:exe /main:BmaxQueueTests /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BmaxQueueTests.exe BATLauncher.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs BmaxQueueTests.cs
+          & $csc /nologo /target:exe /main:BmaxQueueTests /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BmaxQueueTests.exe BATLauncher.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs "/resource:CinemaProject.py,CinemaProject.py" BmaxQueueTests.cs
           if ($LASTEXITCODE -ne 0) { throw 'BMAX queue test compilation failed' }
           & dist/BmaxQueueTests.exe
           if ($LASTEXITCODE -ne 0) { throw 'BMAX queue test failed' }

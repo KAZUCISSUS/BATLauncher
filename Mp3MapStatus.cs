@@ -13,18 +13,19 @@ internal static class Mp3MapStatus {
     static readonly Encoding LE=new UnicodeEncoding(false,false,true), BE=new UnicodeEncoding(true,false,true);
     internal static int State(string text){
         if(text==null)return 0;
+        if(text.StartsWith("::: ",StringComparison.Ordinal))return 4;
         if(text.StartsWith(":: ",StringComparison.Ordinal))return 3;
         if(text.StartsWith(": ",StringComparison.Ordinal))return 2;
         if(text.StartsWith("; ",StringComparison.Ordinal))return 1;
-        if(text.StartsWith("☠ ",StringComparison.Ordinal)||text.StartsWith("☠️ ",StringComparison.Ordinal))return 4;
+        if(text.StartsWith("☠ ",StringComparison.Ordinal)||text.StartsWith("☠️ ",StringComparison.Ordinal))return 5;
         return 0;
     }
     internal static string Next(string comment){
         string text=comment??"";int state=State(text);
-        if(state==1||state==2)text=text.Substring(2);else if(state==3)text=text.Substring(3);else if(state==4)text=text.Substring(text.StartsWith("☠️ ",StringComparison.Ordinal)?3:2);
-        return (state==0?"; ":state==1?": ":state==2?":: ":state==3?"☠ ":"")+text;
+        if(state==1||state==2)text=text.Substring(2);else if(state==3)text=text.Substring(3);else if(state==4)text=text.Substring(4);else if(state==5)text=text.Substring(text.StartsWith("☠️ ",StringComparison.Ordinal)?3:2);
+        return (state==0?"; ":state==1?": ":state==2?":: ":state==3?"::: ":state==4?"☠ ":"")+text;
     }
-    internal static string Label(int state){return state==0?"□ 未処理":state==1?"◷ 作成予定":state==2?"☑ 作成":state==3?"☑ 絞込":state==4?"☠ 没":"? 未対応";}
+    internal static string Label(int state){return state==0?"□ 未処理":state==1?"◷ 作成予定":state==2?"☑ 作成":state==3?"☑ 絞込":state==4?"✓ 完成":state==5?"☠ 没":"? 未対応";}
     sealed class Tag {
         internal int Version=3,Revision=0,Padding=0;
         internal long AudioOffset;

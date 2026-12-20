@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -160,15 +160,17 @@ internal static class BmaxQueueTests {
         Check(ExplorerFiles.Sort(ordered,1,false).Select(e=>e.Name).SequenceEqual(new[]{"C","B","A"})&&ExplorerFiles.Sort(ordered,1,true).Select(e=>e.Name).SequenceEqual(new[]{"A","B","C"}),"Status sorting");
         Check(ExplorerFiles.Sort(ordered,2,false).Select(e=>e.Name).SequenceEqual(new[]{"B","C","A"})&&ExplorerFiles.Sort(ordered,2,true).Select(e=>e.Name).SequenceEqual(new[]{"A","C","B"}),"Date sorting");
         using(var host=new Form{Width=850,Height=650,ShowInTaskbar=false})
-        using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{return true;},delegate{},delegate{})){
-            host.Controls.Add(panel);host.Show();Application.DoEvents();
+        using(var audio=new AudioMiniPlayer())
+        using(var panel=new ExplorerPane(settings,delegate{},delegate{},delegate{return true;},delegate{return true;},delegate{},delegate{},audio)){
+            host.Controls.Add(panel);audio.Dock=DockStyle.Bottom;audio.Height=113;host.Controls.Add(audio);host.Show();Application.DoEvents();
             var list=Descendants(panel).OfType<ListView>().Single();
             WaitUntil(()=>list.Items.Count==0||list.Items.Count==1);
             var find=Descendants(panel).OfType<TextBox>().Single(x=>x.Text=="HLD");
             find.Text="2700x";panel.SaveCurrentView();
             Check(settings.ExplorerLocations[0].NameFilter=="2700x","Edited search persisted");
             Check(Descendants(panel).OfType<Button>().Any(x=>x.Text=="BAT編集"),"BAT edit action exists");
-            Check(Descendants(panel).OfType<AudioMiniPlayer>().Count()==1,"Embedded audio player exists");
+            Check(Descendants(host).OfType<AudioMiniPlayer>().Count()==1&&!Descendants(panel).OfType<AudioMiniPlayer>().Any(),"Player lives outside folding explorer");
+            var repeat=Descendants(audio).OfType<Button>().Single(x=>x.Text=="1回再生");repeat.PerformClick();Check(repeat.Text=="リピート","Repeat mode");repeat.PerformClick();Check(repeat.Text=="1回再生","Single mode");
             Check(list.Columns[0].Width==315&&list.Columns[1].Text.EndsWith("▼"),"First tab controls restored");
             Descendants(panel).OfType<Button>().Single(x=>x.Text=="歌詞").PerformClick();
             Check(list.Columns[0].Width==190&&list.Columns[2].Text.EndsWith("▲"),"Second tab controls restored");
@@ -256,9 +258,10 @@ internal static class BmaxQueueTests {
         var audio=new byte[]{255,251,144,100}.Concat(Enumerable.Range(0,650).Select(x=>(byte)(x%256))).Concat(new byte[128]).ToArray();
         Check(Mp3MapStatus.Next("日本語メモ")=="; 日本語メモ","New planned marker");
         Check(Mp3MapStatus.Next("; 日本語メモ")==": 日本語メモ","Planned to created");
-        Check(Mp3MapStatus.State(": 日本語メモ")==2&&Mp3MapStatus.State(":: 日本語メモ")==3&&Mp3MapStatus.State("☠ 日本語メモ")==4,"Legacy markers retain original meaning");
+        Check(Mp3MapStatus.State(": 日本語メモ")==2&&Mp3MapStatus.State(":: 日本語メモ")==3&&Mp3MapStatus.State("☠ 日本語メモ")==5,"Legacy markers retain original meaning");
         Check(Mp3MapStatus.Next(": 日本語メモ")==":: 日本語メモ","Second marker");
-        Check(Mp3MapStatus.Next(":: 日本語メモ")=="☠ 日本語メモ","Skull marker");
+        Check(Mp3MapStatus.Next(":: 日本語メモ")=="::: 日本語メモ","Completed marker");
+        Check(Mp3MapStatus.Next("::: 日本語メモ")=="☠ 日本語メモ","Skull marker");
         Check(Mp3MapStatus.Next("☠ 日本語メモ")=="日本語メモ","Reset marker only");
         foreach(int version in new[]{3,4}){
             string path=Path.Combine(root,"status-v"+version+".mp3");
@@ -268,11 +271,11 @@ internal static class BmaxQueueTests {
             var comment=RawFrame("COMM",new byte[]{1,106,112,110,255,254,0,0,255,254}.Concat(System.Text.Encoding.Unicode.GetBytes("日本語メモ")).ToArray(),version==4);
             var data=title.Concat(art).Concat(named).Concat(comment).Concat(new byte[100]).ToArray();
             File.WriteAllBytes(path,new byte[]{73,68,51,(byte)version,0,0}.Concat(EncodeSize(data.Length,true)).Concat(data).Concat(audio).ToArray());
-            var expected=new[]{"; 日本語メモ",": 日本語メモ",":: 日本語メモ","☠ 日本語メモ","日本語メモ"};
+            var expected=new[]{"; 日本語メモ",": 日本語メモ",":: 日本語メモ","::: 日本語メモ","☠ 日本語メモ","日本語メモ"};
             for(int i=0;i<expected.Length;i++){
                 Check(Mp3MapStatus.Cycle(path)==expected[i],"Cycle return v"+version);
                 Check(Mp3MapStatus.ReadComment(path)==expected[i],"Cycle persistence v"+version);
-                Check(Mp3MapStatus.ReadState(path)==(i+1)%5,"Saved state");
+                Check(Mp3MapStatus.ReadState(path)==(i+1)%6,"Saved state");
                 Check(AudioAndTail(path).SequenceEqual(audio),"Audio bytes unchanged");
                 Check(File.ReadAllBytes(path).Skip(10).Take(title.Length+art.Length+named.Length).SequenceEqual(title.Concat(art).Concat(named)),"Noncomment frames retained exactly");
             }

@@ -21,6 +21,7 @@ public class Preset {
     public bool PerFile = false;
     public bool Bmax = false;
     public bool NormalizeAudio = false;
+    public bool Cinema = false;
     internal Preset Snapshot(){return (Preset)MemberwiseClone();}
 }
 public class Settings {
@@ -81,7 +82,7 @@ class Launcher : Form {
     Button pin, collapse;
     bool compact, restoreMaximized;
     Size fullSize;
-    readonly Size normalMinimum = new Size(355, 600);
+    readonly Size normalMinimum = new Size(355, 700);
     Preset active;
     bool refreshingFiles;
     bool updating;
@@ -103,6 +104,7 @@ class Launcher : Form {
             audio.Name="音楽オートマキシマイズ (-13 LUFS)";
             audio.Bat=bat;audio.Extensions=AudioNormalizer.Extensions+",folder";audio.Automatic=true;audio.PerFile=false;SaveSettings();
         }catch(Exception ex){startupWarning+=" "+ex.Message;}
+        if(!config.Presets.Any(x=>x.Cinema)){config.Presets.Add(new Preset{Name="Cinema 背景動画プロジェクト生成",Extensions=".mp3",Cinema=true,Automatic=true});SaveSettings();}
         Text = "BAT Launcher";
         BackColor = Bg; ForeColor = Fg; Font = new Font("Yu Gothic UI", 10F);
         MinimumSize = new Size(normalMinimum.Width+Seam,normalMinimum.Height); Size = new Size(config.Width+Seam,config.Height);
@@ -111,7 +113,7 @@ class Launcher : Form {
         if(config.X!=-1 && Screen.AllScreens.Any(s=>s.WorkingArea.IntersectsWith(new Rectangle(config.X,config.Y,80,80)))) {
             StartPosition=FormStartPosition.Manual; Location=new Point(config.X,config.Y);
         } else StartPosition = FormStartPosition.CenterScreen;
-        root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=9,Padding=new Padding(12),BackColor=Bg};
+        root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=10,Padding=new Padding(12),BackColor=Bg};
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,77));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,34));
@@ -121,6 +123,7 @@ class Launcher : Form {
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,65));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
         root.RowStyles.Add(new RowStyle(SizeType.Percent,30));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,113));
         normalHost=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Padding=new Padding(0),Margin=new Padding(0),BackColor=Bg};
         normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,Seam));
@@ -171,7 +174,8 @@ class Launcher : Form {
         var expand=Make("元に戻す",delegate{SetCompact(false);},42);expand.AutoSize=false;expand.Dock=DockStyle.Fill;expand.Margin=new Padding(0);compactRoot.Controls.Add(expand,1,0);
         Controls.Add(compactRoot);BindDrop(normalHost);BindDrop(compactRoot);
         // The explorer has its own drag source. Do not bind its children as Launcher drop targets.
-        explorer=new ExplorerPane(config,SaveSettings,Append,ApproveExplorerChange,ApproveMapStatusChange,SetExplorerBusy,ExplorerChanged);
+        var audio=new AudioMiniPlayer();root.Controls.Add(audio,0,9);
+        explorer=new ExplorerPane(config,SaveSettings,Append,ApproveExplorerChange,ApproveMapStatusChange,SetExplorerBusy,ExplorerChanged,audio);
         explorer.Visible=false;normalHost.Controls.Add(explorer,2,0);
         ResizeEnd+=delegate{if(!compact&&!adjustingLayout&&WindowState==FormWindowState.Normal)RememberExplorerSize();};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
@@ -191,7 +195,7 @@ class Launcher : Form {
             if(value){
                 restoreMaximized=WindowState==FormWindowState.Maximized;
                 if(restoreMaximized)WindowState=FormWindowState.Normal;
-                RememberExplorerSize();explorer.SaveCurrentView();explorer.StopAudio();fullSize=Size;
+                RememberExplorerSize();explorer.SaveCurrentView();fullSize=Size;
                 compact=true;TopMost=true;config.Topmost=true;UpdatePin();
                 normalHost.Visible=false;compactRoot.Visible=true;compactRoot.BringToFront();
                 MinimumSize=System.Drawing.Size.Empty;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
@@ -216,7 +220,7 @@ class Launcher : Form {
     void SetExplorer(bool expanded){
         if(compact||expanded==explorerExpanded)return;
         if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
-        RememberExplorerSize();if(!expanded){explorer.SaveCurrentView();explorer.StopAudio();}adjustingLayout=true;
+        RememberExplorerSize();if(!expanded){explorer.SaveCurrentView();}adjustingLayout=true;
         SuspendLayout();normalHost.SuspendLayout();
         try{
             var area=Screen.FromControl(this).WorkingArea;
@@ -320,7 +324,7 @@ class Launcher : Form {
             buttons.Controls.Clear();
             foreach(var p in visible){
                 Preset item=p;
-                var b=Make(item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):String.IsNullOrEmpty(item.Bat))?"  [未設定]":""),delegate{active=item;UpdateState();},43);
+                var b=Make(item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):item.Cinema?CinemaBase()==null:String.IsNullOrEmpty(item.Bat))?"  [未設定]":""),delegate{active=item;UpdateState();},43);
                 b.AutoSize=false;b.TextAlign=ContentAlignment.MiddleLeft;b.BackColor=active==item?Accent:PanelBg;b.Tag=item;buttons.Controls.Add(b);BindDrop(b);
             }
             SizeButtons();
@@ -341,7 +345,7 @@ class Launcher : Form {
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
         run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
-        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax&&!active.NormalizeAudio;
+        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax&&!active.NormalizeAudio&&!active.Cinema;
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
@@ -387,10 +391,11 @@ class Launcher : Form {
         }
     }
     void WriteLog(string s){if(IsDisposed)return;if(InvokeRequired){try{BeginInvoke(new Action<string>(WriteLog),s);}catch{}return;}if(log.TextLength>45000)log.Text=log.Text.Substring(log.TextLength-30000);log.AppendText("["+DateTime.Now.ToString("HH:mm:ss")+"] "+s+Environment.NewLine);}
-    void EditPreset(Preset p){if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else config.Presets[config.Presets.IndexOf(p)]=n;active=n;
+    Preset CinemaBase(){return config.Presets.FirstOrDefault(x=>!x.Cinema&&x.Name.StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase)&&File.Exists(x.Bat));}
+    void EditPreset(Preset p){if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else config.Presets[config.Presets.IndexOf(p)]=n;active=n;
         if(p!=null&&String.IsNullOrEmpty(p.Bat)&&!String.IsNullOrEmpty(n.Bat)&&(p.Extensions==".wav"||p.Extensions==".mp3")){var other=config.Presets.FirstOrDefault(x=>x!=n&&!x.Bmax&&String.IsNullOrEmpty(x.Bat)&&x.Extensions==(p.Extensions==".wav"?".mp3":".wav"));if(other!=null&&MessageBox.Show(this,"WAV変換とMP3プロジェクト生成に同じBATを登録しますか？","共通BAT",MessageBoxButtons.YesNo)==DialogResult.Yes)other.Bat=n.Bat;}
         SaveSettings();RebuildButtons();UpdateState();}}
-    void DeletePreset(){if(active==null)return;if(active.Bmax||active.NormalizeAudio){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
+    void DeletePreset(){if(active==null)return;if(active.Bmax||active.NormalizeAudio||active.Cinema){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
     static string[] Lines(string s){return (s??"").Replace("\r","").Split('\n').Where(x=>x.Length>0).ToArray();}
     static bool ValidArgument(string s){return s.IndexOfAny(new[]{'"','\r','\n','\0'})<0;}
     async void CheckUpdate(bool interactive){
@@ -416,6 +421,13 @@ class Launcher : Form {
         var inputs=TargetInputs();
         if(inputs.Length==0)return;
         if(active.Bmax){StartBmax(active,inputs);return;}
+        if(active.Cinema){
+            var basePreset=CinemaBase();
+            if(basePreset==null){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成BATを設定してください。");return;}
+            if(inputs.Length!=1||!File.Exists(inputs[0])||!Matches(active,inputs[0]))return;
+            var cinema=active.Snapshot();cinema.Bat=basePreset.Bat;
+            EnqueueJob(cinema,inputs,Path.GetDirectoryName(cinema.Bat),null);return;
+        }
         if(String.IsNullOrWhiteSpace(active.Bat)){EditPreset(active);return;}
         Preset p=active;
         if(!File.Exists(p.Bat)||!(p.Bat.EndsWith(".bat",StringComparison.OrdinalIgnoreCase)||p.Bat.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase))){MessageBox.Show(this,"BAT/CMDのパスを設定し直してください。");return;}
@@ -451,6 +463,8 @@ class Launcher : Form {
                 result=await BmaxClient.Run(state,state.BmaxQueue,delegate(string msg){JobLog(state,msg);},delegate{
                     if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(new Action(PumpJobs));}catch(InvalidOperationException){}
                 });
+            }else if(p.Cinema){
+                await System.Threading.Tasks.Task.Run(()=>CinemaProject.Run(p.Bat,inputs[0],msg=>JobLog(state,msg)));done=1;
             }else if(p.NormalizeAudio){
                 explorer.ClosePreviews(inputs);
                 int code=await System.Threading.Tasks.Task.Run(()=>AudioNormalizer.Run(inputs,msg=>JobLog(state,msg),()=>state.Stop));

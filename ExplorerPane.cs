@@ -206,7 +206,7 @@ internal sealed class ExplorerPane:UserControl {
         SaveCurrentView();current="";selectedTab=n;settings.ExplorerTab=n;
         ApplyTab();RebuildTabs();OpenCurrent();save();
     }
-    internal void StopAudio(){if(audio!=null)audio.Stop();}
+    
     internal void ClosePreviews(string[] affected){
         if(audio!=null&&audio.SourcePath!=null&&(affected==null||affected.Any(p=>JobPaths.Overlap(p,audio.SourcePath))))audio.Stop();
         foreach(var preview in previews.ToArray())
@@ -226,22 +226,21 @@ internal sealed class ExplorerPane:UserControl {
         }
         if(list.IsHandleCreated&&list.Items.Count>0)list.TopItem=top??list.Items[Math.Max(0,Math.Min(view.Index,list.Items.Count-1))];
     }
-    internal ExplorerPane(Settings config,Action persist,Action<IEnumerable<string>> append,Func<string[],bool> canChange,Func<string,bool> canChangeMapStatus,Action<bool> busy,Action<string,string> onChange){
-        settings=config;save=persist;add=append;approve=canChange;approveMapStatus=canChangeMapStatus;workState=busy;changed=onChange;
+    internal ExplorerPane(Settings config,Action persist,Action<IEnumerable<string>> append,Func<string[],bool> canChange,Func<string,bool> canChangeMapStatus,Action<bool> busy,Action<string,string> onChange,AudioMiniPlayer player){
+        settings=config;save=persist;add=append;approve=canChange;approveMapStatus=canChangeMapStatus;workState=busy;changed=onChange;audio=player;
         Dock=DockStyle.Fill;BackColor=Bg;ForeColor=Fg;Font=new Font("Yu Gothic UI",10F);
         if(settings.ExplorerLocations==null)settings.ExplorerLocations=new List<ExplorerLocation>();
         if(settings.ExplorerLocations.Count==0)settings.ExplorerLocations.Add(new ExplorerLocation{Name="ホーム",Path=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)});
         selectedTab=Math.Max(0,Math.Min(settings.ExplorerTab,settings.ExplorerLocations.Count-1));
         var frame=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Padding=new Padding(5),Margin=new Padding(0)};
         frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));frame.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,96));
-        var content=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=new Padding(0)};
+        var content=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=new Padding(0)};
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,38));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,114));
         content.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,43));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,27));
-        content.RowStyles.Add(new RowStyle(SizeType.Absolute,90));
         var nav=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
         foreach(int n in new[]{44,44,44})nav.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,n));
         nav.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));nav.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,54));
@@ -295,7 +294,6 @@ internal sealed class ExplorerPane:UserControl {
         string[] names={"全て","MP3のみ","MP4のみ","フォルダのみ","テキストのみ"};
         for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{filter=n;LocationTab.Filter=n;Render();ScheduleSave();});row.Controls.Add(filters[i],i,0);}
         content.Controls.Add(row,0,4);info.Dock=DockStyle.Fill;info.TextAlign=ContentAlignment.MiddleLeft;info.AutoEllipsis=true;content.Controls.Add(info,0,5);
-        audio=new AudioMiniPlayer();content.Controls.Add(audio,0,6);
         var right=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(3,0,0,0)};
         right.RowStyles.Add(new RowStyle(SizeType.Percent,100));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         tabs.Dock=DockStyle.Fill;tabs.FlowDirection=FlowDirection.TopDown;tabs.WrapContents=false;tabs.AutoScroll=true;
@@ -342,7 +340,7 @@ internal sealed class ExplorerPane:UserControl {
     }
     void Back(){if(back.ContainsKey(LocationTab)&&back[LocationTab].Count>0)LoadFolder(back[LocationTab].Pop());}
     void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
-    static Color MapStatusColor(int state){return state==4?Color.OrangeRed:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;}
+    static Color MapStatusColor(int state){return state==5?Color.OrangeRed:state==4?Color.LimeGreen:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;}
     void Render(){
         for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=i==filter?Accent:PanelBg;
         var view=CaptureView();
@@ -380,7 +378,7 @@ internal sealed class ExplorerPane:UserControl {
     void EditBat(){
         var a=Selection();if(a.Length!=1||!File.Exists(a[0])||!new[]{".bat",".cmd"}.Contains(Path.GetExtension(a[0]),StringComparer.OrdinalIgnoreCase)){Fail(new IOException("BAT/CMDファイルを1件選択してください。"));return;}
         if(!approve(a))return;
-        try{ExplorerFiles.RejectLink(a[0]);var owner=FindForm();ExplorerPreview.EditScript(a[0],owner);}catch(Exception ex){Fail(ex);}
+        try{ExplorerFiles.RejectLink(a[0]);var owner=FindForm();ExplorerPreview.EditScript(a[0],owner,approve);}catch(Exception ex){Fail(ex);}
     }
     void Fail(Exception ex){MessageBox.Show(this,ex.Message,"エクスプローラー",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
     bool Confirm(string text){return MessageBox.Show(this,text,"確認",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;}

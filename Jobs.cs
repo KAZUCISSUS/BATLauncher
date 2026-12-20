@@ -57,7 +57,7 @@ internal static class PresetTargets {
         return ex.Any(x=>x==ext||"."+x==ext||x=="*"+ext);
     }
     internal static Preset[] Visible(IEnumerable<Preset> presets,string[] inputs){
-        return presets.Where(p=>inputs.All(x=>Matches(p,x))).ToArray();
+        return presets.Where(p=>(!p.Cinema||inputs.Length==1)&&inputs.All(x=>Matches(p,x))).ToArray();
     }
 }
 internal static class JobScheduling {

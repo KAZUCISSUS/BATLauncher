@@ -33,8 +33,45 @@ internal sealed class ExplorerPreview : Form {
             Process.Start(new ProcessStartInfo{FileName=settings.ExplorerTextApp,Arguments="\""+path+"\"",UseShellExecute=true});
         }else Process.Start(path);
     }
-    internal static void EditScript(string path,Form owner){
-        Process.Start(new ProcessStartInfo{FileName="notepad.exe",Arguments=AudioNormalizer.Quote(path),UseShellExecute=false});
+    internal static void EditScript(string path,Form owner,Func<string[],bool> approve){
+        using(var editor=new Form{Text=Path.GetFileName(path)+" - BAT編集",Size=new Size(740,570),MinimumSize=new Size(420,300),StartPosition=FormStartPosition.CenterParent,BackColor=Color.FromArgb(21,26,35),ForeColor=Color.White,Font=new Font("Yu Gothic UI",11),TopMost=owner!=null&&owner.TopMost}){
+            byte[] original=File.ReadAllBytes(path);
+            if(original.Length>4*1024*1024)throw new IOException("4 MBを超えるBATは外部アプリで編集してください。");
+            Encoding encoding=new UTF8Encoding(false,true);int bom=0;
+            if(original.Length>=3&&original[0]==239&&original[1]==187&&original[2]==191){encoding=new UTF8Encoding(true,true);bom=3;}
+            else if(original.Length>=2&&original[0]==255&&original[1]==254){encoding=new UnicodeEncoding(false,true,true);bom=2;}
+            else if(original.Length>=2&&original[0]==254&&original[1]==255){encoding=new UnicodeEncoding(true,true,true);bom=2;}
+            string decoded;
+            try{decoded=encoding.GetString(original,bom,original.Length-bom);}
+            catch(DecoderFallbackException){if(bom!=0)throw;encoding=Encoding.GetEncoding(932,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);decoded=encoding.GetString(original);}
+            if(decoded.IndexOf('\0')>=0)throw new IOException("テキストとして読み込めません。");
+            string newline=decoded.Contains("\r\n")?"\r\n":decoded.Contains("\n")?"\n":decoded.Contains("\r")?"\r":"\r\n";
+            var grid=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Padding=new Padding(8)};
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));grid.RowStyles.Add(new RowStyle(SizeType.Absolute,55));
+            var body=new TextBox{Dock=DockStyle.Fill,Multiline=true,AcceptsTab=true,AcceptsReturn=true,WordWrap=false,ScrollBars=ScrollBars.Both,BackColor=Color.FromArgb(32,40,53),ForeColor=Color.White,Font=new Font("Consolas",11),MaxLength=4*1024*1024};
+            body.Text=decoded.Replace("\r\n","\n").Replace("\r","\n").Replace("\n","\r\n");
+            string baseline=body.Text;
+            Func<bool> write=delegate{
+                try{
+                    if(body.Text==baseline)return true;
+                    if(!approve(new[]{path}))return false;
+                    ExplorerFiles.RejectLink(path);
+                    if(!System.Linq.Enumerable.SequenceEqual(original,File.ReadAllBytes(path)))throw new IOException("外部で変更されています。再度開き直してください。");
+                    var raw=encoding.GetBytes(body.Text.Replace("\r\n","\n").Replace("\r","\n").Replace("\n",newline));
+                    var bytes=new byte[bom+raw.Length];if(bom>0)Array.Copy(original,bytes,bom);Array.Copy(raw,0,bytes,bom,raw.Length);
+                    string tmp=Path.Combine(Path.GetDirectoryName(path),".BATLauncher-edit-"+Guid.NewGuid().ToString("N")+".tmp");
+                    try{File.WriteAllBytes(tmp,bytes);if(!System.Linq.Enumerable.SequenceEqual(original,File.ReadAllBytes(path)))throw new IOException("保存直前に外部変更がありました。");File.Replace(tmp,path,null);}
+                    finally{if(File.Exists(tmp))File.Delete(tmp);}
+                    original=bytes;baseline=body.Text;return true;
+                }catch(Exception e){MessageBox.Show(editor,e.Message,"BAT編集");return false;}
+            };
+            var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};
+            Action<string,Action> add=delegate(string label,Action cb){var b=new Button{Text=label,AutoSize=true,Height=38,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(32,40,53),ForeColor=Color.White};b.Click+=delegate{cb();};bar.Controls.Add(b);};
+            add("保存",delegate{write();});add("選択範囲コピー",delegate{if(body.SelectionLength>0)Clipboard.SetText(body.SelectedText);});add("全文コピー",delegate{if(body.TextLength>0)Clipboard.SetText(body.Text);});add("← 戻る",editor.Close);
+            body.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.Control&&e.KeyCode==Keys.S){e.SuppressKeyPress=true;write();}};
+            editor.FormClosing+=delegate(object sender,FormClosingEventArgs e){if(body.Text==baseline)return;var answer=MessageBox.Show(editor,"変更内容を保存しますか？","BAT編集",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);if(answer==DialogResult.Cancel||(answer==DialogResult.Yes&&!write()))e.Cancel=true;};
+            grid.Controls.Add(body,0,0);grid.Controls.Add(bar,0,1);editor.Controls.Add(grid);editor.ShowDialog(owner);
+        }
     }
     void SetTextApp(){using(var d=new OpenFileDialog{Title="テキスト閲覧に使用するアプリ（EXE）",Filter="アプリ (*.exe)|*.exe",CheckFileExists=true})if(d.ShowDialog(this)==DialogResult.OK){settings.ExplorerTextApp=d.FileName;save();}}
     internal static string ReadText(string path){
@@ -88,7 +125,7 @@ internal sealed class AudioMiniPlayer:UserControl {
     readonly Label title=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,Text="音楽プレイヤー"};
     readonly TrackBar seek=new TrackBar{Dock=DockStyle.Fill,Minimum=0,Maximum=1000,TickStyle=TickStyle.None,Enabled=false,AutoSize=false};
     string source,temp;
-    bool ready,closed;
+    bool ready,closed,repeat;
     int generation;
     System.Threading.CancellationTokenSource pending;
     internal string SourcePath{get{return source;}}
@@ -97,16 +134,17 @@ internal sealed class AudioMiniPlayer:UserControl {
         var grid=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,ColumnCount=1,Margin=new Padding(0)};
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute,24));grid.RowStyles.Add(new RowStyle(SizeType.Absolute,23));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         grid.Controls.Add(title,0,0);grid.Controls.Add(seek,0,1);
-        var bar=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(0)};
+        var bar=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true,Margin=new Padding(0)};
         bar.Controls.Add(Button("▶",delegate{if(ready)media.Play();else if(source!=null)Open(source);}));
         bar.Controls.Add(Button("Ⅱ",delegate{if(ready)media.Pause();}));
         bar.Controls.Add(Button("■ 停止",Stop));
+        var repeatButton=Button("1回再生",delegate{});repeatButton.Click+=delegate{repeat=!repeat;repeatButton.Text=repeat?"リピート":"1回再生";repeatButton.BackColor=repeat?Color.FromArgb(47,121,190):Color.FromArgb(32,40,53);};bar.Controls.Add(repeatButton);
         var volume=new TrackBar{Minimum=0,Maximum=100,Value=65,Width=85,TickStyle=TickStyle.None,AutoSize=false,Height=30};
         volume.Scroll+=delegate{media.Volume=volume.Value/100.0;};media.Volume=.65;bar.Controls.Add(volume);
         grid.Controls.Add(bar,0,2);Controls.Add(grid);
         seek.Scroll+=delegate{if(ready&&media.NaturalDuration.HasTimeSpan)media.Position=TimeSpan.FromTicks(media.NaturalDuration.TimeSpan.Ticks*seek.Value/1000);};
         media.MediaOpened+=delegate{ready=true;seek.Enabled=media.NaturalDuration.HasTimeSpan;};
-        media.MediaEnded+=delegate{try{media.Stop();}catch{}};
+        media.MediaEnded+=delegate{try{if(repeat&&ready&&source!=null){media.Position=TimeSpan.Zero;media.Play();}else{media.Stop();seek.Value=0;}}catch{}};
         media.MediaFailed+=delegate{ready=false;seek.Enabled=false;title.Text="再生不可: "+(source==null?"":Path.GetFileName(source));};
         tick.Tick+=delegate{if(!ready||source==null||!media.NaturalDuration.HasTimeSpan)return;try{var duration=media.NaturalDuration.TimeSpan;var pos=media.Position;seek.Value=Math.Max(0,Math.Min(1000,(int)(1000*pos.TotalSeconds/Math.Max(.001,duration.TotalSeconds))));title.Text=pos.ToString(@"mm\:ss")+" / "+duration.ToString(@"mm\:ss")+"   "+Path.GetFileName(source);}catch{}};
         tick.Start();Disposed+=delegate{closed=true;Stop();tick.Dispose();};
