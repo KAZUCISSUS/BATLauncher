@@ -817,8 +817,6 @@ async def generate(page, source, item, output, timeout):
 
 EDGE_CHANNEL = "remote-debugging://msedge"
 EDGE_CONNECT_TIMEOUT = 30000
-EDGE_RETRY_TIMEOUT = 20000
-EDGE_CONNECT_RETRY_DELAY = 1
 
 
 class EdgeConnectionError(RuntimeError):
@@ -962,24 +960,171 @@ async def diagnose_edge(error):
     return result.get("status") == "ok" and result.get("count",0) > 0
 
 
-async def connect_existing_edge(pw, endpoint, probe):
+# A private loopback relay replaces only browser-wide automatic attachment with
+# explicit attachments to the existing BeatSage tabs. All page commands/events
+# still use the actual Chromium CDP and Playwright's normal locator/download API.
+EDGE_TARGET_RELAY_JS = r"""
+const path = require('path');
+const crypto = require('crypto');
+const cli = process.argv[1], endpoint = process.argv[2], required = Number(process.argv[3]);
+const {ws: WS, wsServer: Server} = require(path.join(path.dirname(cli),'lib','utilsBundle.js'));
+const secret = crypto.randomBytes(24).toString('hex');
+const server = new Server({host:'127.0.0.1',port:0,path:'/'+secret});
+let client, upstream, sequence=0, stopping=false;
+const pending = new Map(), allowed = new Set(), sessions = new Set();
+const rootBrowserSessions = new Set();
+function stop() {
+  if(stopping)return; stopping=true;
+  if(upstream)upstream.terminate();
+  if(client)client.terminate();
+  server.close();
+  setTimeout(()=>process.exit(0),100);
+}
+process.stdin.resume();
+process.stdin.on('end',stop);
+process.stdin.on('error',stop);
+server.on('error',stop);
+server.on('listening',()=>console.log('ws://127.0.0.1:'+server.address().port+'/'+secret));
+function sendClient(m){if(client&&client.readyState===WS.OPEN)client.send(JSON.stringify(m));}
+function request(method,params,sessionId,timeout=15000){
+  return new Promise((resolve,reject)=>{
+    const id=++sequence;
+    const timer=setTimeout(()=>{pending.delete(id);reject(new Error(method+' timeout'));},timeout);
+    pending.set(id,{resolve,reject,timer,method});
+    try{upstream.send(JSON.stringify({id,method,params,sessionId}));}
+    catch(e){clearTimeout(timer);pending.delete(id);reject(e);}
+  });
+}
+function onUpstream(data){
+  let m;try{m=JSON.parse(data.toString());}catch{return;}
+  if(m.id!==undefined){
+    const p=pending.get(m.id);
+    if(!p)return;
+    pending.delete(m.id);clearTimeout(p.timer);
+    if(m.error)p.reject(new Error(p.method+': '+String(m.error.message||m.error.code)));
+    else p.resolve(m.result||{});
+    return;
+  }
+  if(m.method==='Target.attachedToTarget'){
+    const t=m.params.targetInfo, sid=m.params.sessionId;
+    if(!m.sessionId&&!allowed.has(t.targetId))return;
+    if(m.sessionId&&!sessions.has(m.sessionId)&&!rootBrowserSessions.has(m.sessionId))return;
+    sessions.add(sid);
+  }else if(m.method==='Target.detachedFromTarget'){
+    if(!sessions.has(m.params.sessionId)&&!rootBrowserSessions.has(m.params.sessionId))return;
+    sessions.delete(m.params.sessionId);rootBrowserSessions.delete(m.params.sessionId);
+  }else if(m.sessionId&&!sessions.has(m.sessionId)&&!rootBrowserSessions.has(m.sessionId))return;
+  else if(!m.sessionId&&m.method&&m.method.startsWith('Target.')&&m.params?.targetInfo&&!allowed.has(m.params.targetInfo.targetId))return;
+  sendClient(m);
+}
+let attachPromise;
+async function attachSelected(){
+  const list=await request('Target.getTargets',{});
+  const pages=(list.targetInfos||[]).filter(t=>t.type==='page'&&String(t.url||'').startsWith('https://beatsage.com/'));
+  if(pages.length!==required)throw new Error('BeatSage target count '+pages.length+'; expected '+required);
+  pages.forEach(t=>allowed.add(t.targetId));
+  // Explicit flatten attach does not freeze any target waiting for a debugger.
+  await Promise.all(pages.map(async t=>{
+    const a=await request('Target.attachToTarget',{targetId:t.targetId,flatten:true});
+    if(!a.sessionId||!sessions.has(a.sessionId))throw new Error('Missing target attachment event');
+  }));
+}
+async function handle(m){
+  const method=m.method,params=m.params||{},sid=m.sessionId;
+  if(['Browser.close','Target.closeTarget','Target.createTarget','Target.createBrowserContext','Target.disposeBrowserContext'].includes(method))
+    throw new Error('BMAX relay forbids opening or closing browser targets');
+  if(sid&&!sessions.has(sid)&&!rootBrowserSessions.has(sid))throw new Error('Unselected target session');
+  if(!sid&&method==='Target.setAutoAttach'){
+    if(!params.autoAttach)throw new Error('Unexpected disable auto attach');
+    await (attachPromise||(attachPromise=attachSelected()));
+    return {};
+  }
+  if(!sid&&method==='Target.getTargets'){
+    const r=await request(method,params);
+    return {targetInfos:(r.targetInfos||[]).filter(t=>allowed.has(t.targetId))};
+  }
+  if(method==='Target.attachToTarget'&&!allowed.has(params.targetId))throw new Error('Unselected target');
+  const result=await request(method,params,sid,method==='Runtime.evaluate'||method==='Runtime.callFunctionOn'?60000:30000);
+  if(method==='Target.attachToBrowserTarget'&&result.sessionId)rootBrowserSessions.add(result.sessionId);
+  return result;
+}
+server.on('connection',socket=>{
+  if(client){socket.close(1008,'busy');return;}
+  client=socket;
+  upstream=new WS(endpoint);
+  const ready=new Promise((resolve,reject)=>{
+    upstream.once('open',resolve);upstream.once('error',reject);
+  });
+  upstream.on('message',onUpstream);
+  upstream.on('close',stop);
+  client.on('close',stop);client.on('error',stop);
+  client.on('message',async raw=>{
+    let m;try{m=JSON.parse(raw.toString());await ready;const result=await handle(m);sendClient({id:m.id,result,sessionId:m.sessionId});}
+    catch(e){if(m&&m.id!==undefined)sendClient({id:m.id,sessionId:m.sessionId,error:{code:-32000,message:String(e.message||e)}});}
+  });
+  ready.catch(stop);
+});
+"""
+
+
+async def stop_target_relay(process):
+    if process is None:
+        return
+    if process.stdin:
+        process.stdin.close()
+    try:
+        await asyncio.wait_for(process.wait(), timeout=3)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+
+
+async def connect_selected_targets(pw, error, probe, slots):
+    endpoint = diagnostic_ws_endpoint(error)
+    if not endpoint:
+        raise EdgeConnectionError("既存EdgeのローカルWebSocketを特定できません")
+    from playwright._impl._driver import compute_driver_executable
+    node, cli = compute_driver_executable()
+    process = await asyncio.create_subprocess_exec(
+        node, "-e", EDGE_TARGET_RELAY_JS, cli, endpoint, str(slots),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)
+    )
+    try:
+        line = await asyncio.wait_for(process.stdout.readline(), timeout=8)
+        relay = line.decode("ascii").strip()
+        if not re.fullmatch(r"ws://127\.0\.0\.1:\d{1,5}/[0-9a-f]{48}", relay):
+            raise EdgeConnectionError("BeatSage限定接続の中継を起動できません")
+        print(f"BeatSage限定接続: 既存{slots}画面へ直接接続（その他のページを初期化しません）", flush=True)
+        browser = await pw.chromium.connect_over_cdp(relay, no_defaults=probe, is_local=True, timeout=25000)
+        browser._bmax_relay = process
+        return browser
+    except BaseException:
+        await stop_target_relay(process)
+        raise
+
+
+async def connect_existing_edge(pw, endpoint, probe, slots):
     print("既存Edge接続確認（最大30秒） / Edgeに接続許可が表示された場合は確認してください", flush=True)
     try:
         return await pw.chromium.connect_over_cdp(endpoint, no_defaults=probe, is_local=True, timeout=EDGE_CONNECT_TIMEOUT)
     except Exception as exc:
         if not edge_timeout(exc):
             raise EdgeConnectionError(str(exc)) from exc
-        # Do not repeat the same long timeout blindly. Identify the stage and
-        # unresponsive tab(s); retry once only when every inspected page answers.
-        healthy = await diagnose_edge(exc)
-        if not healthy:
-            raise EdgeConnectionError(str(exc)) from exc
-        print("CDPと各ページは応答しています。Playwright接続を1回だけ再確認（最大20秒）", flush=True)
-        await asyncio.sleep(EDGE_CONNECT_RETRY_DELAY)
-        try:
-            return await pw.chromium.connect_over_cdp(endpoint, no_defaults=probe, is_local=True, timeout=EDGE_RETRY_TIMEOUT)
-        except Exception as retry:
-            raise EdgeConnectionError(str(retry)) from retry
+        # The browser-level websocket is reachable but whole-browser attach
+        # may hang on auto-attach or an unrelated page. Try only the selected
+        # existing BeatSage targets; never retry an explicit permission denial.
+        if diagnostic_ws_endpoint(exc):
+            try:
+                print("全タブ初期化を避け、BeatSage限定接続へ切り替えます。", flush=True)
+                return await connect_selected_targets(pw, exc, probe, slots)
+            except Exception as retry:
+                print("BeatSage限定接続失敗: " + str(retry), flush=True)
+                await diagnose_edge(exc)
+                raise EdgeConnectionError("BeatSage限定接続: " + str(retry)) from retry
+        await diagnose_edge(exc)
+        raise EdgeConnectionError(str(exc)) from exc
 
 
 def local_endpoint(config):
@@ -996,7 +1141,7 @@ async def browser_pages(pw, config, probe=False):
     endpoint = local_endpoint(config)
     print("既存Edgeへ接続: " + endpoint, flush=True)
     if endpoint == EDGE_CHANNEL:
-        browser = await connect_existing_edge(pw, endpoint, probe)
+        browser = await connect_existing_edge(pw, endpoint, probe, config["slots"])
     else:
         try:
             browser = await pw.chromium.connect_over_cdp(
@@ -1007,9 +1152,9 @@ async def browser_pages(pw, config, probe=False):
             # Only the known local default port is eligible for channel fallback.
             if endpoint in ("http://127.0.0.1:9222", "http://localhost:9222") and ("404" in str(exc) or edge_timeout(exc)):
                 print("従来のHTTP照会に失敗: 既存Edgeのチャンネル接続へ切り替えます", flush=True)
-                browser = await connect_existing_edge(pw, EDGE_CHANNEL, probe)
+                browser = await connect_existing_edge(pw, EDGE_CHANNEL, probe, config["slots"])
             elif edge_timeout(exc):
-                browser = await connect_existing_edge(pw, endpoint, probe)
+                browser = await connect_existing_edge(pw, endpoint, probe, config["slots"])
             else:
                 raise EdgeConnectionError(str(exc)) from exc
     pages = [p for c in browser.contexts for p in c.pages if p.url.startswith(URL)]
@@ -1018,6 +1163,7 @@ async def browser_pages(pw, config, probe=False):
     if count != required:
         if not probe:
             await restore_download_behavior(browser)
+        await stop_target_relay(getattr(browser,"_bmax_relay",None))
         raise RuntimeError(
             f"既存BeatSage画面は {count} 件です。必要数は {required} 件。"
             "対象を一意にできないため停止します（新規ウィンドウ起動なし）"
@@ -1153,10 +1299,13 @@ async def run_agent(probe=False):
                     task.cancel()
                 await asyncio.gather(beat, *workers, return_exceptions=True)
         finally:
-            if owned:
-                await browser.close()
-            elif not probe:
-                await restore_download_behavior(browser)
+            try:
+                if owned:
+                    await browser.close()
+                elif not probe:
+                    await restore_download_behavior(browser)
+            finally:
+                await stop_target_relay(getattr(browser,"_bmax_relay",None))
 
 
 def setup():

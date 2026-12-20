@@ -198,15 +198,16 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import patch
         from playwright.async_api import TimeoutError
         pw, browser = self.mock_browser()
-        pw.chromium.connect_over_cdp.side_effect = [RuntimeError("Unexpected status 404"), TimeoutError("ws connected, handshake timed out"), browser]
-        with patch.object(agent,"EDGE_CONNECT_RETRY_DELAY",0), patch.object(agent,"diagnose_edge",return_value=True):
+        pw.chromium.connect_over_cdp.side_effect = [RuntimeError("Unexpected status 404"), TimeoutError("ws://localhost:9222/devtools/browser/test ws connected, handshake timed out")]
+        with patch.object(agent,"diagnose_edge",return_value=True), patch.object(agent,"connect_selected_targets",return_value=browser) as relay:
             b, pages, owned = await agent.browser_pages(pw, {"slots":8,"cdp_endpoint":"http://127.0.0.1:9222"})
         self.assertIs(b,browser)
         self.assertEqual(len(pages),8)
         self.assertFalse(owned)
         self.assertEqual([c.args[0] for c in pw.chromium.connect_over_cdp.await_args_list],
-                         ["http://127.0.0.1:9222",agent.EDGE_CHANNEL,agent.EDGE_CHANNEL])
-        self.assertEqual([c.kwargs["timeout"] for c in pw.chromium.connect_over_cdp.await_args_list],[15000,30000,20000])
+                         ["http://127.0.0.1:9222",agent.EDGE_CHANNEL])
+        self.assertEqual([c.kwargs["timeout"] for c in pw.chromium.connect_over_cdp.await_args_list],[15000,30000])
+        relay.assert_awaited_once()
         pw.chromium.launch.assert_not_awaited()
 
     async def test_channel_timeout_exhausted(self):
@@ -214,7 +215,7 @@ class ExistingEdgeTests(unittest.IsolatedAsyncioTestCase):
         from playwright.async_api import TimeoutError
         pw, _ = self.mock_browser()
         pw.chromium.connect_over_cdp.side_effect = TimeoutError("ws connected, handshake timed out")
-        with patch.object(agent,"EDGE_CONNECT_RETRY_DELAY",0), patch.object(agent,"diagnose_edge",return_value=False) as diagnostic:
+        with patch.object(agent,"diagnose_edge",return_value=False) as diagnostic:
             with self.assertRaises(agent.EdgeConnectionError):
                 await agent.browser_pages(pw, {"slots":8}, probe=True)
         self.assertEqual(pw.chromium.connect_over_cdp.await_count,1)

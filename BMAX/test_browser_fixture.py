@@ -28,23 +28,38 @@ async def test_existing_browser_download(p, root, data, output):
             if process.returncode is not None:
                 raise RuntimeError("CDP fixture browser exited")
             await asyncio.sleep(.1)
-        port = port_file.read_text().splitlines()[0]
+        port, token = port_file.read_text().splitlines()[:2]
         b = await p.chromium.connect_over_cdp(
             f"http://127.0.0.1:{port}", no_defaults=False, is_local=True
         )
         try:
-            page = b.contexts[0].pages[0]
-            await page.set_content('<a id="zip" download="sample.zip" href="data:application/zip;base64,' + data + '">ZIP</a>')
-            item = root / "existing-cdp"
-            item.mkdir()
-            async with page.expect_download(timeout=15000) as waiting:
-                await page.locator("#zip").click()
-            download = await waiting.value
-            await agent.store_download(download, item, output)
-            final = Path((item / "result.txt").read_text(encoding="utf-8").splitlines()[1])
-            assert (final / "Info.dat").is_file()
-            assert (item / "sample.zip").is_file()
-            print("Existing CDP browser ZIP capture and archive extraction: PASS")
+            # Keep the unrelated about:blank page untouched. Set up the
+            # BeatSage URL via an offline intercepted response, not the live site.
+            original = b.contexts[0].pages[0]
+            page = await b.contexts[0].new_page()
+            html = '<a id="zip" download="sample.zip" href="data:application/zip;base64,' + data + '">ZIP</a>'
+            await page.route("https://beatsage.com/**", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
+            await page.goto("https://beatsage.com/")
+            relay = await agent.connect_selected_targets(p, f"ws://127.0.0.1:{port}{token}", False, 1)
+            try:
+                assert len(relay.contexts[0].pages) == 1
+                selected = relay.contexts[0].pages[0]
+                assert selected.url == "https://beatsage.com/"
+                assert await selected.locator("#zip").count() == 1
+                item = root / "existing-cdp"
+                item.mkdir()
+                async with selected.expect_download(timeout=15000) as waiting:
+                    await selected.locator("#zip").click()
+                download = await waiting.value
+                await agent.store_download(download, item, output)
+                final = Path((item / "result.txt").read_text(encoding="utf-8").splitlines()[1])
+                assert (final / "Info.dat").is_file()
+                assert (item / "sample.zip").is_file()
+                await agent.restore_download_behavior(relay)
+            finally:
+                await agent.stop_target_relay(relay._bmax_relay)
+            assert not original.is_closed() and not page.is_closed()
+            print("Selected existing CDP targets only, ZIP capture, archive extraction and browser preserved: PASS")
         finally:
             await agent.restore_download_behavior(b)
             # Close only this disposable subprocess cleanly; the production
