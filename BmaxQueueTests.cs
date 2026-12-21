@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -26,6 +26,8 @@ internal static class BmaxQueueTests {
             Console.WriteLine("BMAX queue: one MP3 copy per song, eight attempts per song: PASS");
             TestMapAppearance(root);
             TestBasInitial(root);
+            TestBasInitialParity(root);
+            TestBasExpert(root);
             TestVrKeyboard(root);
             TestTargets(root);
             TestScheduling(root);
@@ -51,7 +53,86 @@ internal static class BmaxQueueTests {
         var m=MapAppearance.Open(expert);
         Check(m!=null&&m.Njs==12&&m.Stage=="BillieEnvironment","Embedded BAS1 run: NJS/env");
         Check(Directory.GetFiles(folder,"Info.dat.backup-*").Length==1,"BAS1 saved backup");
-        Console.WriteLine("BAS1 embedded direct PowerShell execution: PASS");
+        Console.WriteLine("BAS1 native C# execution: PASS");
+    }
+
+    static Dictionary<string,object> TestNote(double t,int type,int lane,int layer,int dir){
+        return new Dictionary<string,object>{{"_time",t},{"_type",type},{"_lineIndex",lane},{"_lineLayer",layer},{"_cutDirection",dir}};
+    }
+    static string Canonical(object v){
+        var d=v as Dictionary<string,object>;if(d!=null)return "{"+String.Join(",",d.Keys.OrderBy(x=>x,StringComparer.Ordinal).Select(k=>BasInitial.Json().Serialize(k)+":"+Canonical(d[k])))+"}";
+        var a=v as object[];if(a!=null)return "["+String.Join(",",a.Select(Canonical))+"]";
+        if(v==null||v is string||v is bool)return BasInitial.Json().Serialize(v);
+        return Convert.ToDecimal(v,System.Globalization.CultureInfo.InvariantCulture).ToString("G29",System.Globalization.CultureInfo.InvariantCulture);
+    }
+    static void TestBasInitialParity(string root){
+        var parent=Path.Combine(root,"bas-native-eight");var legacy=Path.Combine(root,"bas-reference-eight");Directory.CreateDirectory(parent);Directory.CreateDirectory(legacy);
+        var notes=new List<object>();
+        for(int i=0;i<160;i++){
+            double t=i*.5;notes.Add(TestNote(t,i%2,i%4,i%3,i%9));
+            if(i%11==0)notes.Add(TestNote(t,1-i%2,(i+1)%4,0,1));
+            if(i%17==0)notes.Add(TestNote(t+.125,i%2,i%2==0?0:3,0,5));
+            if(i%23==0)notes.Add(TestNote(t, i%2,(i+2)%4,1,4));
+        }
+        string map=BasInitial.Json().Serialize(new Dictionary<string,object>{{"_version","2.0.0"},{"_notes",notes.ToArray()},{"_obstacles",new object[0]},{"_events",new[]{new Dictionary<string,object>{{"_time",0},{"_type",0},{"_value",1}}}},{"_customData",new Dictionary<string,object>{{"_bookmarks",new[]{new Dictionary<string,object>{{"_time",1},{"_name","keep"}}}},{"test","保存"}}}});
+        string info="{\"_version\":\"2.0.0\",\"_beatsPerMinute\":120,\"_environmentName\":\"OriginsEnvironment\",\"_difficultyBeatmapSets\":[{\"_beatmapCharacteristicName\":\"Standard\",\"_difficultyBeatmaps\":[{\"_difficulty\":\"Expert\",\"_beatmapFilename\":\"Expert.dat\",\"_noteJumpMovementSpeed\":18},{\"_difficulty\":\"Normal\",\"_beatmapFilename\":\"Normal.dat\",\"_noteJumpMovementSpeed\":16}]}]}";
+        for(int i=0;i<8;i++)foreach(var p in new[]{parent,legacy}){string dir=Path.Combine(p,"map "+i);Directory.CreateDirectory(dir);File.WriteAllText(Path.Combine(dir,"Info.dat"),info);File.WriteAllText(Path.Combine(dir,"Expert.dat"),map);File.WriteAllText(Path.Combine(dir,"Normal.dat"),map);}
+        var watch=Stopwatch.StartNew();BasInitial.RunLegacy(legacy,2,delegate{});double old=watch.Elapsed.TotalMilliseconds;
+        watch.Restart();int count=BasInitial.RunBatch(new[]{parent,Path.Combine(parent,"map 0")},2,delegate{},()=>false,null);double fast=watch.Elapsed.TotalMilliseconds;
+        Check(count==8,"C# BAS1 de-duplicates parent + selected folder");
+        for(int i=0;i<8;i++){
+            string a=Path.Combine(parent,"map "+i),b=Path.Combine(legacy,"map "+i);
+            foreach(string file in new[]{"Info.dat","Expert.dat"}){string actual=Canonical(BasInitial.Json().DeserializeObject(File.ReadAllText(Path.Combine(a,file)))),expected=Canonical(BasInitial.Json().DeserializeObject(File.ReadAllText(Path.Combine(b,file))));if(actual!=expected){int k=0;while(k<actual.Length&&k<expected.Length&&actual[k]==expected[k])k++;Console.WriteLine("Mismatch "+file+" at "+k+": actual="+actual.Substring(Math.Max(0,k-50),Math.Min(150,actual.Length-Math.Max(0,k-50)))+" expected="+expected.Substring(Math.Max(0,k-50),Math.Min(150,expected.Length-Math.Max(0,k-50))));}Check(actual==expected,"BAS1 full semantic parity "+file);}
+            Check(File.ReadAllText(Path.Combine(a,"Normal.dat"))==map,"Normal backup unmodified");
+        }
+        Console.WriteLine("BAS1 PARITY 8 maps PASS: legacy="+old.ToString("F0")+" ms C#="+fast.ToString("F0")+" ms");
+    }
+    static void TestBasExpert(string root){
+        string home=Path.Combine(root,"bas-ai");Directory.CreateDirectory(home);
+        string model=Path.Combine(home,BasExpert.ModelName),modelText="{\"version\":1,\"approvedPairs\":3,\"kept\":1,\"dropped\":1,\"pairs\":{},\"features\":{}}";
+        File.WriteAllText(model,modelText);
+        string folder=Path.Combine(root,"bas-expert-fixture");Directory.CreateDirectory(folder);
+        string info="{\"_version\":\"2.0.0\",\"_songName\":\"Test\",\"_songSubName\":\"\",\"_songAuthorName\":\"Artist\",\"_levelAuthorName\":\"Mapper\",\"_beatsPerMinute\":120,\"_songFilename\":\"song.ogg\",\"_environmentName\":\"OriginsEnvironment\",\"_difficultyBeatmapSets\":[{\"_beatmapCharacteristicName\":\"Standard\",\"_difficultyBeatmaps\":[{\"_difficulty\":\"ExpertPlus\",\"_difficultyRank\":9,\"_beatmapFilename\":\"ExpertPlus.dat\",\"_noteJumpMovementSpeed\":12,\"_noteJumpStartBeatOffset\":0}]}]}";
+        File.WriteAllText(Path.Combine(folder,"Info.dat"),info);
+        var notes=Enumerable.Range(0,32).Select(i=>(object)TestNote(i*.5,i%2,i%2==0?1:2,0,(i/2)%2)).ToArray();
+        string data=BasInitial.Json().Serialize(new Dictionary<string,object>{{"_version","2.0.0"},{"_notes",notes},{"_events",new object[0]},{"_obstacles",new object[0]},{"_customData",new Dictionary<string,object>()}});
+        File.WriteAllText(Path.Combine(folder,"ExpertPlus.dat"),data);
+        string source=Path.Combine(home,"fixture.bat");
+        File.WriteAllText(source,@"# === BAS_DIRECTION_PS_BEGIN ===
+function Select-BASGlobalAction {
+    if ($env:BAS_INTERNAL_STABILIZE -eq '1') { $global:backupAction='Keep'; return }
+    if ($env:BAS_MODE -eq 'RESTORE_FROM_BACKUPS') { $global:backupAction='Restore'; return }
+    throw 'Interactive prompt must be bypassed'
+}
+Select-BASGlobalAction
+if ($env:BAS_THIN_MODE -eq 'AI') {
+    $model=Get-Content -LiteralPath (Join-Path $env:BAS_HOME 'BAS_LearnedModel_v1.json') -Raw | ConvertFrom-Json
+    if ($model.approvedPairs -ne 3) { exit 31 }
+    Write-Host 'FIXTURE AI read'
+}
+if ($global:backupAction -eq 'Score') { exit 20 }
+if ($env:BAS_STABLE_PASS -eq '1') { Add-Type -TypeDefinition 'public class BASFixtureType {}'; exit 12 }
+if ($null -eq ('BASFixtureType' -as [type])) { throw 'restarted process' }
+if ($env:BAS_STABLE_PASS -eq '2') { exit 10 }
+Write-Host 'FIXTURE stable'
+exit 0
+# === BAS_DIRECTION_PS_END ===
+# === BAS_LIGHTING_PS_BEGIN ===
+Write-Host 'FIXTURE lighting'
+exit 0
+# === BAS_LIGHTING_PS_END ===
+",new System.Text.UTF8Encoding(true));
+        var p=new Preset{NativeExpert=true,Bat=source,ExpertHome=home,ExpertMode="MIN",ExpertAction="Keep",ExpertTheme="SKIP"};
+        var output=new List<string>();Action<string> log=x=>{lock(output){output.Add(x);Console.WriteLine(x);}};
+        int rc=BasExpert.Run(p,new[]{folder},log,()=>false);
+        Check(rc==0,"BAS2 FullStable runner returned "+rc);
+        Check(output.Any(x=>x.Contains("FullStable Pass 3"))&&output.Contains("FIXTURE stable"),"BAS2 reused host for additional pass");
+        p.ExpertMode="AI";p.ExpertAction="Score";rc=BasExpert.Run(p,new[]{folder},log,()=>false);
+        Check(rc==0&&output.Contains("FIXTURE AI read"),"BAS2 existing AI model accepted for score mode "+rc);
+        Check(File.ReadAllText(model)==modelText,"Existing AI model preserved");
+        p.ExpertAction="LightingOnly";p.ExpertTheme="RESTORE";rc=BasExpert.Run(p,new[]{folder},log,()=>false);
+        Check(rc==0&&output.Contains("FIXTURE lighting"),"BAS2 lighting restore path");
+        Console.WriteLine("BAS2 same-process FullStable / existing AI model / lighting restoration: PASS");
     }
     static void TestMapAppearance(string root){
         string folder=Path.Combine(root,"map-appearance");Directory.CreateDirectory(folder);

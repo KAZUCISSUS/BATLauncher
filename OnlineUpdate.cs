@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -12,7 +12,7 @@ internal sealed class ReleaseInfo {
 }
 
 internal static class OnlineUpdate {
-    internal const string CurrentVersion = "1.5.1";
+    internal const string CurrentVersion = "1.5.2";
     const string BaseUrl = "https://github.com/KAZUCISSUS/BATLauncher/releases/";
     internal static bool IsNewer(ReleaseInfo release) { return release.Version > new Version(CurrentVersion); }
 

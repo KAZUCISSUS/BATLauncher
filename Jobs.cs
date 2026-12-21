@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -50,7 +50,7 @@ internal static class JobPaths {
 }
 internal static class PresetTargets {
     internal static bool IsAviProject(Preset p){
-        return !p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.NativeInitial&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
+        return !p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.NativeInitial&&!p.NativeExpert&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
     }
     internal static bool IsProjectImage(string f){
         return !Directory.Exists(f)&&new[]{".png",".jpg",".jpeg"}.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase);
@@ -94,13 +94,14 @@ internal static class JobScheduling {
                 if(!JobPaths.Overlap(song,target))continue;
                 // The supplied Expert BAT enumerates map directories, not
                 // loose MP3s directly in a non-map parent folder.
-                bool expert=String.Equals(Path.GetFileName(local.Preset.Bat),"2. Expert 生成・方向修正・採点・ライティング.bat",StringComparison.OrdinalIgnoreCase);
+                bool expert=local.Preset.NativeExpert||String.Equals(Path.GetFileName(local.Preset.Bat),"2. Expert 生成・方向修正・採点・ライティング.bat",StringComparison.OrdinalIgnoreCase);
                 bool looseAudio=expert&&Directory.Exists(target)&&!File.Exists(Path.Combine(target,"Info.dat"))&&
                     String.Equals(Path.GetDirectoryName(Path.GetFullPath(song)),Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar),StringComparison.OrdinalIgnoreCase);
                 if(!looseAudio)return "音源転送前の対象重複: "+song;
             }
             return null;
         }
+        if(a.Preset.NativeExpert&&b.Preset.NativeExpert)return "BAS2共有学習データ";
         if(JobPaths.Overlap(a.Preset.Bat,b.Preset.Bat))return "同一BAT";
         foreach(var f in a.Inputs)foreach(var g in b.Inputs)if(JobPaths.Overlap(f,g))return "対象重複: "+f;
         return null;
@@ -177,7 +178,7 @@ internal sealed class JobWindow:Form {
         var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);
         if(detail.Text!=value)detail.Text=value;
         openConsole.Enabled=j!=null&&j.Console!=null&&!j.Console.IsDisposed;
-        stop.Enabled=j!=null&&!j.Stop&&(j.Waiting||(j.Running&&(j.Preset.PerFile||j.Preset.Bmax||j.Preset.NormalizeAudio||j.Preset.NativeInitial)));
+        stop.Enabled=j!=null&&!j.Stop&&(j.Waiting||(j.Running&&(j.Preset.PerFile||j.Preset.Bmax||j.Preset.NormalizeAudio||j.Preset.NativeInitial||j.Preset.NativeExpert)));
         folder.Enabled=j!=null&&!String.IsNullOrEmpty(j.QueueFolder);
     }
 }
