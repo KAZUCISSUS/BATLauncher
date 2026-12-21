@@ -1,5 +1,7 @@
 """Single-song Cinema timeline, using the user's existing project BAT's settings."""
 import math
+import json
+import unicodedata
 import os
 import re
 import shutil
@@ -24,8 +26,27 @@ def load_base(bat):
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg")
 SEASONS = ("SPRING", "SUMMER", "AUTUMN", "WINTER")
 
+def probe_image(ns, image):
+    probe = ns.get("probe")
+    if callable(probe):
+        return probe(image)
+    return json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(image)]))
+
+def check_image(ns, data):
+    check = ns.get("check_picture")
+    if callable(check):
+        check(data)
+        return
+    if not (data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff")):
+        raise ValueError("PNGまたはJPEG画像を指定してください")
+    result = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", "pipe:0",
+                             "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24",
+                             "-f", "rawvideo", "pipe:1"], input=data, stdout=subprocess.PIPE, check=True)
+    if len(result.stdout) != 3:
+        raise ValueError("画像の読み込みに失敗しました")
+
 def image_dimensions(ns, image):
-    info = ns["probe"](image)
+    info = probe_image(ns, image)
     stream = next(x for x in info["streams"] if x.get("codec_type") == "video")
     w, h = int(stream["width"]), int(stream["height"])
     if min(w, h) <= 0:
@@ -41,8 +62,17 @@ def is_wide(ns, image):
             pass
     return False
 
+def normalize_theme(name):
+    # Older project BATs don't expose theme_key. Keep the matching rule here.
+    stem = " ".join(unicodedata.normalize("NFKC", name).split())
+    stem = re.sub(r" *\[ *(\d{5}|\d{8}) *\] *", r" [\1] ", stem).strip()
+    match = re.fullmatch(r"(.+?) +\[(?:[0-9]{5}|[0-9]{8})\] +[0-9]{1,2}", stem)
+    if match:
+        return match[1].strip()
+    return re.sub(r" +\[(?:[0-9]{5}|[0-9]{8})\]$", "", stem).strip()
+
 def artwork_key(ns, name):
-    key = ns["theme_key"](name)
+    key = normalize_theme(name)
     match = re.fullmatch(r"(?:FOUR SEASONS[ _-]+)?(?:0?[1-4][- _]+)?(SPRING|SUMMER|AUTUMN|WINTER)", key, re.I)
     if match:
         return match[1].upper()
@@ -63,7 +93,7 @@ def registered_image(ns, folder, key):
     if not folder.is_dir():
         return None
     found = [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in IMAGE_EXTENSIONS
-             and ns["theme_key"](p.stem).casefold() == key.casefold()]
+             and normalize_theme(p.stem).casefold() == key.casefold()]
     if len(found) > 1:
         raise ValueError("同じテーマの登録画像が複数あります: " + key)
     return found[0] if found else None
@@ -82,7 +112,7 @@ def replace_artwork(ns, image, target):
             if target.suffix.casefold() in (".jpg", ".jpeg"):
                 args += ["-q:v", "2"]
             subprocess.run(args + [str(staged)], check=True)
-        ns["check_picture"](staged.read_bytes())
+        check_image(ns, staged.read_bytes())
         if image_dimensions(ns, staged) != image_dimensions(ns, image):
             raise ValueError("登録画像の寸法が一致しません")
         os.replace(staged, target)
@@ -102,17 +132,17 @@ def update_artwork(ns, kind, inputs):
     portrait_folder = ns["WORK_DIR"] / "動画テーマ"
     for image in images:
         key = next(iter(keys)) if tracks else artwork_key(ns, image.stem)
-        ns["check_picture"](image.read_bytes())
+        check_image(ns, image.read_bytes())
         w, h = image_dimensions(ns, image)
         if not (h > w if kind == "portrait" else w > h):
             raise ValueError(("縦長" if kind == "portrait" else "横長") + "の画像を指定してください: " + image.name)
         # Four Seasons is a per-season image; the existing BAT looks up the local season PNG.
         if kind == "wide":
             target = registered_image(ns, wide_folder, key) or wide_folder / (key + image.suffix.lower())
-        elif key in SEASONS:
+        elif key in SEASONS or not callable(ns.get("theme_image")):
             target = (tracks[0].parent if tracks else ns["MEDIA_DIR"]) / (key + ".png")
             if tracks and any(p.parent != target.parent for p in tracks):
-                raise ValueError("四季のMP3は同じフォルダのものを選択してください")
+                raise ValueError("MP3は同じフォルダのものを選択してください")
         else:
             target = registered_image(ns, portrait_folder, key) or portrait_folder / (key + image.suffix.lower())
         if any(old[1].as_posix().casefold() == target.as_posix().casefold() or old[2].casefold() == key.casefold() for old in plan):
@@ -139,9 +169,10 @@ def background(ns, track):
     # Legacy horizontal images are accepted only if their *actual* dimensions are wide.
     candidates = []
     if album != "FOUR SEASONS":
-        old = ns["theme_image"](album)
-        if old:
-            candidates += [old.with_name(re.sub(r"^3440-", "1440-", old.name)), old]
+        for folder in (ns["WORK_DIR"] / "動画テーマ", ns["MEDIA_DIR"], ns["MEDIA_DIR"] / "png（バンド画像）"):
+            old = registered_image(ns, folder, key)
+            if old:
+                candidates += [old.with_name(re.sub(r"^3440-", "1440-", old.name)), old]
     if album.casefold() in scenes:
         layout = ns["layouts"]()[str(scenes[album.casefold()][0])][1]
         rows = ns["scene_items"](layout, "画像ファイル")
@@ -196,9 +227,8 @@ def generate(ns, track):
     image=background(ns,track)
     print("背景画像:",image,flush=True)
     duration = ns["timing"](track)[2]
-    info=ns["probe"](image)
-    im=next(x for x in info["streams"] if x.get("codec_type")=="video")
-    scale=min(WIDTH/int(im["width"]), HEIGHT/int(im["height"]))*100
+    w,h=image_dimensions(ns,image)
+    scale=min(WIDTH/w, HEIGHT/h)*100
     rows,end=timelines(ns,track,image,duration,scale)
     raw=ns["project_bytes"](project,output,"背景動画用",rows,end)
     raw=re.sub(rb"(?m)^video.width=\d+",b"video.width=2560",raw)

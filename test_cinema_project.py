@@ -40,7 +40,6 @@ class ArtworkTests(unittest.TestCase):
             w,h=map(int,p.read_text().split(":"))
             return {"streams":[{"codec_type":"video","width":w,"height":h}]}
         self.ns={"WORK_DIR":self.work,"MEDIA_DIR":self.root,
-                 "theme_key":lambda s:s.split(" [")[0],
                  "probe":probe,"check_picture":lambda data: None,
                  "project_profile":lambda p:{"TALB":"FOUR SEASONS","TCON":"01-SPRING"} if p.name.startswith("Spring") else {"TALB":"Dark Tango"},
                  "SCENE_NUMBERS":{},"theme_image":lambda key:c.registered_image(self.ns,self.work/"動画テーマ",key)}
@@ -79,6 +78,35 @@ class ArtworkTests(unittest.TestCase):
         wide=self.image("new","FOUR SEASONS SPRING.png","1600:900")
         b,=c.update_artwork(self.ns,"wide",[wide])
         self.assertEqual(b.name,"SPRING.png");self.assertEqual(c.background(self.ns,track),b)
+    def test_legacy_bat_without_new_helpers(self):
+        del self.ns["theme_image"]
+        pic=self.image("new","Chant with JK.png","1600:900")
+        wide,=c.update_artwork(self.ns,"wide",[pic])
+        self.assertEqual(wide,self.work/"Cinema背景テーマ"/"Chant with JK.png")
+        self.ns["project_profile"]=lambda p:{"TALB":"Chant with JK"}
+        track=self.root/"Chant with JK [27001] 01.mp3";track.touch()
+        self.assertEqual(c.background(self.ns,track),wide)
+        portrait=self.image("p","Chant with JK [27001] 01.png","900:1600")
+        target,=c.update_artwork(self.ns,"portrait",[portrait])
+        self.assertEqual(target,self.root/"Chant with JK.png")
+        self.assertEqual(target.read_text(),"900:1600")
+        self.assertEqual(wide.read_text(),"1600:900")
+        self.assertEqual(c.artwork_key(self.ns," Ｃｈａｎｔ  with JK［２７００１］ ０１ "),"Chant with JK")
+    def test_legacy_fallback_without_theme_image(self):
+        del self.ns["theme_image"]
+        old=self.image("","Dark Tango.png","1600:900")
+        track=self.root/"Dark Tango [27001] 01.mp3";track.touch()
+        self.assertEqual(c.background(self.ns,track),old)
+    def test_missing_image_helpers(self):
+        del self.ns["check_picture"];del self.ns["probe"]
+        with patch.object(c.subprocess,"check_output",return_value=b'{"streams":[{"codec_type":"video","width":1600,"height":900}]}'):
+            self.assertEqual(c.image_dimensions(self.ns,self.root/"image.png"),(1600,900))
+        with patch.object(c.subprocess,"run") as run:
+            run.return_value.stdout=b"abc"
+            c.check_image(self.ns,b"\x89PNG\r\n\x1a\n")
+            run.assert_called_once()
+        with self.assertRaises(ValueError):c.check_image(self.ns,b"not an image")
+
     def test_reject_portrait_background(self):
         self.image("work/動画テーマ","Dark Tango.png","600:900")
         track=self.root/"Dark Tango [12345] 01.mp3";track.touch()
