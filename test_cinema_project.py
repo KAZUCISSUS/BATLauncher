@@ -31,4 +31,57 @@ class CinemaExistingMovie(unittest.TestCase):
             self.assertEqual(project.read_bytes(),b"custom edited/unrecognized")
             self.assertEqual(output.read_bytes(),b"existing movie")
 
+class ArtworkTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.work=self.root/"work"
+        def probe(p):
+            w,h=map(int,p.read_text().split(":"))
+            return {"streams":[{"codec_type":"video","width":w,"height":h}]}
+        self.ns={"WORK_DIR":self.work,"MEDIA_DIR":self.root,
+                 "theme_key":lambda s:s.split(" [")[0],
+                 "probe":probe,"check_picture":lambda data: None,
+                 "project_profile":lambda p:{"TALB":"FOUR SEASONS","TCON":"01-SPRING"} if p.name.startswith("Spring") else {"TALB":"Dark Tango"},
+                 "SCENE_NUMBERS":{},"theme_image":lambda key:c.registered_image(self.ns,self.work/"動画テーマ",key)}
+    def image(self,folder,name,size):
+        p=self.root/folder/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(size);return p
+    def test_separate_registries_and_updates(self):
+        portrait=self.image("portrait","Dark Tango.png","800:1200")
+        wide=self.image("wide","Dark Tango.png","1600:900")
+        track=self.root/"Dark Tango [12345] 01.mp3";track.touch()
+        a,=c.update_artwork(self.ns,"portrait",[portrait])
+        b,=c.update_artwork(self.ns,"wide",[wide])
+        self.assertNotEqual(a,b)
+        self.assertEqual(c.background(self.ns,track),b)
+        portrait.write_text("900:1600");c.update_artwork(self.ns,"portrait",[portrait])
+        self.assertEqual(a.read_text(),"900:1600");self.assertEqual(b.read_text(),"1600:900")
+        wide.write_text("2100:900");c.update_artwork(self.ns,"wide",[wide])
+        self.assertEqual(b.read_text(),"2100:900");self.assertEqual(a.read_text(),"900:1600")
+        with self.assertRaises(ValueError):c.update_artwork(self.ns,"wide",[portrait])
+        with self.assertRaises(ValueError):c.update_artwork(self.ns,"portrait",[wide])
+        self.assertEqual(a.read_text(),"900:1600");self.assertEqual(b.read_text(),"2100:900")
+    def test_batch_validation_and_legacy_migration(self):
+        old=self.image("work/動画テーマ","Dark Tango.png","1600:900")
+        portrait=self.image("new","Dark Tango.png","600:900")
+        other=self.image("new","Other.png","1600:900")
+        with self.assertRaises(ValueError):c.update_artwork(self.ns,"portrait",[portrait,other])
+        self.assertEqual(old.read_text(),"1600:900")
+        c.update_artwork(self.ns,"portrait",[portrait])
+        self.assertEqual(old.read_text(),"600:900")
+        track=self.root/"Dark Tango [12345] 01.mp3";track.touch()
+        self.assertEqual(c.background(self.ns,track).read_text(),"1600:900")
+    def test_seasons_and_mp3_theme(self):
+        track=self.root/"Spring [12345] 01.mp3";track.touch()
+        portrait=self.image("new","arbitrary.png","600:900")
+        a,=c.update_artwork(self.ns,"portrait",[portrait,track])
+        self.assertEqual(a,self.root/"SPRING.png")
+        wide=self.image("new","FOUR SEASONS SPRING.png","1600:900")
+        b,=c.update_artwork(self.ns,"wide",[wide])
+        self.assertEqual(b.name,"SPRING.png");self.assertEqual(c.background(self.ns,track),b)
+    def test_reject_portrait_background(self):
+        self.image("work/動画テーマ","Dark Tango.png","600:900")
+        track=self.root/"Dark Tango [12345] 01.mp3";track.touch()
+        with self.assertRaises(ValueError):c.background(self.ns,track)
+
 if __name__=="__main__":unittest.main()

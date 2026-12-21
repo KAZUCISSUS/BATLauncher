@@ -50,21 +50,24 @@ internal static class JobPaths {
 }
 internal static class PresetTargets {
     internal static bool IsAviProject(Preset p){
-        return !p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.NativeInitial&&!p.NativeExpert&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
+        return p.ArtworkKind==0&&!p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.NativeInitial&&!p.NativeExpert&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
     }
     internal static bool IsProjectImage(string f){
         return !Directory.Exists(f)&&new[]{".png",".jpg",".jpeg"}.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase);
     }
-    internal static bool HasProjectImages(Preset p,string[] inputs){return IsAviProject(p)&&inputs.Any(IsProjectImage);}
+    internal static bool HasProjectImages(Preset p,string[] inputs){return p.ArtworkKind!=0&&inputs.Any(IsProjectImage);}
     internal static bool ValidProjectInputs(Preset p,string[] inputs){
-        if(!HasProjectImages(p,inputs))return true;
+        if(p.ArtworkKind==0)return !IsAviProject(p)||!inputs.Any(IsProjectImage);
+        if(inputs.Length==0)return true;
+        if(!HasProjectImages(p,inputs))return false;
         int images=inputs.Count(IsProjectImage);
         return images==inputs.Length||(images==1&&inputs.Where(x=>!IsProjectImage(x)).All(x=>!Directory.Exists(x)&&Path.GetExtension(x).Equals(".mp3",StringComparison.OrdinalIgnoreCase)));
     }
     internal static bool Matches(Preset p,string f){
         // The existing project BAT accepts PNG/JPEG as theme-registration
         // inputs. Do not change other presets or their saved extensions.
-        if(IsAviProject(p)&&IsProjectImage(f))return true;
+        if(p.ArtworkKind!=0)return IsProjectImage(f)||(!Directory.Exists(f)&&Path.GetExtension(f).Equals(".mp3",StringComparison.OrdinalIgnoreCase));
+        if(IsAviProject(p)&&IsProjectImage(f))return false;
         var ex=(p.Extensions??"*").Split(new[]{',',';',' '},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.ToLowerInvariant()).ToArray();
         if(ex.Length==0||ex.Contains("*")||ex.Contains("*.*"))return true;
         if(Directory.Exists(f))return ex.Contains("folder");

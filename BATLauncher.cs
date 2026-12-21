@@ -22,6 +22,7 @@ public class Preset {
     public bool Bmax = false;
     public bool NormalizeAudio = false;
     public bool Cinema = false;
+    public int ArtworkKind = 0; // 1 portrait, 2 Cinema landscape
     public bool NativeInitial = false;
     public int InitialEnvironment = 0;
     public bool NativeExpert = false;
@@ -128,6 +129,11 @@ class Launcher : Form {
             var expert=config.Presets.FirstOrDefault(x=>(x.Name==BasExpert.PresetName||String.Equals(Path.GetFileName(x.Bat),BasExpert.OldBat,StringComparison.OrdinalIgnoreCase))&&String.IsNullOrWhiteSpace(x.Before)&&String.IsNullOrWhiteSpace(x.After));
             if(expert==null){expert=new Preset{Name=BasExpert.PresetName+"（内蔵）",Extensions="folder"};config.Presets.Add(expert);}
             expert.NativeExpert=true;expert.Automatic=true;expert.PerFile=false;expert.Extensions="folder";config.MenuRevision=5;SaveSettings();
+        }
+        if(config.MenuRevision<6){
+            if(!config.Presets.Any(p=>p.ArtworkKind==1))config.Presets.Add(new Preset{Name=CinemaProject.PortraitName,ArtworkKind=1,Extensions=".png,.jpg,.jpeg",Automatic=true});
+            if(!config.Presets.Any(p=>p.ArtworkKind==2))config.Presets.Add(new Preset{Name=CinemaProject.WideName,ArtworkKind=2,Extensions=".png,.jpg,.jpeg",Automatic=true});
+            config.MenuRevision=6;SaveSettings();
         }
         Text = "BAT Launcher";
         BackColor = Bg; ForeColor = Fg; Font = new Font("Yu Gothic UI", 10F);
@@ -376,7 +382,7 @@ class Launcher : Form {
             buttons.Controls.Clear();
             foreach(var p in DisplayPresets(visible)){
                 Preset item=p;
-                string title=item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):item.Cinema?CinemaBase()==null:!item.NativeInitial&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
+                string title=item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):(item.Cinema||item.ArtworkKind!=0)?CinemaBase()==null:!item.NativeInitial&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
                 var b=new OperationButton{Text=title,Height=LauncherSkin.Height(43),FlatStyle=FlatStyle.Flat,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand,AutoEllipsis=true};
                 b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;
                 b.Click+=delegate{if(PresetTargets.Visible(config.Presets,TargetInputs()).Contains(item)){active=item;UpdateState();}else ShowJobs();};
@@ -400,7 +406,7 @@ class Launcher : Form {
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
         run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
-        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!running.Concat(waiting).Any(j=>j.OwnerPreset==active)&&!active.Bmax&&!active.NormalizeAudio&&!active.Cinema&&!active.NativeInitial&&!active.NativeExpert;
+        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!running.Concat(waiting).Any(j=>j.OwnerPreset==active)&&!active.Bmax&&!active.NormalizeAudio&&!active.Cinema&&active.ArtworkKind==0&&!active.NativeInitial&&!active.NativeExpert;
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
@@ -453,11 +459,11 @@ class Launcher : Form {
         }
     }
     void WriteLog(string s){if(IsDisposed)return;if(InvokeRequired){try{BeginInvoke(new Action<string>(WriteLog),s);}catch{}return;}if(log.TextLength>45000)log.Text=log.Text.Substring(log.TextLength-30000);log.AppendText("["+DateTime.Now.ToString("HH:mm:ss")+"] "+s+Environment.NewLine);}
-    Preset CinemaBase(){return config.Presets.FirstOrDefault(x=>!x.Cinema&&x.Name.StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase)&&File.Exists(x.Bat));}
-    void EditPreset(Preset p){if(p!=null&&p.NativeExpert){BasExpert.Configure(this,p);SaveSettings();return;}if(p!=null&&p.NativeInitial){MessageBox.Show(this,"内蔵処理：初期設定・位置水平修正。開始時にステージを選択します。従来BATファイルは変更していません。");return;}if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else{config.Presets[config.Presets.IndexOf(p)]=n;foreach(var j in history.Where(j=>j.OwnerPreset==p))j.OwnerPreset=n;}active=n;
+    Preset CinemaBase(){return config.Presets.FirstOrDefault(x=>PresetTargets.IsAviProject(x)&&File.Exists(x.Bat));}
+    void EditPreset(Preset p){if(p!=null&&p.ArtworkKind!=0){MessageBox.Show(this,p.ArtworkKind==1?"縦長画像をショート・フル共通テーマとして更新します。画像名または一緒に選択したMP3からテーマを特定します。":"横長画像をCinema専用テーマとして更新します。画像名または一緒に選択したMP3からテーマを特定します。");return;}if(p!=null&&p.NativeExpert){BasExpert.Configure(this,p);SaveSettings();return;}if(p!=null&&p.NativeInitial){MessageBox.Show(this,"内蔵処理：初期設定・位置水平修正。開始時にステージを選択します。従来BATファイルは変更していません。");return;}if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else{config.Presets[config.Presets.IndexOf(p)]=n;foreach(var j in history.Where(j=>j.OwnerPreset==p))j.OwnerPreset=n;}active=n;
         if(p!=null&&String.IsNullOrEmpty(p.Bat)&&!String.IsNullOrEmpty(n.Bat)&&(p.Extensions==".wav"||p.Extensions==".mp3")){var other=config.Presets.FirstOrDefault(x=>x!=n&&!x.Bmax&&String.IsNullOrEmpty(x.Bat)&&x.Extensions==(p.Extensions==".wav"?".mp3":".wav"));if(other!=null&&MessageBox.Show(this,"WAV変換とMP3プロジェクト生成に同じBATを登録しますか？","共通BAT",MessageBoxButtons.YesNo)==DialogResult.Yes)other.Bat=n.Bat;}
         SaveSettings();RebuildButtons();UpdateState();}}
-    void DeletePreset(){if(active==null)return;if(running.Concat(waiting).Any(j=>j.OwnerPreset==active)){MessageBox.Show(this,"実行・待機中の工程は削除できません。");return;}if(active.Bmax||active.NormalizeAudio||active.Cinema||active.NativeInitial||active.NativeExpert){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
+    void DeletePreset(){if(active==null)return;if(running.Concat(waiting).Any(j=>j.OwnerPreset==active)){MessageBox.Show(this,"実行・待機中の工程は削除できません。");return;}if(active.Bmax||active.NormalizeAudio||active.Cinema||active.ArtworkKind!=0||active.NativeInitial||active.NativeExpert){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
     static string[] Lines(string s){return (s??"").Replace("\r","").Split('\n').Where(x=>x.Length>0).ToArray();}
     static bool ValidArgument(string s){return s.IndexOfAny(new[]{'"','\r','\n','\0'})<0;}
     async void CheckUpdate(bool interactive){
@@ -497,6 +503,13 @@ class Launcher : Form {
             int env=BasInitial.Choose(this);if(env<0)return;
             var preset=active.Snapshot();preset.InitialEnvironment=env;EnqueueJob(preset,inputs,null,null);return;
         }
+        if(active.ArtworkKind!=0){
+            var basePreset=CinemaBase();
+            if(basePreset==null){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成BATを設定してください。");return;}
+            if(!inputs.All(File.Exists)||!PresetTargets.ValidProjectInputs(active,inputs)){MessageBox.Show(this,"画像のみ、または画像1枚と同じテーマのMP3を選択してください。");return;}
+            var artwork=active.Snapshot();artwork.Bat=basePreset.Bat;
+            EnqueueJob(artwork,inputs,Path.GetDirectoryName(artwork.Bat),null);return;
+        }
         if(active.Cinema){
             var basePreset=CinemaBase();
             if(basePreset==null){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成BATを設定してください。");return;}
@@ -508,11 +521,6 @@ class Launcher : Form {
         Preset p=active;
         if(!File.Exists(p.Bat)||!(p.Bat.EndsWith(".bat",StringComparison.OrdinalIgnoreCase)||p.Bat.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase))){MessageBox.Show(this,"BAT/CMDのパスを設定し直してください。");return;}
         if(!inputs.All(f=>Matches(p,f))||!PresetTargets.ValidProjectInputs(p,inputs)){MessageBox.Show(this,"選択した処理に対象外ファイルが含まれています。\n対象拡張子: "+p.Extensions);return;}
-        if(PresetTargets.HasProjectImages(p,inputs)){
-            // Registration plus MP3s must reach the original BAT together.
-            // Keep the stored per-file preference unchanged for normal jobs.
-            p=p.Snapshot();p.PerFile=false;
-        }
         if(inputs.Any(f=>!File.Exists(f)&&!Directory.Exists(f))){MessageBox.Show(this,"存在しないファイルがあります。再登録してください。");return;}
         var jobs=p.PerFile?inputs.Select(f=>new[]{f}).ToArray():new[]{inputs};
         string wd=String.IsNullOrWhiteSpace(p.WorkingDirectory)?Path.GetDirectoryName(p.Bat):p.WorkingDirectory;
@@ -556,6 +564,10 @@ class Launcher : Form {
                 else{done=inputs.Length;result="BAS2 内蔵処理完了";}
             }else if(p.NativeInitial){
                 done=await System.Threading.Tasks.Task.Run(()=>BasInitial.RunBatch(inputs,p.InitialEnvironment,msg=>JobLog(state,msg),()=>state.Stop,(n,total)=>{state.Progress=new WorkProgress(WorkPhase.Working,n,total,"譜面調整");state.Status="完了 "+n+" / "+total;JobLog(state,"完了 "+n+" / "+total);}));
+            }else if(p.ArtworkKind!=0){
+                state.Progress=new WorkProgress(WorkPhase.Working,0,0,"画像更新中");
+                await System.Threading.Tasks.Task.Run(()=>CinemaProject.UpdateArtwork(p.Bat,p.ArtworkKind,inputs,msg=>JobLog(state,msg)));
+                done=inputs.Count(PresetTargets.IsProjectImage);result="画像更新完了 "+done+"件";
             }else if(p.Cinema){
                 await System.Threading.Tasks.Task.Run(()=>CinemaProject.Run(p.Bat,inputs[0],msg=>JobLog(state,msg)));done=1;
             }else if(p.NormalizeAudio){

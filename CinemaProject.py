@@ -2,10 +2,11 @@
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 WIDTH, HEIGHT, FPS = 2560, 1440, 60
 LEAD, TAIL = 2 * FPS, 3 * FPS
@@ -20,30 +21,145 @@ def load_base(bat):
     exec(compile(source.split("\n", 1)[1], str(bat), "exec"), ns)
     return ns
 
-def background(ns, track):
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg")
+SEASONS = ("SPRING", "SUMMER", "AUTUMN", "WINTER")
+
+def image_dimensions(ns, image):
+    info = ns["probe"](image)
+    stream = next(x for x in info["streams"] if x.get("codec_type") == "video")
+    w, h = int(stream["width"]), int(stream["height"])
+    if min(w, h) <= 0:
+        raise ValueError("画像サイズを確認できません: " + str(image))
+    return w, h
+
+def is_wide(ns, image):
+    if image and image.is_file():
+        try:
+            w, h = image_dimensions(ns, image)
+            return w > h
+        except (ValueError, OSError, StopIteration, KeyError, subprocess.SubprocessError):
+            pass
+    return False
+
+def artwork_key(ns, name):
+    key = ns["theme_key"](name)
+    match = re.fullmatch(r"(?:FOUR SEASONS[ _-]+)?(?:0?[1-4][- _]+)?(SPRING|SUMMER|AUTUMN|WINTER)", key, re.I)
+    if match:
+        return match[1].upper()
+    if (not key or key.casefold() == "four seasons" or key in (".", "..")
+            or any(c in key for c in '<>:"/\\|?*') or key.endswith((".", " "))
+            or any(ord(c) < 32 for c in key)
+            or re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", key, re.I)):
+        raise ValueError("登録できないテーマ名: " + key)
+    return key
+
+def artwork_from_track(ns, track):
     fields = ns["project_profile"](track)
     if not fields:
-        raise ValueError("既存プロジェクトと同じ命名規則で曲テーマを特定できません")
+        raise ValueError("曲名からテーマを特定できません: " + track.name)
+    return artwork_key(ns, fields["TCON"].split("-", 1)[1] if fields["TALB"] == "FOUR SEASONS" else fields["TALB"])
+
+def registered_image(ns, folder, key):
+    if not folder.is_dir():
+        return None
+    found = [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() in IMAGE_EXTENSIONS
+             and ns["theme_key"](p.stem).casefold() == key.casefold()]
+    if len(found) > 1:
+        raise ValueError("同じテーマの登録画像が複数あります: " + key)
+    return found[0] if found else None
+
+def replace_artwork(ns, image, target):
+    # Keep existing project references stable when format differs.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if image.resolve() == target.resolve():
+        return
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / target.name
+        if image.suffix.casefold().replace(".jpeg", ".jpg") == target.suffix.casefold().replace(".jpeg", ".jpg"):
+            shutil.copyfile(image, staged)
+        else:
+            args = ["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", str(image), "-frames:v", "1"]
+            if target.suffix.casefold() in (".jpg", ".jpeg"):
+                args += ["-q:v", "2"]
+            subprocess.run(args + [str(staged)], check=True)
+        ns["check_picture"](staged.read_bytes())
+        if image_dimensions(ns, staged) != image_dimensions(ns, image):
+            raise ValueError("登録画像の寸法が一致しません")
+        os.replace(staged, target)
+
+def update_artwork(ns, kind, inputs):
+    if kind not in ("portrait", "wide"):
+        raise ValueError("不明な画像更新工程")
+    images = [p for p in inputs if p.is_file() and p.suffix.casefold() in IMAGE_EXTENSIONS]
+    tracks = [p for p in inputs if p not in images]
+    if not images or (tracks and (len(images) != 1 or any(not p.is_file() or p.suffix.casefold() != ".mp3" for p in tracks))):
+        raise ValueError("画像のみ、または画像1枚と同じテーマのMP3を指定してください")
+    keys = {artwork_from_track(ns, p) for p in tracks}
+    if tracks and len(keys) != 1:
+        raise ValueError("同じテーマのMP3を指定してください")
+    plan = []
+    wide_folder = ns["WORK_DIR"] / "Cinema背景テーマ"
+    portrait_folder = ns["WORK_DIR"] / "動画テーマ"
+    for image in images:
+        key = next(iter(keys)) if tracks else artwork_key(ns, image.stem)
+        ns["check_picture"](image.read_bytes())
+        w, h = image_dimensions(ns, image)
+        if not (h > w if kind == "portrait" else w > h):
+            raise ValueError(("縦長" if kind == "portrait" else "横長") + "の画像を指定してください: " + image.name)
+        # Four Seasons is a per-season image; the existing BAT looks up the local season PNG.
+        if kind == "wide":
+            target = registered_image(ns, wide_folder, key) or wide_folder / (key + image.suffix.lower())
+        elif key in SEASONS:
+            target = (tracks[0].parent if tracks else ns["MEDIA_DIR"]) / (key + ".png")
+            if tracks and any(p.parent != target.parent for p in tracks):
+                raise ValueError("四季のMP3は同じフォルダのものを選択してください")
+        else:
+            target = registered_image(ns, portrait_folder, key) or portrait_folder / (key + image.suffix.lower())
+        if any(old[1].as_posix().casefold() == target.as_posix().casefold() or old[2].casefold() == key.casefold() for old in plan):
+            raise ValueError("同じテーマの画像を複数選択しています: " + key)
+        plan.append((image, target, key))
+    # Validate the whole selection first. Preserve any legacy wide artwork before a portrait overwrite.
+    for image, target, key in plan:
+        if kind == "portrait" and is_wide(ns, target) and not registered_image(ns, wide_folder, key):
+            replace_artwork(ns, target, wide_folder / (key + target.suffix.lower()))
+        replace_artwork(ns, image, target)
+        print("[画像更新]", target, flush=True)
+    return [target for _, target, _ in plan]
+
+def background(ns, track):
+    key = artwork_from_track(ns, track)
+    registered = registered_image(ns, ns["WORK_DIR"] / "Cinema背景テーマ", key)
+    if registered:
+        if not is_wide(ns, registered):
+            raise ValueError("Cinema登録画像が横長ではありません: " + str(registered))
+        return registered
+    fields = ns["project_profile"](track)
     album = fields["TALB"]
     scenes = ns["SCENE_NUMBERS"]
-    layout = ns["layouts"]()[str(scenes.get(album.casefold(), scenes["date christmas"])[0])][1]
-    if album == "FOUR SEASONS":
-        season = fields["TCON"].split("-", 1)[1]
-        index = int(fields["TCON"][:2]) - 1
-        images = ns["scene_items"](layout, "画像ファイル")
-        effects = ns["choose_backdrop"](images[index][4], track, season)
-    else:
-        if album.casefold() not in scenes and not ns["theme_image"](album):
-            raise ValueError("対応するテーマ画像がありません: " + album)
-        _, effects = ns["event_backdrop"](layout, album, track)
-    image = Path(re.search(r"(?m)^ファイル=(.+)$", effects[0])[1])
-    # Prefer the corresponding horizontal artwork when it is installed.
-    wide = image.with_name(re.sub(r"^3440-", "1440-", image.name))
-    if wide.is_file():
-        image = wide
-    if not image.is_file():
-        raise ValueError("背景画像がありません: " + str(image))
-    return image
+    # Legacy horizontal images are accepted only if their *actual* dimensions are wide.
+    candidates = []
+    if album != "FOUR SEASONS":
+        old = ns["theme_image"](album)
+        if old:
+            candidates += [old.with_name(re.sub(r"^3440-", "1440-", old.name)), old]
+    if album.casefold() in scenes:
+        layout = ns["layouts"]()[str(scenes[album.casefold()][0])][1]
+        rows = ns["scene_items"](layout, "画像ファイル")
+        if album == "FOUR SEASONS":
+            rows = [rows[int(fields["TCON"][:2]) - 1]]
+        else:
+            suffix = "-" + album.casefold().replace("symphony", "synphony") + ".png"
+            rows = [row for row in rows if suffix+"\n" in row[4][0].casefold()]
+        for row in rows:
+            preset = Path(re.search(r"(?m)^ファイル=(.+)$", row[4][0])[1])
+            local = track.parent / "png（バンド画像）" / PureWindowsPath(str(preset)).name
+            for image in (local, preset):
+                candidates += [image.with_name(re.sub(r"^3440-", "1440-", image.name)), image]
+    candidates += [track.parent / (key + ext) for ext in IMAGE_EXTENSIONS]
+    for candidate in candidates:
+        if is_wide(ns, candidate):
+            return candidate
+    raise ValueError("横長のCinema背景画像を「背景動画用画像更新」で登録してください: " + key)
 
 def timelines(ns, track, image, duration, scale):
     frames = math.ceil(duration * FPS)
@@ -97,6 +213,10 @@ def generate(ns, track):
     return project
 
 def main():
+    if len(sys.argv)>3 and sys.argv[2] in ("--portrait", "--wide"):
+        ns=load_base(Path(sys.argv[1]).absolute())
+        update_artwork(ns, sys.argv[2][2:], [Path(p).absolute() for p in sys.argv[3:]])
+        return
     bat,track=map(lambda s:Path(s).absolute(),sys.argv[1:])
     if not track.is_file() or track.suffix.casefold()!=".mp3":
         raise ValueError("MP3を1曲選択してください")

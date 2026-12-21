@@ -283,11 +283,15 @@ exit 0
         File.WriteAllText(image,"");File.WriteAllText(otherImage,"");
         var avi=new Preset{Name="AviUtl2 プロジェクト生成",Extensions=".mp3"};
         var cinema=new Preset{Name="Cinema 背景動画プロジェクト生成",Extensions=".mp3",Cinema=true};
-        Check(PresetTargets.Visible(new[]{avi,cinema,m,b},new[]{image}).SequenceEqual(new[]{avi}),"Only existing AVI project preset accepts theme images");
-        Check(PresetTargets.Visible(new[]{avi,cinema,m,b},new[]{image,mp3}).SequenceEqual(new[]{avi}),"Image and MP3 project handoff");
-        Check(PresetTargets.Visible(new[]{avi},new[]{image,otherImage,mp3}).Length==0,"Multiple images with MP3 rejected");
-        Check(PresetTargets.Visible(new[]{avi},new[]{image,otherImage}).Length==1,"Multiple theme images accepted");
-        Check(PresetTargets.Visible(new[]{avi},new[]{image,mp4}).Length==0,"Image mixed with video rejected");
+        var portrait=new Preset{Name=CinemaProject.PortraitName,ArtworkKind=1};
+        var wide=new Preset{Name=CinemaProject.WideName,ArtworkKind=2};
+        var artworkPresets=new[]{avi,cinema,m,b,portrait,wide};
+        Check(PresetTargets.Visible(artworkPresets,new[]{image}).SequenceEqual(new[]{portrait,wide}),"Only dedicated artwork updates accept image");
+        Check(PresetTargets.Visible(artworkPresets,new[]{image,mp3}).SequenceEqual(new[]{portrait,wide}),"Image with MP3 identifies theme for either update");
+        Check(PresetTargets.Visible(artworkPresets,new[]{mp3}).SequenceEqual(new[]{avi,cinema,m,b}),"MP3-only does not show artwork updates");
+        Check(PresetTargets.Visible(artworkPresets,new[]{image,otherImage,mp3}).Length==0,"Multiple images with MP3 rejected");
+        Check(PresetTargets.Visible(artworkPresets,new[]{image,otherImage}).SequenceEqual(new[]{portrait,wide}),"Multiple theme images accepted");
+        Check(PresetTargets.Visible(artworkPresets,new[]{image,mp4}).Length==0,"Image mixed with video rejected");
         Console.WriteLine("Context-sensitive processing buttons: PASS");
     }
     static void TestScheduling(string root){
