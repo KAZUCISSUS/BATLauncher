@@ -35,6 +35,7 @@ internal static class BmaxQueueTests {
             TestManualFallback();
             TestExplorer(root);
             TestFilterProfiles(root);
+            TestRenameHistory(root);
             TestDownloadIds(root);
             TestScriptWorkingDirectory(root);
             TestMp3Status(root);
@@ -390,6 +391,42 @@ exit 0
         Console.WriteLine("Explorer tab settings, sorting, fold, independent text preview and file operations: PASS");
     }
 
+    static void TestRenameHistory(string root){
+        var config=new Settings();var rules=RenameHistory.Rules(config);
+        RenameHistory.Remember(config,"[旧] ","");
+        RenameHistory.Remember(config,"Dark","DARK");
+        RenameHistory.Remember(config,"[旧] ","");
+        RenameHistory.Remember(config,"dark","DARK");
+        RenameHistory.Remember(config,"","ignored");
+        Check(rules.Count==3&&rules[0].Search=="dark"&&rules[1].Search=="[旧] "&&rules[1].Replacement=="","Rules dedup exact case, recent-first, empty replacement");
+        int saves=0;RenameRule selected=null;
+        using(var form=new Form{Width=500,Height=120,ShowInTaskbar=false})
+        using(var picker=new RenameRulePicker(config,()=>saves++,rule=>selected=rule)){
+            form.Controls.Add(picker);form.Show();
+            var combo=Descendants(picker).OfType<ComboBox>().Single();
+            var remove=Descendants(picker).OfType<Button>().Single();
+            Check(combo.Items.Count==4&&!remove.Enabled,"History dropdown has prompt plus three rules");
+            combo.SelectedIndex=2;
+            Check(selected!=null&&selected.Search=="[旧] "&&selected.Replacement==""&&remove.Enabled,"Choosing a rule restores both exact fields");
+            remove.PerformClick();
+            Check(rules.Count==2&&saves==1&&combo.SelectedIndex==0&&!remove.Enabled,"X removes only selected history and saves");
+            Check(rules.All(x=>x.Search!="[旧] "),"Deleted rule removed, other rules retained");
+            form.Close();
+        }
+        var xml=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+        using(var stream=new MemoryStream()){
+            xml.Serialize(stream,config);stream.Position=0;
+            var restored=(Settings)xml.Deserialize(stream);
+            Check(restored.ExplorerRenameHistory.Count==2&&restored.ExplorerRenameHistory[0].Search=="dark"&&restored.ExplorerRenameHistory[1].Replacement=="DARK","Rename history settings round trip");
+        }
+        // Same saved substitution targets both file stems and whole folder names.
+        string dir=Path.Combine(root,"rename-history");Directory.CreateDirectory(dir);
+        string file=Path.Combine(dir,"Dark song.mp3"),folder=Path.Combine(dir,"Dark map");File.WriteAllText(file,"audio");Directory.CreateDirectory(folder);
+        var rule2=rules.Single(x=>x.Search=="Dark");
+        Check(Path.GetFileName(ExplorerFiles.RenameTarget(file,Path.GetFileNameWithoutExtension(file).Replace(rule2.Search,rule2.Replacement)))=="DARK song.mp3","File extension untouched");
+        Check(Path.GetFileName(ExplorerFiles.RenameTarget(folder,Path.GetFileName(folder).Replace(rule2.Search,rule2.Replacement)))=="DARK map","Folder replacement");
+        Console.WriteLine("Rename history picker, deletion, deduplication, XML persistence, file/folder rules: PASS");
+    }
     static void TestFilterProfiles(string root){
         string folder=Path.Combine(root,"filter-profiles");Directory.CreateDirectory(folder);
         var sample=new byte[]{255,251,144,100}.Concat(new byte[800]).ToArray();
@@ -399,9 +436,10 @@ exit 0
         Directory.CreateDirectory(Path.Combine(folder,"maps"));
         var entries=ExplorerFiles.Read(folder);
         Check(entries.Count(e=>ExplorerFiles.Matches(e,0,""))==8,"No filters means all files, including uncategorized");
-        Check(entries.Count(e=>ExplorerFiles.Matches(e,ExplorerFiles.Mp3Filter|ExplorerFiles.ImageFilter,""))==4,"MP3 plus images OR selection");
-        Check(entries.Count(e=>ExplorerFiles.Matches(e,ExplorerFiles.Mp4Filter|ExplorerFiles.FolderFilter,""))==2,"Video plus folder OR selection");
-        Check(entries.Count(e=>ExplorerFiles.Matches(e,ExplorerFiles.AllFilterBits,""))==7,"All five selected still omit uncategorized files");
+        Check(ExplorerFiles.ToggleFilter(1,16)==16&&ExplorerFiles.ToggleFilter(16,16)==0,"Exclusive toggle switches and clears");
+        var oldMulti=new ExplorerLocation{FilterMask=17};
+        oldMulti.SortPreferences.Add(new ExplorerSortPreference{FilterMask=1,Column=2,Descending=true});
+        Check(oldMulti.LoadFilter()==1&&oldMulti.SortFor(1).Column==2&&oldMulti.SortFor(1).Descending,"Old multiple-choice settings migrate to first category without losing sort");
         var config=new Settings();var tab=new ExplorerLocation{Name="音源",Path=folder,Filter=1,SortColumn=1,SortDescending=true};
         config.ExplorerLocations.Add(tab);config.ExplorerLocations.Add(new ExplorerLocation{Name="別タブ",Path=folder});
         Check(tab.LoadFilter()==ExplorerFiles.Mp3Filter&&tab.SortFor(1).Column==1&&tab.SortFor(1).Descending,"Legacy current sort migrated to MP3 profile");
@@ -420,23 +458,23 @@ exit 0
             WaitUntil(()=>panel.Enabled&&Mp3MapStatus.ReadState(b)==1);
             Check(list.Items[0].Text=="a.mp3"&&list.Items[1].Text=="b.mp3"&&list.Items[1].SubItems[1].Text==Mp3MapStatus.Label(1),"Map-status update leaves rows stable");
             button("画像のみ").PerformClick();
-            Check(tab.FilterMask==17&&list.Items.Count==4&&list.Columns[0].Text.EndsWith("▲"),"New combined profile defaults to name sort");
+            Check(tab.FilterMask==16&&list.Items.Count==2&&list.Columns[0].Text.EndsWith("▲"),"Image-only profile switches from MP3");
             var click=typeof(ListView).GetMethod("OnColumnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
-            click.Invoke(list,new object[]{new ColumnClickEventArgs(2)});
-            Check(tab.SortFor(17).Column==2,"Combined profile date sort");
-            button("MP3のみ").PerformClick();
-            Check(tab.FilterMask==16&&list.Items.Count==2&&list.Columns[0].Text.EndsWith("▲"),"Image-only independent profile");
             click.Invoke(list,new object[]{new ColumnClickEventArgs(2)});
             click.Invoke(list,new object[]{new ColumnClickEventArgs(2)});
             Check(tab.SortFor(16).Column==2&&tab.SortFor(16).Descending,"Image-only descending date sort");
             button("MP3のみ").PerformClick();
-            Check(list.Columns[2].Text.EndsWith("▲"),"Combined profile restored");
-            button("画像のみ").PerformClick();
-            Check(tab.FilterMask==1&&list.Columns[1].Text.EndsWith("▼"),"Original MP3 profile restored");
+            Check(tab.FilterMask==1&&list.Items.Count==2&&list.Columns[1].Text.EndsWith("▼"),"Original MP3 profile restored");
             button("MP3のみ").PerformClick();
-            Check(tab.FilterMask==0&&list.Items.Count==8,"Clear last toggle means all");
+            Check(tab.FilterMask==0&&list.Items.Count==8,"Click active button to show all");
+            button("MP4のみ").PerformClick();
+            Check(tab.FilterMask==2&&list.Items.Count==1,"Video-only filter");
+            button("フォルダのみ").PerformClick();
+            Check(tab.FilterMask==4&&list.Items.Count==1,"Folder-only filter");
+            button("テキストのみ").PerformClick();
+            Check(tab.FilterMask==8&&list.Items.Count==1,"Text-only filter");
             button("画像のみ").PerformClick();
-            Check(list.Columns[2].Text.EndsWith("▼"),"Image-only profile restored");
+            Check(tab.FilterMask==16&&list.Items.Count==2&&list.Columns[2].Text.EndsWith("▼"),"Image-only profile restored");
             panel.SaveCurrentView();panel.Visible=false;panel.Visible=true;panel.OpenCurrent();
             Check(list.Columns[2].Text.EndsWith("▼")&&tab.FilterMask==16,"Collapse/expand preserves profile");
             host.Close();
@@ -445,10 +483,10 @@ exit 0
         using(var stream=new MemoryStream()){
             serializer.Serialize(stream,config);stream.Position=0;
             var restored=((Settings)serializer.Deserialize(stream)).ExplorerLocations[0];
-            Check(restored.LoadFilter()==16&&restored.SortFor(1).Column==1&&restored.SortFor(1).Descending&&restored.SortFor(17).Column==2&&!restored.SortFor(17).Descending&&restored.SortFor(16).Descending,"All filter profiles persisted across restart");
+            Check(restored.LoadFilter()==16&&restored.SortFor(1).Column==1&&restored.SortFor(1).Descending&&restored.SortFor(16).Descending,"All filter profiles persisted across restart");
         }
         Check(config.ExplorerLocations[1].SortFor(16).Column==0,"Other tab retains independent sort");
-        Console.WriteLine("Explorer filter toggle, per-mask sort profiles and stable MP3 state update: PASS");
+        Console.WriteLine("Explorer exclusive filter toggle, per-type sort profiles and stable MP3 state update: PASS");
     }
 
     static void TestDownloadIds(string root){

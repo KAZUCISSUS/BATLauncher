@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -28,7 +28,9 @@ public class ExplorerLocation {
             FilterMask=Filter>=1&&Filter<=4?1<<(Filter-1):0;
             SortPreferences.Add(new ExplorerSortPreference{FilterMask=FilterMask,Column=Math.Max(0,Math.Min(4,SortColumn)),Descending=SortDescending});
         }
-        FilterMask&=ExplorerFiles.AllFilterBits;
+        // A previous multi-choice version may have saved several bits.
+        // Keep one deterministically; existing per-type sort preferences survive.
+        FilterMask=ExplorerFiles.SingleFilter(FilterMask);
         return FilterMask;
     }
     internal ExplorerSortPreference SortFor(int mask){
@@ -41,6 +43,60 @@ public class ExplorerLocation {
     public string NameFilter="",CurrentFolder="",TopPath="";
     public int[] ColumnWidths=new[]{260,95,131,80,78};
     public string[] SelectedPaths=new string[0];
+}
+public class RenameRule {
+    public string Search="",Replacement="";
+    public override string ToString(){
+        return "「"+Search+"」 → "+(String.IsNullOrEmpty(Replacement)?"（空欄・削除）":"「"+Replacement+"」");
+    }
+}
+internal static class RenameHistory {
+    internal static List<RenameRule> Rules(Settings settings){
+        if(settings.ExplorerRenameHistory==null)settings.ExplorerRenameHistory=new List<RenameRule>();
+        return settings.ExplorerRenameHistory;
+    }
+    internal static void Remember(Settings settings,string search,string replacement){
+        if(String.IsNullOrEmpty(search))return;
+        var rules=Rules(settings);
+        replacement=replacement??"";
+        rules.RemoveAll(x=>x==null||(x.Search==search&&x.Replacement==replacement));
+        rules.Insert(0,new RenameRule{Search=search,Replacement=replacement});
+    }
+}
+internal sealed class RenameRulePicker:TableLayoutPanel {
+    readonly Settings settings;
+    readonly Action save;
+    readonly ComboBox history=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill,AccessibleName="置換履歴",IntegralHeight=true,MaxDropDownItems=12};
+    readonly Button remove=new Button{Text="×",Dock=DockStyle.Fill,AccessibleName="選択した置換履歴を削除",Margin=new Padding(3,0,0,0)};
+    bool refreshing;
+    internal RenameRulePicker(Settings settings,Action save,Action<RenameRule> chosen){
+        this.settings=settings;this.save=save;
+        Dock=DockStyle.Fill;ColumnCount=2;RowCount=1;Margin=new Padding(0);
+        ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,40));
+        Controls.Add(history,0,0);Controls.Add(remove,1,0);
+        history.SelectedIndexChanged+=delegate{
+            var rule=history.SelectedItem as RenameRule;remove.Enabled=rule!=null;
+            if(!refreshing&&rule!=null)chosen(rule);
+        };
+        remove.Click+=delegate{
+            var rule=history.SelectedItem as RenameRule;
+            if(rule==null)return;
+            RenameHistory.Rules(settings).Remove(rule);
+            RefreshHistory();save();
+        };
+        RefreshHistory();
+    }
+    void RefreshHistory(){
+        refreshing=true;
+        try{
+            history.BeginUpdate();
+            try{
+                history.Items.Clear();history.Items.Add("置換履歴を選択");
+                foreach(var rule in RenameHistory.Rules(settings).Where(r=>r!=null&&!String.IsNullOrEmpty(r.Search)))history.Items.Add(rule);
+                history.SelectedIndex=0;remove.Enabled=false;
+            }finally{history.EndUpdate();}
+        }finally{refreshing=false;}
+    }
 }
 internal sealed class ExplorerEntry {
     internal string Path,Name;
@@ -71,6 +127,14 @@ internal static class ExplorerFiles {
     }
 
     internal const int Mp3Filter=1,Mp4Filter=2,FolderFilter=4,TextFilter=8,ImageFilter=16,AllFilterBits=31;
+    internal static int SingleFilter(int mask){
+        mask&=AllFilterBits;
+        return mask&-mask;
+    }
+    internal static int ToggleFilter(int current,int choice){
+        choice=SingleFilter(choice);
+        return SingleFilter(current)==choice?0:choice;
+    }
     internal static bool IsImage(string path){
         return new[]{".png",".jpg",".jpeg",".webp",".bmp",".gif",".tif",".tiff",".ico",".heic",".heif",".avif",".svg"}.Contains(Path.GetExtension(path),StringComparer.OrdinalIgnoreCase);
     }
@@ -351,7 +415,7 @@ internal sealed class ExplorerPane:UserControl {
         content.Controls.Add(list,0,3);
         var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
         string[] names={"MP3のみ","MP4のみ","フォルダのみ","テキストのみ","画像のみ"};
-        for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{if(loading)return;filter^=1<<n;LocationTab.FilterMask=filter;UpdateHeaders();Render();ScheduleSave();});row.Controls.Add(filters[i],i,0);}
+        for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{if(loading)return;filter=ExplorerFiles.ToggleFilter(filter,1<<n);LocationTab.FilterMask=filter;UpdateHeaders();Render();ScheduleSave();});row.Controls.Add(filters[i],i,0);}
         content.Controls.Add(row,0,4);info.Dock=DockStyle.Fill;info.TextAlign=ContentAlignment.MiddleLeft;info.AutoEllipsis=true;content.Controls.Add(info,0,5);
         var right=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(3,0,0,0)};
         right.RowStyles.Add(new RowStyle(SizeType.Percent,100));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
@@ -486,16 +550,22 @@ internal sealed class ExplorerPane:UserControl {
         var a=Selection();if(a.Length==0)return;
         if(a.Any(p=>Directory.Exists(p))&&a.Any(p=>File.Exists(p))){Fail(new IOException("ファイルとフォルダを分けて選択してください。"));return;}
         try{
-            using(var d=new Form{Text="一括リネーム",Width=520,Height=295,StartPosition=FormStartPosition.CenterParent,TopMost=FindForm()!=null&&FindForm().TopMost}){
-                var table=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Padding=new Padding(10)};
+            using(var d=new Form{Text="一括リネーム",Width=560,Height=345,StartPosition=FormStartPosition.CenterParent,TopMost=FindForm()!=null&&FindForm().TopMost}){
+                var table=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Padding=new Padding(10)};
+                for(int i=0;i<7;i++)table.RowStyles.Add(new RowStyle(SizeType.Percent,100f/7));
                 var replace=new RadioButton{Text="文字列置換",Checked=true,Dock=DockStyle.Fill};var serial=new RadioButton{Text="連番（接頭辞＋01から）",Dock=DockStyle.Fill};
                 var one=new TextBox{Dock=DockStyle.Fill};var two=new TextBox{Dock=DockStyle.Fill};
-                var hint=new Label{Text="検索文字列 / 置換文字列（大文字・小文字を区別）",Dock=DockStyle.Fill};serial.CheckedChanged+=delegate{hint.Text=serial.Checked?"1個目の欄に接頭辞を入力":"検索文字列 / 置換文字列（大文字・小文字を区別）";two.Enabled=!serial.Checked;};
-                var ok=new Button{Text="変更内容を確認",Dock=DockStyle.Fill,DialogResult=DialogResult.OK};foreach(Control c in new Control[]{replace,serial,hint,one,two,ok})table.Controls.Add(c);d.Controls.Add(table);d.AcceptButton=ok;
+                var picker=new RenameRulePicker(settings,save,rule=>{replace.Checked=true;one.Text=rule.Search;two.Text=rule.Replacement??"";});
+                var hint=new Label{Text="検索文字列 / 置換文字列（大文字・小文字を区別）",Dock=DockStyle.Fill};serial.CheckedChanged+=delegate{hint.Text=serial.Checked?"1個目の欄に接頭辞を入力":"検索文字列 / 置換文字列（大文字・小文字を区別）";two.Enabled=!serial.Checked;picker.Enabled=!serial.Checked;};
+                var ok=new Button{Text="変更内容を確認",Dock=DockStyle.Fill,DialogResult=DialogResult.OK};foreach(Control c in new Control[]{replace,serial,picker,hint,one,two,ok})table.Controls.Add(c);d.Controls.Add(table);d.AcceptButton=ok;
                 if(d.ShowDialog(this)!=DialogResult.OK)return;
                 if(!serial.Checked&&one.Text.Length==0)throw new IOException("検索文字列を入力してください。");
                 var target=a.Select((p,i)=>ExplorerFiles.RenameTarget(p,serial.Checked?one.Text+(i+1).ToString("D2"):(Directory.Exists(p)?Path.GetFileName(p):Path.GetFileNameWithoutExtension(p)).Replace(one.Text,two.Text))).ToArray();
-                if(Confirm("次の名前に変更します（"+a.Length+"件）:\n"+String.Join("\n",a.Zip(target,(x,y)=>Path.GetFileName(x)+" → "+Path.GetFileName(y)).Take(12))+(a.Length>12?"\nほか "+(a.Length-12)+" 件":"")))RenameMany(a,target);
+                if(Confirm("次の名前に変更します（"+a.Length+"件）:\n"+String.Join("\n",a.Zip(target,(x,y)=>Path.GetFileName(x)+" → "+Path.GetFileName(y)).Take(12))+(a.Length>12?"\nほか "+(a.Length-12)+" 件":""))){
+                    string find=one.Text,replacement=two.Text;
+                    Action remember=serial.Checked?(Action)null:()=>RenameHistory.Remember(settings,find,replacement);
+                    RenameMany(a,target,remember);
+                }
             }
         }catch(Exception ex){Fail(ex);}
     }
@@ -525,7 +595,7 @@ internal sealed class ExplorerPane:UserControl {
         }catch(Exception ex){Fail(ex);info.Text="コメントを更新できませんでした。";}
         finally{working=false;Enabled=true;workState(false);}
     }
-    void RenameMany(string[] a,string[] b){ExplorerFiles.ValidatePairs(a,b,true);Work(a.Concat(b).ToArray(),results=>{for(int i=0;i<a.Length;i++){ExplorerFiles.Move(a[i],b[i]);if(a[i]!=b[i])results.Add(new KeyValuePair<string,string>(a[i],b[i]));}});}
+    void RenameMany(string[] a,string[] b,Action success=null){ExplorerFiles.ValidatePairs(a,b,true);Work(a.Concat(b).ToArray(),results=>{for(int i=0;i<a.Length;i++){ExplorerFiles.Move(a[i],b[i]);if(a[i]!=b[i])results.Add(new KeyValuePair<string,string>(a[i],b[i]));}},success);}
     void CopySelect(bool move){var a=Selection();if(a.Length==0)return;clip=a;cut=move;try{var data=new DataObject();data.SetData(DataFormats.FileDrop,a);data.SetData("Preferred DropEffect",new MemoryStream(BitConverter.GetBytes(move?2:1)));Clipboard.SetDataObject(data,true);}catch{}paste.BackColor=Accent;info.Text=(move?"切り取り":"コピー")+" "+a.Length+" 件";}
     void Paste(){if(current=="")return;string[] a=clip;bool move=cut;
         try{var data=Clipboard.GetDataObject();if(data!=null&&!data.GetDataPresent(DataFormats.FileDrop))return;if(data!=null&&data.GetDataPresent(DataFormats.FileDrop)){a=(string[])data.GetData(DataFormats.FileDrop);move=false;var m=data.GetData("Preferred DropEffect") as MemoryStream;if(m!=null&&m.Length>=4)move=(BitConverter.ToInt32(m.ToArray(),0)&2)!=0;}}catch{}
@@ -540,11 +610,11 @@ internal sealed class ExplorerPane:UserControl {
     void DeleteSelected(){var a=Selection();if(a.Length==0)return;if(!Confirm(a.Length+" 件を削除しますか？\n共有フォルダなどではごみ箱に入らず完全削除になる場合があります。\n"+String.Join("\n",a.Select(Path.GetFileName).Take(8))))return;
         try{foreach(string p in a)ExplorerFiles.RejectLink(p);Work(a,r=>{foreach(string p in a)ExplorerFiles.RejectTreeLinks(p);foreach(string p in a){string real=JobPaths.Resolve(p);if(Directory.Exists(p))FileSystem.DeleteDirectory(real,UIOption.OnlyErrorDialogs,RecycleOption.SendToRecycleBin,UICancelOption.ThrowException);else FileSystem.DeleteFile(real,UIOption.OnlyErrorDialogs,RecycleOption.SendToRecycleBin,UICancelOption.ThrowException);r.Add(new KeyValuePair<string,string>(p,null));}});}catch(Exception ex){Fail(ex);}
     }
-    async void Work(string[] affected,Action<List<KeyValuePair<string,string>>> action){
+    async void Work(string[] affected,Action<List<KeyValuePair<string,string>>> action,Action success=null){
         if(working||loading||!approve(affected))return;
         ClosePreviews(affected);
         working=true;Enabled=false;workState(true);info.Text="ファイル操作中…";var changes=new List<KeyValuePair<string,string>>();
-        try{await Task.Run(()=>action(changes));}catch(Exception ex){Fail(ex);}
+        try{await Task.Run(()=>action(changes));if(changes.Count>0&&success!=null)success();}catch(Exception ex){Fail(ex);}
         finally{
             foreach(var pair in changes){
                 foreach(var tab in settings.ExplorerLocations){

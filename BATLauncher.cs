@@ -35,6 +35,7 @@ public class Settings {
     public int MenuRevision = 0;
     public string BmaxQueue = "";
     public List<ExplorerLocation> ExplorerLocations=new List<ExplorerLocation>();
+    public List<RenameRule> ExplorerRenameHistory=new List<RenameRule>();
     public int ExplorerTab=0,ExplorerWidth=760;
     public bool ExplorerExpanded=false;
     public string ExplorerTextApp="";
