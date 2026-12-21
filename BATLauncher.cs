@@ -36,6 +36,7 @@ public class Settings {
     public string BmaxQueue = "";
     public List<ExplorerLocation> ExplorerLocations=new List<ExplorerLocation>();
     public List<RenameRule> ExplorerRenameHistory=new List<RenameRule>();
+    public LauncherAppearance Appearance=new LauncherAppearance();
     public int ExplorerTab=0,ExplorerWidth=760;
     public bool ExplorerExpanded=false;
     public string ExplorerTextApp="";
@@ -60,9 +61,12 @@ static class Program {
     }
 }
 class Launcher : Form {
-    static readonly Color Bg = Color.FromArgb(21,26,35), PanelBg = Color.FromArgb(32,40,53),
-        Fg = Color.FromArgb(237,242,250), Muted = Color.FromArgb(160,177,195),
-        Accent = Color.FromArgb(47,121,190), Green = Color.FromArgb(21,126,81);
+    static Color Bg {get{return LauncherSkin.Palette.Background;}}
+    static Color PanelBg {get{return LauncherSkin.Palette.Panel;}}
+    static Color Fg {get{return LauncherSkin.Palette.Text;}}
+    static Color Muted {get{return LauncherSkin.Palette.Muted;}}
+    static Color Accent {get{return LauncherSkin.Palette.Accent;}}
+    static Color Green {get{return LauncherSkin.Palette.Green;}}
     readonly string configDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BATLauncher");
     string ConfigFile { get { return Path.Combine(configDir,"settings.xml"); } }
     Settings config;
@@ -157,7 +161,9 @@ class Launcher : Form {
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,92));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,76));
-        top.Controls.Add(new Label{Text="BAT Launcher",AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Font.FontFamily,13,FontStyle.Bold)},0,0);
+        var title=new Label{Text="BAT Launcher",AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Font.FontFamily,13,FontStyle.Bold)};
+        var appearanceMenu=new ContextMenuStrip();appearanceMenu.Items.Add("外観設定",null,delegate{EditAppearance();});title.ContextMenuStrip=appearanceMenu;top.Controls.Add(title,0,0);
+        FormClosed+=delegate{appearanceMenu.Dispose();};
         pin=Make("",delegate{TopMost=!TopMost;config.Topmost=TopMost;UpdatePin();SaveSettings();},36);pin.AutoSize=false;pin.Dock=DockStyle.Fill;top.Controls.Add(pin,1,0);UpdatePin();
         collapse=Make("折りたたむ",delegate{SetCompact(true);},36);collapse.AutoSize=false;collapse.Dock=DockStyle.Fill;top.Controls.Add(collapse,2,0);
         root.Controls.Add(top,0,0);
@@ -175,7 +181,7 @@ class Launcher : Form {
         var controls=Bar();remove=Make("選択解除",delegate{foreach(string p in fileList.SelectedItems.Cast<string>().ToArray())files.Remove(p);RefreshFiles();},34);
         clear=Make("全クリア",delegate{files.Clear();RefreshFiles();},34);
         newPreset=Make("＋処理登録",delegate{EditPreset(null);},34);
-        controls.Controls.Add(remove);controls.Controls.Add(clear);controls.Controls.Add(newPreset);root.Controls.Add(controls,0,4);
+        controls.Controls.Add(remove);controls.Controls.Add(clear);controls.Controls.Add(newPreset);controls.Controls.Add(Make("外観",EditAppearance,34));root.Controls.Add(controls,0,4);
         buttons.Dock=DockStyle.Fill;buttons.AutoScroll=true;buttons.WrapContents=false;buttons.FlowDirection=FlowDirection.TopDown;buttons.BackColor=PanelBg;root.Controls.Add(buttons,0,5);
         buttons.SizeChanged+=delegate{SizeButtons();};
         progressTimer.Tick+=delegate{RefreshProgress();};progressTimer.Start();FormClosed+=delegate{progressTimer.Dispose();};
@@ -204,11 +210,25 @@ class Launcher : Form {
         explorer.Visible=false;normalHost.Controls.Add(explorer,2,0);
         ResizeEnd+=delegate{if(!compact&&!adjustingLayout&&WindowState==FormWindowState.Normal)RememberExplorerSize();};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
-        Shown+=delegate{if(config.ExplorerExpanded)SetExplorer(true);CheckUpdate(false);};
+        HandleCreated+=delegate{if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic)LauncherSkin.GlassBackdrop.Apply(this,true);};
+        Shown+=delegate{ApplyAppearance();if(config.ExplorerExpanded)SetExplorer(true);CheckUpdate(false);};
         FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberExplorerSize();config.Width=leftWidth+Width-ClientSize.Width;config.Height=compact?fullSize.Height:Height;}explorer.SaveCurrentView();};
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
         RefreshFiles();Append(args.Where(p=>File.Exists(p)||Directory.Exists(p)));
     }
+    void EditAppearance(){
+        using(var d=new AppearanceDialog(config.Appearance)){
+            if(d.ShowDialog(this)!=DialogResult.OK||d.Result==null)return;
+            config.Appearance=d.Result;ApplyAppearance();SaveSettings();
+        }
+    }
+    void ApplyAppearance(){
+        LauncherSkin.Apply(this,config.Appearance,true);
+        if(!compact)MinimumSize=new Size(MinimumSize.Width,AppearanceMinHeight());
+        FixFileListHeight();RefreshProgress();
+        if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic&&!LauncherSkin.GlassActive)WriteLog("すりガラス背景効果が利用できないため、不透明な質感で表示します。");
+    }
+    int AppearanceMinHeight(){return Math.Min(Screen.FromControl(this).WorkingArea.Height,LauncherSkin.Height(normalMinimum.Height));}
     void FixFileListHeight(){
         if(root!=null&&root.RowStyles.Count>3)root.RowStyles[3].Height=fileList.ItemHeight*10+SystemInformation.HorizontalScrollBarHeight+fileList.Margin.Vertical+2;
     }
@@ -228,7 +248,7 @@ class Launcher : Form {
                 UpdateCompactText();SaveSettings();
             }else{
                 compact=false;compactRoot.Visible=false;
-                FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;MinimumSize=new Size(normalMinimum.Width+Seam+(explorerExpanded?420:0),normalMinimum.Height);
+                FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;MinimumSize=new Size(normalMinimum.Width+Seam+(explorerExpanded?420:0),AppearanceMinHeight());
                 Size=fullSize;normalHost.Visible=true;normalHost.BringToFront();FixFileListHeight();
                 if(restoreMaximized)WindowState=FormWindowState.Maximized;
                 else{var area=Screen.FromControl(this).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Math.Min(Width,area.Width))),Math.Max(area.Top,Math.Min(Top,area.Bottom-Math.Min(Height,area.Height))));}
@@ -255,7 +275,7 @@ class Launcher : Form {
             if(expanded){
                 int right=Math.Max(420,Math.Min(config.ExplorerWidth,available-leftWidth));
                 leftWidth=Math.Max(315,Math.Min(leftWidth,available-right));
-                MinimumSize=new Size(Math.Min(area.Width,normalMinimum.Width+Seam+420),normalMinimum.Height);
+                MinimumSize=new Size(Math.Min(area.Width,normalMinimum.Width+Seam+420),AppearanceMinHeight());
                 normalHost.ColumnStyles[0].SizeType=SizeType.Absolute;normalHost.ColumnStyles[0].Width=leftWidth;
                 normalHost.ColumnStyles[2].SizeType=SizeType.Percent;normalHost.ColumnStyles[2].Width=100;
                 explorer.Visible=true;explorerFold.Text="«\n収\n納";
@@ -264,7 +284,7 @@ class Launcher : Form {
                 explorer.Visible=false;explorerFold.Text="»\n展\n開";
                 normalHost.ColumnStyles[0].SizeType=SizeType.Percent;normalHost.ColumnStyles[0].Width=100;
                 normalHost.ColumnStyles[2].SizeType=SizeType.Absolute;normalHost.ColumnStyles[2].Width=0;
-                MinimumSize=new Size(normalMinimum.Width+Seam,normalMinimum.Height);
+                MinimumSize=new Size(normalMinimum.Width+Seam,AppearanceMinHeight());
                 Width=leftWidth+Seam+border;
             }
             Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Width)),Top);
@@ -319,7 +339,7 @@ class Launcher : Form {
     }
     void SaveSettings(){try{Directory.CreateDirectory(configDir);string tmp=ConfigFile+".tmp";using(var f=File.Create(tmp))new XmlSerializer(typeof(Settings)).Serialize(f,config);if(File.Exists(ConfigFile))File.Replace(tmp,ConfigFile,ConfigFile+".bak",true);else File.Move(tmp,ConfigFile);}catch(Exception e){MessageBox.Show(this,"設定保存失敗: "+e.Message);}}
     FlowLayoutPanel Bar(){return new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(0),BackColor=Bg};}
-    Button Make(string t,Action a,int h){var b=new Button{Text=t,Height=h,AutoSize=true,FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=Color.FromArgb(65,80,98);b.Click+=delegate{a();};return b;}
+    Button Make(string t,Action a,int h){var b=new SkinButton{Text=t,Height=LauncherSkin.Height(h),AutoSize=true,FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;b.Click+=delegate{a();};return b;}
     void BindDrop(Control c){c.AllowDrop=true;c.DragEnter+=DragCheck;c.DragOver+=DragCheck;c.DragDrop+=delegate(object s,DragEventArgs e){if(e.Data.GetDataPresent(DataFormats.FileDrop)){var p=e.Data.GetData(DataFormats.FileDrop) as string[];if(p!=null)Append(p);}};foreach(Control x in c.Controls)BindDrop(x);}
     void DragCheck(object s,DragEventArgs e){e.Effect=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;}
     void Append(IEnumerable<string> paths){bool valid=false;foreach(string p in paths)if(File.Exists(p)||Directory.Exists(p)){valid=true;if(!files.Contains(p,StringComparer.OrdinalIgnoreCase))files.Add(p);}RefreshFiles();if(compact&&valid)SetCompact(false);}
@@ -357,8 +377,8 @@ class Launcher : Form {
             foreach(var p in DisplayPresets(visible)){
                 Preset item=p;
                 string title=item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):item.Cinema?CinemaBase()==null:!item.NativeInitial&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
-                var b=new OperationButton{Text=title,Height=43,FlatStyle=FlatStyle.Flat,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand,AutoEllipsis=true};
-                b.FlatAppearance.BorderColor=Color.FromArgb(65,80,98);
+                var b=new OperationButton{Text=title,Height=LauncherSkin.Height(43),FlatStyle=FlatStyle.Flat,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand,AutoEllipsis=true};
+                b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;
                 b.Click+=delegate{if(PresetTargets.Visible(config.Presets,TargetInputs()).Contains(item)){active=item;UpdateState();}else ShowJobs();};
                 b.AutoSize=false;b.TextAlign=ContentAlignment.MiddleLeft;b.BackColor=active==item?Accent:PanelBg;b.Tag=item;buttons.Controls.Add(b);BindDrop(b);
             }

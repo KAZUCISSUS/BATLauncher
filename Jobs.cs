@@ -164,13 +164,13 @@ internal sealed class WorkProgress {
         return new WorkProgress(phase,done,total,label);
     }
 }
-internal sealed class OperationButton:Button {
+internal sealed class OperationButton:SkinButton {
     WorkProgress progress=new WorkProgress(WorkPhase.Idle);
     int animation;
     internal void Display(WorkProgress value,int tick){
-        if(progress.Phase==value.Phase&&progress.Done==value.Done&&progress.Total==value.Total&&progress.Label==value.Label&&!value.Animated)return;
+        var pad=value.Phase==WorkPhase.Idle?new Padding(5,0,5,0):new Padding(5,0,5,LauncherSkin.Height(19));
+        if(progress.Phase==value.Phase&&progress.Done==value.Done&&progress.Total==value.Total&&progress.Label==value.Label&&!value.Animated&&Padding==pad)return;
         progress=value;animation=tick;
-        var pad=value.Phase==WorkPhase.Idle?new Padding(5,0,5,0):new Padding(5,0,5,19);
         if(Padding!=pad)Padding=pad;
         AccessibleDescription=value.Label;Invalidate();
     }
@@ -180,18 +180,19 @@ internal sealed class OperationButton:Button {
         Color color=progress.Phase==WorkPhase.Complete?Color.FromArgb(54,213,139):
             progress.Phase==WorkPhase.Error?Color.FromArgb(255,112,112):
             progress.Phase==WorkPhase.Working?Color.FromArgb(50,200,255):Color.FromArgb(245,198,76);
-        int w=Math.Max(0,ClientSize.Width-2),h=ClientSize.Height;
+        int inset=LauncherSkin.Current.Material=="Classic"?1:Math.Max(3,LauncherSkin.Current.Radius/2);
+        int w=Math.Max(0,ClientSize.Width-2*inset),h=ClientSize.Height;
         if(w==0||h<10)return;
-        using(var background=new SolidBrush(Color.FromArgb(16,24,33)))e.Graphics.FillRectangle(background,1,h-6,w,5);
+        using(var background=new SolidBrush(Color.FromArgb(16,24,33)))e.Graphics.FillRectangle(background,inset,h-6,w,5);
         int fill=progress.Total>0?(int)((long)w*progress.Done/progress.Total):0;
         if(progress.Phase==WorkPhase.Complete)fill=w;
         using(var brush=new SolidBrush(color)){
-            if(progress.Animated){int length=Math.Max(8,w/4),x=(animation*12)%(w+length)-length;int left=Math.Max(x,0),right=Math.Min(x+length,w);if(right>left)e.Graphics.FillRectangle(brush,1+left,h-6,right-left,5);}
-            else if(fill>0)e.Graphics.FillRectangle(brush,1,h-6,fill,5);
-            else if(progress.Phase!=WorkPhase.Working)e.Graphics.FillRectangle(brush,1,h-6,Math.Min(8,w),5);
+            if(progress.Animated){int length=Math.Max(8,w/4),x=(animation*12)%(w+length)-length;int left=Math.Max(x,0),right=Math.Min(x+length,w);if(right>left)e.Graphics.FillRectangle(brush,inset+left,h-6,right-left,5);}
+            else if(fill>0)e.Graphics.FillRectangle(brush,inset,h-6,fill,5);
+            else if(progress.Phase!=WorkPhase.Working)e.Graphics.FillRectangle(brush,inset,h-6,Math.Min(8,w),5);
         }
         using(var f=new Font(Font.FontFamily,Math.Max(7f,Font.Size-2f))){
-            TextRenderer.DrawText(e.Graphics,progress.Label,f,new Rectangle(5,h-22,Math.Max(0,w-9),15),color,TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(e.Graphics,progress.Label,f,new Rectangle(5,h-LauncherSkin.Height(22),Math.Max(0,w-9),LauncherSkin.Height(15)),color,TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
         }
     }
 }

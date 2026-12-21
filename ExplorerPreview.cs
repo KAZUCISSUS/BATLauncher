@@ -246,7 +246,7 @@ internal sealed class AudioMiniPlayer:UserControl {
     System.Threading.CancellationTokenSource pending;
     internal string SourcePath{get{return source;}}
     internal AudioMiniPlayer(){
-        Dock=DockStyle.Fill;BackColor=Color.FromArgb(32,40,53);ForeColor=Color.White;
+        Dock=DockStyle.Fill;BackColor=LauncherSkin.Palette.Panel;ForeColor=LauncherSkin.Palette.Text;
         var grid=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,ColumnCount=1,Margin=new Padding(0)};
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute,24));grid.RowStyles.Add(new RowStyle(SizeType.Absolute,23));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         grid.Controls.Add(title,0,0);grid.Controls.Add(seek,0,1);
@@ -254,7 +254,7 @@ internal sealed class AudioMiniPlayer:UserControl {
         bar.Controls.Add(Button("▶",delegate{if(ready)media.Play();else if(source!=null)Open(source);}));
         bar.Controls.Add(Button("Ⅱ",delegate{if(ready)media.Pause();}));
         bar.Controls.Add(Button("■ 停止",Stop));
-        var repeatButton=Button("1回再生",delegate{});repeatButton.Click+=delegate{repeat=!repeat;repeatButton.Text=repeat?"リピート":"1回再生";repeatButton.BackColor=repeat?Color.FromArgb(47,121,190):Color.FromArgb(32,40,53);};bar.Controls.Add(repeatButton);
+        var repeatButton=Button("1回再生",delegate{});repeatButton.Click+=delegate{repeat=!repeat;repeatButton.Text=repeat?"リピート":"1回再生";repeatButton.BackColor=repeat?LauncherSkin.Palette.Accent:LauncherSkin.Palette.Panel;};bar.Controls.Add(repeatButton);
         var volume=new TrackBar{Minimum=0,Maximum=100,Value=65,Width=85,TickStyle=TickStyle.None,AutoSize=false,Height=30};
         volume.Scroll+=delegate{media.Volume=volume.Value/100.0;};media.Volume=.65;bar.Controls.Add(volume);
         grid.Controls.Add(bar,0,2);Controls.Add(grid);
@@ -265,7 +265,7 @@ internal sealed class AudioMiniPlayer:UserControl {
         tick.Tick+=delegate{if(!ready||source==null||!media.NaturalDuration.HasTimeSpan)return;try{var duration=media.NaturalDuration.TimeSpan;var pos=media.Position;seek.Value=Math.Max(0,Math.Min(1000,(int)(1000*pos.TotalSeconds/Math.Max(.001,duration.TotalSeconds))));title.Text=pos.ToString(@"mm\:ss")+" / "+duration.ToString(@"mm\:ss")+"   "+Path.GetFileName(source);}catch{}};
         tick.Start();Disposed+=delegate{closed=true;Stop();tick.Dispose();};
     }
-    Button Button(string text,Action action){var b=new Button{Text=text,AutoSize=true,Height=31,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,ForeColor=Color.White,BackColor=Color.FromArgb(32,40,53)};b.Click+=delegate{try{action();}catch(Exception ex){title.Text=ex.Message;}};return b;}
+    Button Button(string text,Action action){var b=new SkinButton{Text=text,AutoSize=true,Height=LauncherSkin.Height(31),Margin=new Padding(2),FlatStyle=FlatStyle.Flat,ForeColor=LauncherSkin.Palette.Text,BackColor=LauncherSkin.Palette.Panel};b.Click+=delegate{try{action();}catch(Exception ex){title.Text=ex.Message;}};return b;}
     internal void Stop(){
         generation++;if(pending!=null){pending.Cancel();pending=null;}
         ready=false;seek.Enabled=false;seek.Value=0;try{media.Stop();media.Close();}catch{}

@@ -258,7 +258,10 @@ internal static class ExplorerFiles {
     }
 }
 internal sealed class ExplorerPane:UserControl {
-    static readonly Color Bg=Color.FromArgb(21,26,35),PanelBg=Color.FromArgb(32,40,53),Fg=Color.FromArgb(237,242,250),Accent=Color.FromArgb(47,121,190);
+    static Color Bg {get{return LauncherSkin.Palette.Background;}}
+    static Color PanelBg {get{return LauncherSkin.Palette.Panel;}}
+    static Color Fg {get{return LauncherSkin.Palette.Text;}}
+    static Color Accent {get{return LauncherSkin.Palette.Accent;}}
     readonly Settings settings;
     readonly Action save;
     readonly Action<IEnumerable<string>> add;
@@ -375,7 +378,7 @@ internal sealed class ExplorerPane:UserControl {
         for(int i=0;i<5;i++)tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
         for(int i=0;i<3;i++)tools.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));
         tools.Controls.Add(Make("開く",OpenSelected),0,0);tools.Controls.Add(Make("名前変更",Rename),1,0);tools.Controls.Add(Make("一括変更",BulkRename),2,0);
-        multi=Make("複数選択",ToggleMulti);tools.Controls.Add(multi,3,0);var send=Make("Launcherへ追加",AddSelected);send.BackColor=Color.FromArgb(21,126,81);tools.Controls.Add(send,4,0);
+        multi=Make("複数選択",ToggleMulti);tools.Controls.Add(multi,3,0);var send=Make("Launcherへ追加",AddSelected);send.BackColor=LauncherSkin.Palette.Green;tools.Controls.Add(send,4,0);
         tools.Controls.Add(Make("コピー",delegate{CopySelect(false);}),0,1);tools.Controls.Add(Make("切り取り",delegate{CopySelect(true);}),1,1);paste=Make("貼り付け",Paste);tools.Controls.Add(paste,2,1);tools.Controls.Add(Make("新規フォルダ",NewFolder),3,1);tools.Controls.Add(Make("削除",DeleteSelected),4,1);
         var editBat=Make("BAT編集",EditBat);tools.Controls.Add(editBat,0,2);tools.SetColumnSpan(editBat,2);
         mapAppearance=Make("Expert譜面設定",EditMapAppearance);tools.Controls.Add(mapAppearance,2,2);tools.SetColumnSpan(mapAppearance,3);mapAppearance.Visible=false;
@@ -426,7 +429,7 @@ internal sealed class ExplorerPane:UserControl {
         Disposed+=delegate{persistTimer.Stop();persistTimer.Dispose();ClosePreviews(null);icons.Dispose();};
     }
     static void StyleText(TextBox b){b.BackColor=PanelBg;b.ForeColor=Fg;b.BorderStyle=BorderStyle.FixedSingle;}
-    Button Make(string text,Action click){var b=new Button{Text=text,Dock=DockStyle.Fill,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=Color.FromArgb(65,80,98);b.Click+=delegate{if(!working)click();};return b;}
+    Button Make(string text,Action click){var b=new SkinButton{Text=text,Dock=DockStyle.Fill,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;b.Click+=delegate{if(!working)click();};return b;}
     ExplorerLocation LocationTab{get{return settings.ExplorerLocations[selectedTab];}}
     internal void OpenCurrent(){
         var tab=LocationTab;
@@ -436,7 +439,7 @@ internal sealed class ExplorerPane:UserControl {
     }
     void RebuildTabs(){
         foreach(Control c in tabs.Controls.Cast<Control>().ToArray())c.Dispose();tabs.Controls.Clear();
-        for(int i=0;i<settings.ExplorerLocations.Count;i++){int n=i;var b=Make(settings.ExplorerLocations[i].Name,delegate{SwitchTab(n);});b.Dock=DockStyle.None;b.Width=76;b.Height=54;b.Margin=new Padding(2);b.BackColor=i==selectedTab?Accent:PanelBg;tabs.Controls.Add(b);}
+        for(int i=0;i<settings.ExplorerLocations.Count;i++){int n=i;var b=Make(settings.ExplorerLocations[i].Name,delegate{SwitchTab(n);});b.Dock=DockStyle.None;b.Width=76;b.Height=LauncherSkin.Height(54);b.Margin=new Padding(2);b.BackColor=i==selectedTab?Accent:PanelBg;tabs.Controls.Add(b);}
     }
     async void LoadFolder(string path){
         RememberView();

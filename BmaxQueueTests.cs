@@ -30,6 +30,7 @@ internal static class BmaxQueueTests {
             TestBasExpert(root);
             TestVrKeyboard(root);
             TestOperationProgress();
+            TestLauncherSkin();
             TestTargets(root);
             TestScheduling(root);
             TestManualFallback();
@@ -219,6 +220,39 @@ exit 0
             using(var bitmap=new System.Drawing.Bitmap(button.Width,button.Height)){button.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,button.Width,button.Height));Check(bitmap.GetPixel(20,button.Height-4).ToArgb()==System.Drawing.Color.FromArgb(54,213,139).ToArgb(),"Green bar painted at lower edge");}
         }
         Console.WriteLine("Operation progress: independent / aggregate / retry / queued / terminal / visual paint PASS");
+    }
+    static void TestLauncherSkin(){
+        var original=LauncherSkin.Current;
+        using(var form=new Form{BackColor=LauncherSkin.Palette.Background,ForeColor=LauncherSkin.Palette.Text,Font=new System.Drawing.Font("Yu Gothic UI",10)})
+        using(var button=new OperationButton{Width=320,Height=43,Text="工程テスト",FlatStyle=FlatStyle.Flat,BackColor=LauncherSkin.Palette.Panel})
+        using(var list=new ListBox{Top=70,Width=320,BackColor=LauncherSkin.Palette.Panel}){
+            try{
+                form.Controls.Add(button);form.Controls.Add(list);list.Items.AddRange(new object[]{"a","b"});list.SelectedIndex=1;
+                int clicks=0;button.Click+=delegate{clicks++;};
+                foreach(string material in LauncherSkin.Ids){
+                    var a=new LauncherAppearance{Material=material,Radius=12,Depth=75,FontSize=12};
+                    LauncherSkin.Apply(form,a,false);
+                    Check(LauncherSkin.Current.Material==material&&form.BackColor==LauncherSkin.Palette.Background,"Skin applied: "+material);
+                    Check(Math.Abs(button.Font.SizeInPoints-12)<.1&&list.SelectedIndex==1,"Font and selection: "+material);
+                    button.Display(new WorkProgress(WorkPhase.Complete,8,8,"完了"),1);
+                    using(var bmp=new System.Drawing.Bitmap(button.Width,button.Height)){
+                        button.DrawToBitmap(bmp,new System.Drawing.Rectangle(0,0,bmp.Width,bmp.Height));
+                        Check(bmp.GetPixel(bmp.Width/2,bmp.Height-4).ToArgb()==System.Drawing.Color.FromArgb(54,213,139).ToArgb(),"Themed progress: "+material);
+                    }
+                }
+                var config=new Settings{Appearance=new LauncherAppearance{Material="Wood",FontSize=11.5f,Radius=14,Depth=80,AccentArgb=123,Acrylic=false}};
+                var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+                using(var stream=new MemoryStream()){
+                    serializer.Serialize(stream,config);stream.Position=0;
+                    var restored=((Settings)serializer.Deserialize(stream)).Appearance;
+                    Check(restored.Material=="Wood"&&restored.FontSize==11.5f&&restored.Radius==14&&restored.Depth==80&&restored.AccentArgb==123&&!restored.Acrylic,"Skin settings round trip");
+                }
+                using(var d=new AppearanceDialog(config.Appearance))Check(d.Result==null&&config.Appearance.Material=="Wood","Dialog does not mutate persisted settings");
+                var invalid=LauncherSkin.Safe(new LauncherAppearance{Material="unknown",FontSize=99,Radius=100,Depth=-1});
+                Check(invalid.Material=="Classic"&&invalid.FontSize==13&&invalid.Radius==18&&invalid.Depth==0,"Validate appearance settings");
+            }finally{LauncherSkin.Apply(form,original,false);}
+        }
+        Console.WriteLine("Launcher skin seven themes, progress paint, font, selection, settings: PASS");
     }
     static void TestTargets(string root){
         string folder=Path.Combine(root,"map");

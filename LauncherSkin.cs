@@ -1,0 +1,256 @@
+using System;
+using System.Linq;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
+
+public class LauncherAppearance {
+    public string Material="Classic",FontName="Yu Gothic UI";
+    public float FontSize=10;
+    public int Radius=10,Depth=65,AccentArgb=0;
+    public bool Acrylic=true;
+    internal LauncherAppearance Copy(){return (LauncherAppearance)MemberwiseClone();}
+}
+internal sealed class SkinPalette {
+    internal Color Background,Panel,Text,Muted,Accent,Green,Border;
+    internal SkinPalette(Color background,Color panel,Color text,Color muted,Color accent,Color green,Color border){
+        Background=background;Panel=panel;Text=text;Muted=muted;Accent=accent;Green=green;Border=border;
+    }
+}
+internal static class LauncherSkin {
+    internal static readonly string[] Ids={"Classic","Glossy","Matte","Glass","Obsidian","Wood","Sapphire"};
+    internal static readonly string[] Names={"現在の標準","光沢プラスチック","ザラザラマット","すりガラス","黒曜石","木目調","サファイア"};
+    internal static LauncherAppearance Current=new LauncherAppearance();
+    internal static SkinPalette Palette=Get(Current);
+    internal static bool GlassActive;
+    internal static Color C(int value){return Color.FromArgb(255,(value>>16)&255,(value>>8)&255,value&255);}
+    internal static Color Mix(Color a,Color b,float k){k=Math.Max(0,Math.Min(1,k));return Color.FromArgb((int)(a.R+(b.R-a.R)*k),(int)(a.G+(b.G-a.G)*k),(int)(a.B+(b.B-a.B)*k));}
+    internal static LauncherAppearance Safe(LauncherAppearance a){
+        a=a==null?new LauncherAppearance():a.Copy();
+        if(!Ids.Contains(a.Material))a.Material="Classic";
+        if(Single.IsNaN(a.FontSize)||Single.IsInfinity(a.FontSize))a.FontSize=10;
+        a.FontSize=Math.Max(8,Math.Min(13,a.FontSize));a.Radius=Math.Max(0,Math.Min(18,a.Radius));a.Depth=Math.Max(0,Math.Min(100,a.Depth));
+        if(String.IsNullOrWhiteSpace(a.FontName))a.FontName="Yu Gothic UI";
+        try{using(var f=new Font(a.FontName,a.FontSize))a.FontName=f.FontFamily.Name;}catch{a.FontName="Yu Gothic UI";}
+        return a;
+    }
+    internal static SkinPalette Get(LauncherAppearance a){
+        int[] c;
+        switch(a.Material){
+            case "Glossy":c=new[]{0x131c2c,0x223955,0xf5f9ff,0xb5c9e4,0x2166ae,0x197e60,0x52789d};break;
+            case "Matte":c=new[]{0x242526,0x34383c,0xf0f1ee,0xc3c8c7,0x376a76,0x31674f,0x626a6b};break;
+            case "Glass":c=new[]{0x202838,0x354254,0xffffff,0xd3e0f2,0x246d99,0x227459,0x9fb5c8};break;
+            case "Obsidian":c=new[]{0x101016,0x1c2029,0xf6f5ff,0xc1c0ce,0x343e79,0x1d745b,0x616273};break;
+            case "Wood":c=new[]{0x221812,0x493027,0xfff3e3,0xddc4ad,0x80502b,0x406644,0x987452};break;
+            case "Sapphire":c=new[]{0x08172d,0x142c55,0xf3f9ff,0xb1c9eb,0x145caa,0x196d70,0x537fb5};break;
+            default:c=new[]{0x151a23,0x202835,0xedf2fa,0xa0b1c3,0x2f79be,0x157e51,0x415062};break;
+        }
+        Color accent=a.AccentArgb==0?C(c[4]):Color.FromArgb(255,Color.FromArgb(a.AccentArgb));
+        // Darken light accents so white labels retain readable contrast.
+        while((accent.R*299+accent.G*587+accent.B*114)/1000>120)accent=Mix(accent,Color.Black,.15f);
+        return new SkinPalette(C(c[0]),C(c[1]),C(c[2]),C(c[3]),accent,C(c[5]),C(c[6]));
+    }
+    internal static int Height(int baseline){return (int)Math.Round(baseline*Math.Max(1,Current.FontSize/10f));}
+    static readonly Dictionary<string,Font> fonts=new Dictionary<string,Font>();
+    internal static Font FontFor(float size,FontStyle style){
+        string name=Current.FontName,key=name+"|"+size.ToString(System.Globalization.CultureInfo.InvariantCulture)+"|"+style;
+        Font f;if(!fonts.TryGetValue(key,out f)){try{f=new Font(name,size,style);}catch{f=new Font("Yu Gothic UI",size,style);}fonts[key]=f;}return f;
+    }
+    static Color ConvertColor(Color c,SkinPalette before,SkinPalette after){
+        if(c==before.Background||c==Color.Black&&before.Background==Color.Black)return after.Background;
+        if(c==before.Panel)return after.Panel;
+        if(c==before.Accent)return after.Accent;
+        if(c==before.Green||c==C(0x157e51))return after.Green;
+        if(c==before.Text||c==Color.White)return after.Text;
+        if(c==before.Muted)return after.Muted;
+        if(c==before.Border)return after.Border;
+        return c;
+    }
+    sealed class Baseline {internal float Size;internal int Height;internal float Value;}
+    static readonly ConditionalWeakTable<object,Baseline> baselines=new ConditionalWeakTable<object,Baseline>();
+    static IEnumerable<Control> Walk(Control c){yield return c;foreach(Control x in c.Controls)foreach(var y in Walk(x))yield return y;}
+    // Apply in-place, preserving controls, scroll positions, active jobs and media playback.
+    internal static void Apply(Form form,LauncherAppearance appearance,bool requestGlass){
+        var old=Palette;var previous=Current;
+        var controls=Walk(form).ToArray();
+        var snapshots=controls.Select(c=>new{Control=c,Back=c.BackColor,Fore=c.ForeColor,Size=c.Font.SizeInPoints,Style=c.Font.Style}).ToArray();
+        Current=Safe(appearance);Palette=Get(Current);
+        bool glass=Current.Material=="Glass"&&Current.Acrylic&&requestGlass&&GlassBackdrop.Apply(form,true);
+        if(!glass&&requestGlass)GlassBackdrop.Apply(form,false);
+        GlassActive=glass;
+        form.SuspendLayout();
+        try{
+            foreach(var x in snapshots){
+                var c=x.Control;
+                var baseline=baselines.GetValue(c,k=>new Baseline{Size=x.Size-previous.FontSize+10,Height=(int)Math.Round(c.Height/Math.Max(1,previous.FontSize/10f))});
+                c.BackColor=previous.Material=="Glass"&&x.Back==Color.Black?Palette.Background:ConvertColor(x.Back,old,Palette);c.ForeColor=ConvertColor(x.Fore,old,Palette);
+                c.Font=FontFor(Math.Max(7,Current.FontSize+baseline.Size-10),x.Style);
+                // Only expose glass through layout surfaces, not through readable lists or edit fields.
+                if((c is Form||c is TableLayoutPanel||c is FlowLayoutPanel||c is ExplorerPane)&&
+                   (x.Back==old.Background||x.Back==Color.Black||x.Back==Color.Transparent))
+                    c.BackColor=glass?Color.Black:Palette.Background;
+                if(c is Button){
+                    var b=(Button)c;b.FlatAppearance.BorderColor=Palette.Border;
+                    b.AutoEllipsis=true;
+                    if(b.Dock==DockStyle.None||b is OperationButton)b.Height=Height(baseline.Height);
+                }
+                if(c is ListView){
+                    var list=(ListView)c;
+                    foreach(ListViewItem item in list.Items)foreach(ListViewItem.ListViewSubItem sub in item.SubItems){
+                        sub.BackColor=ConvertColor(sub.BackColor,old,Palette);sub.ForeColor=ConvertColor(sub.ForeColor,old,Palette);
+                    }
+                }
+                var t=c as TableLayoutPanel;if(t!=null)foreach(RowStyle row in t.RowStyles)if(row.SizeType==SizeType.Absolute&&row.Height<170){
+                    var size=baselines.GetValue(row,k=>new Baseline{Value=row.Height/Math.Max(1,previous.FontSize/10f)});
+                    row.Height=Height((int)Math.Round(size.Value));
+                }
+                c.Invalidate();
+            }
+        }finally{form.ResumeLayout(true);}
+    }
+    // Windows 11 compositor, no screenshot capture or transparent hit-test holes.
+    internal static class GlassBackdrop {
+        [StructLayout(LayoutKind.Sequential)]struct Margins {internal int Left,Right,Top,Bottom;}
+        [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+        [DllImport("dwmapi.dll")]static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd,ref Margins margins);
+        internal static bool Apply(Form form,bool on){
+            try{
+                if(!form.IsHandleCreated&&!on)return false;
+                var handle=form.Handle;int material=on?3:1,dark=on?1:0;
+                if(DwmSetWindowAttribute(handle,38,ref material,4)!=0)return false;
+                DwmSetWindowAttribute(handle,20,ref dark,4);
+                var m=new Margins{Left=on?-1:0,Right=on?-1:0,Top=on?-1:0,Bottom=on?-1:0};
+                if(DwmExtendFrameIntoClientArea(handle,ref m)==0)return on;
+                material=1;DwmSetWindowAttribute(handle,38,ref material,4);return false;
+            }catch{return false;}
+        }
+    }
+    internal static GraphicsPath Rounded(Rectangle r,int radius){
+        var path=new GraphicsPath();int d=Math.Min(Math.Min(r.Width,r.Height),radius*2);
+        if(d<=1){path.AddRectangle(r);return path;}
+        path.AddArc(r.Left,r.Top,d,d,180,90);path.AddArc(r.Right-d,r.Top,d,d,270,90);
+        path.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);path.AddArc(r.Left,r.Bottom-d,d,d,90,90);path.CloseFigure();return path;
+    }
+    // Deterministic small material swatches; cached once, no generated files or per-frame random allocations.
+    static readonly Dictionary<string,Bitmap> textures=new Dictionary<string,Bitmap>();
+    internal static Bitmap Texture(string material){
+        Bitmap bmp;if(textures.TryGetValue(material,out bmp))return bmp;
+        bmp=new Bitmap(192,96,System.Drawing.Imaging.PixelFormat.Format32bppArgb);var rng=new Random(24119);
+        for(int y=0;y<bmp.Height;y++)for(int x=0;x<bmp.Width;x++){
+            double grain=rng.NextDouble()*2-1;int shade=0;double alpha=0;
+            if(material=="Matte"||material=="Glass"){shade=grain>0?255:0;alpha=Math.Abs(grain)*(material=="Matte"?38:22);}
+            else if(material=="Wood"){
+                double line=Math.Sin(y*.37+Math.Sin(x*.027)*1.7+Math.Sin(x*.061+y*.043)*.8)+.38*Math.Sin(y*1.52+Math.Sin(x*.025)*2);
+                shade=line>0?255:0;alpha=Math.Abs(line)*25+Math.Abs(grain)*7;
+            }else if(material=="Obsidian"){
+                double vein=Math.Sin(x*.055+y*.095+Math.Sin(x*.066)*1.8);
+                shade=vein>.89?200:0;alpha=vein>.89?22:Math.Abs(grain)*12;
+            }else if(material=="Sapphire"){
+                double facet=Math.Sin(x*.075+y*.10)*Math.Cos(x*.031-y*.14);
+                shade=facet>0?220:0;alpha=Math.Abs(facet)*28;
+            }
+            bmp.SetPixel(x,y,Color.FromArgb(Math.Max(0,Math.Min(75,(int)alpha)),shade,shade,shade));
+        }
+        textures[material]=bmp;return bmp;
+    }
+}
+internal class SkinButton:Button {
+    bool hover,pressed;
+    protected override void OnMouseEnter(EventArgs e){hover=true;base.OnMouseEnter(e);Invalidate();}
+    protected override void OnMouseLeave(EventArgs e){hover=false;pressed=false;base.OnMouseLeave(e);Invalidate();}
+    protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)pressed=true;base.OnMouseDown(e);Invalidate();}
+    protected override void OnMouseUp(MouseEventArgs e){pressed=false;base.OnMouseUp(e);Invalidate();}
+    protected override void OnPaint(PaintEventArgs e){
+        var a=LauncherSkin.Current;if(a.Material=="Classic"){base.OnPaint(e);return;}
+        PaintSurface(e.Graphics,ClientRectangle,BackColor,a,hover,pressed,Enabled,Parent==null?LauncherSkin.Palette.Background:Parent.BackColor);
+        Rectangle text=new Rectangle(Padding.Left+4,Padding.Top+2,Math.Max(0,Width-Padding.Horizontal-8),Math.Max(0,Height-Padding.Vertical-4));
+        var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
+        flags|=TextAlign==ContentAlignment.MiddleLeft?TextFormatFlags.Left:TextFormatFlags.HorizontalCenter;
+        flags|=this is OperationButton?TextFormatFlags.SingleLine:TextFormatFlags.WordBreak;
+        if(text.Width>0&&text.Height>0)TextRenderer.DrawText(e.Graphics,Text,Font,text,Enabled?ForeColor:LauncherSkin.Palette.Muted,flags);
+        if(Focused&&ShowFocusCues&&text.Width>0&&text.Height>0)ControlPaint.DrawFocusRectangle(e.Graphics,text,ForeColor,BackColor);
+    }
+    internal static void PaintSurface(Graphics g,Rectangle rect,Color color,LauncherAppearance a,bool hover,bool pressed,bool enabled,Color background){
+        if(rect.Width<4||rect.Height<4)return;
+        g.Clear(background);g.SmoothingMode=SmoothingMode.AntiAlias;
+        if(a.Material=="Classic"){using(var b=new SolidBrush(color))g.FillRectangle(b,rect);using(var pen=new Pen(LauncherSkin.Get(a).Border))g.DrawRectangle(pen,rect.X,rect.Y,rect.Width-1,rect.Height-1);return;}
+        var r=new Rectangle(rect.X+1,rect.Y+1,rect.Width-3,rect.Height-3);
+        float depth=a.Depth/100f;
+        if(hover)color=LauncherSkin.Mix(color,Color.White,.08f);
+        if(pressed)color=LauncherSkin.Mix(color,Color.Black,.20f);
+        if(!enabled)color=LauncherSkin.Mix(color,background,.45f);
+        bool gloss=a.Material=="Glossy"||a.Material=="Obsidian"||a.Material=="Sapphire";
+        using(var shape=LauncherSkin.Rounded(r,a.Radius)){
+            using(var grad=new LinearGradientBrush(r,LauncherSkin.Mix(color,Color.White,(gloss?.28f:.10f)*depth),LauncherSkin.Mix(color,Color.Black,.35f*depth),90f)){
+                if(gloss){grad.InterpolationColors=new ColorBlend{Colors=new[]{LauncherSkin.Mix(color,Color.White,.38f*depth),LauncherSkin.Mix(color,Color.White,.12f*depth),color,LauncherSkin.Mix(color,Color.Black,.38f*depth)},Positions=new[]{0f,.44f,.48f,1f}};}
+                g.FillPath(grad,shape);
+            }
+            if(a.Material!="Glossy"){
+                using(var brush=new TextureBrush(LauncherSkin.Texture(a.Material),WrapMode.Tile))g.FillPath(brush,shape);
+            }
+            using(var border=new Pen(LauncherSkin.Mix(color,Color.White,.26f+.20f*depth)))g.DrawPath(border,shape);
+            if(depth>0&&r.Height>7){
+                var inside=new Rectangle(r.X+2,r.Y+2,r.Width-4,r.Height-4);
+                if(inside.Width>0&&inside.Height>0)using(var p=LauncherSkin.Rounded(inside,Math.Max(0,a.Radius-2)))using(var pen=new Pen(Color.FromArgb((int)(65*depth),Color.White)))g.DrawPath(pen,p);
+            }
+        }
+    }
+}
+internal sealed class AppearanceDialog:Form {
+    internal LauncherAppearance Result;
+    readonly ComboBox theme=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    readonly ComboBox font=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    readonly NumericUpDown fontSize=new NumericUpDown{Minimum=8,Maximum=13,DecimalPlaces=1,Increment=.5m,Dock=DockStyle.Fill};
+    readonly TrackBar radius=new TrackBar{Minimum=0,Maximum=18,TickStyle=TickStyle.None,Dock=DockStyle.Fill};
+    readonly TrackBar depth=new TrackBar{Minimum=0,Maximum=100,TickStyle=TickStyle.None,Dock=DockStyle.Fill};
+    readonly CheckBox acrylic=new CheckBox{Text="Windowsのすりガラス背景を使用",Dock=DockStyle.Fill};
+    readonly Button accent=new Button{Text="アクセント色を選択",Dock=DockStyle.Fill};
+    readonly Panel preview=new Panel{Dock=DockStyle.Fill};
+    int accentArgb;
+    internal AppearanceDialog(LauncherAppearance original){
+        var a=LauncherSkin.Safe(original);accentArgb=a.AccentArgb;
+        Text="Launcher 外観設定";Width=570;Height=535;MinimumSize=new Size(450,500);StartPosition=FormStartPosition.CenterParent;Font=new Font("Yu Gothic UI",10f);TopMost=true;
+        BackColor=LauncherSkin.C(0x202835);ForeColor=Color.White;
+        var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=9,Padding=new Padding(12)};
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,132));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        for(int i=0;i<7;i++)layout.RowStyles.Add(new RowStyle(SizeType.Absolute,36));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
+        theme.Items.AddRange(LauncherSkin.Names);theme.SelectedIndex=Array.IndexOf(LauncherSkin.Ids,a.Material);
+        var japanese=new[]{"Yu Gothic UI","Yu Gothic","Yu Mincho","Yu Mincho Demibold","Meiryo","Meiryo UI","MS UI Gothic","MS PGothic","MS PMincho","MS Gothic","MS Mincho","UD Digi Kyokasho N-R","UD Digi Kyokasho NK-R","BIZ UDGothic","BIZ UDPGothic","BIZ UDMincho","BIZ UDPMincho","Noto Sans CJK JP","Noto Sans JP","Noto Serif JP","ＭＳ ゴシック","ＭＳ 明朝","メイリオ","游ゴシック","游明朝","BIZ UDゴシック","BIZ UD明朝"};
+        var installed=FontFamily.Families.Select(f=>f.Name).ToArray();
+        font.Items.AddRange(installed.Where(f=>japanese.Contains(f,StringComparer.OrdinalIgnoreCase)).Concat(new[]{a.FontName}).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f=>f).Cast<object>().ToArray());
+        font.SelectedItem=a.FontName;fontSize.Value=(decimal)a.FontSize;radius.Value=a.Radius;depth.Value=a.Depth;acrylic.Checked=a.Acrylic;
+        Action<string,Control,int> row=(label,c,n)=>{layout.Controls.Add(new Label{Text=label,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,n);layout.Controls.Add(c,1,n);};
+        row("質感",theme,0);row("日本語フォント",font,1);row("文字サイズ (pt)",fontSize,2);row("角丸",radius,3);row("立体感",depth,4);
+        var colors=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0)};
+        colors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,70));colors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,30));colors.Controls.Add(accent,0,0);
+        var resetColor=new Button{Text="標準色",Dock=DockStyle.Fill};colors.Controls.Add(resetColor,1,0);row("アクセント",colors,5);row("背景",acrylic,6);
+        layout.Controls.Add(preview,0,7);layout.SetColumnSpan(preview,2);
+        var bottom=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};
+        var ok=new Button{Text="適用・保存",DialogResult=DialogResult.OK,Width=118,Height=35};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,Width=80,Height=35};bottom.Controls.Add(ok);bottom.Controls.Add(cancel);layout.Controls.Add(bottom,0,8);layout.SetColumnSpan(bottom,2);
+        Controls.Add(layout);AcceptButton=ok;CancelButton=cancel;
+        Action redraw=delegate{acrylic.Enabled=theme.SelectedIndex==3;var p=LauncherSkin.Get(Value());accent.BackColor=p.Accent;accent.ForeColor=Color.White;preview.Invalidate();};
+        theme.SelectedIndexChanged+=delegate{redraw();};font.SelectedIndexChanged+=delegate{redraw();};fontSize.ValueChanged+=delegate{redraw();};radius.ValueChanged+=delegate{redraw();};depth.ValueChanged+=delegate{redraw();};acrylic.CheckedChanged+=delegate{redraw();};
+        accent.Click+=delegate{using(var dialog=new ColorDialog{Color=LauncherSkin.Get(Value()).Accent,FullOpen=true})if(dialog.ShowDialog(this)==DialogResult.OK){accentArgb=dialog.Color.ToArgb();redraw();}};
+        resetColor.Click+=delegate{accentArgb=0;redraw();};
+        preview.Paint+=delegate(object sender,PaintEventArgs e){
+            var value=Value();var palette=LauncherSkin.Get(value);e.Graphics.Clear(palette.Background);
+            int w=Math.Max(20,preview.ClientSize.Width-18),h=Math.Min(48,Math.Max(30,(preview.ClientSize.Height-24)/2));
+            // PaintSurface uses Graphics.Clear; draw each sample to independent small bitmap.
+            using(var bmp=new Bitmap(w,h))using(var g=Graphics.FromImage(bmp)){
+                SkinButton.PaintSurface(g,new Rectangle(0,0,w,h),palette.Panel,value,false,false,true,palette.Background);
+                using(var f=new Font(value.FontName,value.FontSize))TextRenderer.DrawText(g,"BeatSage BMAX（8画面）  5 / 8",f,new Rectangle(10,0,w-20,h-6),palette.Text,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+                using(var brush=new SolidBrush(Color.DeepSkyBlue))g.FillRectangle(brush,4,h-6,(w-8)*5/8,4);
+                e.Graphics.DrawImageUnscaled(bmp,9,6);
+                SkinButton.PaintSurface(g,new Rectangle(0,0,w,h),palette.Accent,value,false,false,true,palette.Background);
+                using(var f=new Font(value.FontName,value.FontSize))TextRenderer.DrawText(g,"処理開始・名前変更・譜面設定",f,new Rectangle(8,0,w-16,h),palette.Text,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+                e.Graphics.DrawImageUnscaled(bmp,9,h+12);
+            }
+        };
+        ok.Click+=delegate{Result=Value();};redraw();
+    }
+    LauncherAppearance Value(){return LauncherSkin.Safe(new LauncherAppearance{Material=LauncherSkin.Ids[Math.Max(0,theme.SelectedIndex)],FontName=font.SelectedItem as string??"Yu Gothic UI",FontSize=(float)fontSize.Value,Radius=radius.Value,Depth=depth.Value,AccentArgb=accentArgb,Acrylic=acrylic.Checked});}
+}
