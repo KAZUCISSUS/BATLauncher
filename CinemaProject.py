@@ -67,7 +67,7 @@ def generate(ns, track):
     label = "[MOVIE] " + track.stem
     project, output = work / (label+".aup2"), media / (label+".mp4")
     if os.path.lexists(output):
-        raise ValueError("既存の動画を保持します: " + str(output))
+        print("既存の動画は変更せず保持します:", output, flush=True)
     if os.path.lexists(project):
         raw = project.read_text(encoding="utf-8-sig")
         if (re.findall(r"(?m)^ファイル=(.+\.mp3)$",raw,re.I)!=[str(track)]
@@ -92,7 +92,6 @@ def generate(ns, track):
     with tempfile.TemporaryDirectory(dir=work) as folder:
         staged=Path(folder)/"timeline.aup2"
         staged.write_bytes(raw)
-        if os.path.lexists(output):raise ValueError("動画が既に存在します")
         if os.name=="nt":os.rename(staged,project) # Windows refuses an existing destination
         else:os.link(staged,project)
     return project

@@ -43,6 +43,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'BMAX queue test compilation failed' }
           & dist/BmaxQueueTests.exe
           if ($LASTEXITCODE -ne 0) { throw 'BMAX queue test failed' }
+          python -m unittest test_cinema_project
+          if ($LASTEXITCODE -ne 0) { throw 'Cinema project test failed' }
           python -m pip install playwright
           if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
           python -m unittest discover -s BMAX -p 'test_*.py'

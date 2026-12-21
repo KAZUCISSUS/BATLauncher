@@ -76,6 +76,8 @@ class Launcher : Form {
     bool pumping;
     readonly List<LauncherJob> history = new List<LauncherJob>();
     JobWindow jobWindow;
+    readonly System.Windows.Forms.Timer progressTimer=new System.Windows.Forms.Timer{Interval=120};
+    int progressTick;
     int nextJobId = 1;
     bool busy { get { return running.Count > 0||waiting.Count>0||explorerBusy; } }
     TableLayoutPanel root, compactRoot,normalHost;
@@ -175,6 +177,7 @@ class Launcher : Form {
         controls.Controls.Add(remove);controls.Controls.Add(clear);controls.Controls.Add(newPreset);root.Controls.Add(controls,0,4);
         buttons.Dock=DockStyle.Fill;buttons.AutoScroll=true;buttons.WrapContents=false;buttons.FlowDirection=FlowDirection.TopDown;buttons.BackColor=PanelBg;root.Controls.Add(buttons,0,5);
         buttons.SizeChanged+=delegate{SizeButtons();};
+        progressTimer.Tick+=delegate{RefreshProgress();};progressTimer.Start();FormClosed+=delegate{progressTimer.Dispose();};
         var bottom=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=2,Margin=new Padding(0)};
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,48));bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,26));bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,26));
         selected.Dock=DockStyle.Fill;selected.AutoEllipsis=true;selected.ForeColor=Muted;bottom.Controls.Add(selected,0,0);bottom.SetColumnSpan(selected,3);
@@ -335,6 +338,13 @@ class Launcher : Form {
         }finally{fileList.EndUpdate();refreshingFiles=false;}
         UpdateState();
     }
+    Preset[] DisplayPresets(Preset[] valid){
+        return config.Presets.Where(p=>valid.Contains(p)||running.Concat(waiting).Any(j=>j.OwnerPreset==p)).ToArray();
+    }
+    void RefreshProgress(){
+        progressTick=(progressTick+1)%100000;
+        foreach(var b in buttons.Controls.OfType<OperationButton>())b.Display(WorkProgress.ForPreset((Preset)b.Tag,history),progressTick);
+    }
     void RebuildButtons(){
         var inputs=TargetInputs();
         var visible=PresetTargets.Visible(config.Presets,inputs);
@@ -343,12 +353,15 @@ class Launcher : Form {
         try{
             foreach(Control c in buttons.Controls.Cast<Control>().ToArray())c.Dispose();
             buttons.Controls.Clear();
-            foreach(var p in visible){
+            foreach(var p in DisplayPresets(visible)){
                 Preset item=p;
-                var b=Make(item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):item.Cinema?CinemaBase()==null:String.IsNullOrEmpty(item.Bat))?"  [未設定]":""),delegate{active=item;UpdateState();},43);
+                string title=item.Name+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):item.Cinema?CinemaBase()==null:!item.NativeInitial&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
+                var b=new OperationButton{Text=title,Height=43,FlatStyle=FlatStyle.Flat,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand,AutoEllipsis=true};
+                b.FlatAppearance.BorderColor=Color.FromArgb(65,80,98);
+                b.Click+=delegate{if(PresetTargets.Visible(config.Presets,TargetInputs()).Contains(item)){active=item;UpdateState();}else ShowJobs();};
                 b.AutoSize=false;b.TextAlign=ContentAlignment.MiddleLeft;b.BackColor=active==item?Accent:PanelBg;b.Tag=item;buttons.Controls.Add(b);BindDrop(b);
             }
-            SizeButtons();
+            SizeButtons();RefreshProgress();
         }finally{buttons.ResumeLayout(true);}
     }
     void SizeButtons(){foreach(Control c in buttons.Controls)c.Width=Math.Max(100,buttons.ClientSize.Width-23);}
@@ -360,18 +373,18 @@ class Launcher : Form {
         var inputs=TargetInputs();
         var visible=PresetTargets.Visible(config.Presets,inputs);
         if(!visible.Contains(active))active=inputs.Length>0?visible.FirstOrDefault():null;
-        if(!buttons.Controls.Cast<Control>().Select(c=>c.Tag as Preset).SequenceEqual(visible))RebuildButtons();
-        foreach(Control c in buttons.Controls)c.BackColor=c.Tag==active?Accent:PanelBg;
+        if(!buttons.Controls.Cast<Control>().Select(c=>c.Tag as Preset).SequenceEqual(DisplayPresets(visible)))RebuildButtons();
+        foreach(Control c in buttons.Controls)c.BackColor=c.Tag==active?Accent:PanelBg;RefreshProgress();
         selected.Text=active==null?(inputs.Length>0&&visible.Length==0?"共通の処理なし：対象の種類を選択":"処理を選択"):active.Name+"   "+(active.Bmax?"BMAX":active.Automatic?"自動入力":"コンソール表示");
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
         run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
-        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!active.Bmax&&!active.NormalizeAudio&&!active.Cinema&&!active.NativeInitial&&!active.NativeExpert;
+        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!running.Concat(waiting).Any(j=>j.OwnerPreset==active)&&!active.Bmax&&!active.NormalizeAudio&&!active.Cinema&&!active.NativeInitial&&!active.NativeExpert;
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
     void EnqueueJob(Preset p,string[] inputs,string wd,string queue){
-        var j=new LauncherJob{Id=nextJobId++,Preset=p.Snapshot(),Inputs=(string[])inputs.Clone(),Status="順番待ち",Waiting=true,WorkingDirectory=wd,BmaxQueue=queue};
+        var j=new LauncherJob{Id=nextJobId++,Preset=p.Snapshot(),OwnerPreset=active??p,Inputs=(string[])inputs.Clone(),Status="順番待ち",Waiting=true,WorkingDirectory=wd,BmaxQueue=queue};
         waiting.Add(j);history.Add(j);
         string reason=JobScheduling.WaitingReason(j,waiting,running);
         if(reason!=null){j.Status="順番待ち: "+reason;JobLog(j,j.Status+" / "+inputs.Length+"件");}
@@ -382,11 +395,11 @@ class Launcher : Form {
         pumping=true;
         try{
             foreach(var j in waiting.Where(x=>x.Stop).ToArray()){
-                waiting.Remove(j);j.Waiting=false;j.Status="開始前に停止";JobLog(j,j.Status);
+                waiting.Remove(j);j.Waiting=false;j.Progress=new WorkProgress(WorkPhase.Stopped,0,0,"開始前に停止");j.Status="開始前に停止";JobLog(j,j.Status);
             }
             LauncherJob next;
             while((next=JobScheduling.NextReady(waiting,running))!=null){
-                waiting.Remove(next);next.Waiting=false;next.Running=true;next.Status="開始";
+                waiting.Remove(next);next.Waiting=false;next.Running=true;next.Progress=new WorkProgress(WorkPhase.Working,0,0,"開始");next.Status="開始";
                 running.Add(next);
                 JobLog(next,next.Preset.Bmax?"開始 / "+next.Inputs.Length+"曲 / "+BmaxClient.PatternCount(next.Inputs.Length)+"譜面":"開始 / "+next.Inputs.Length+"件");
                 RunQueuedJob(next);
@@ -398,7 +411,14 @@ class Launcher : Form {
             }
         }finally{pumping=false;UpdateState();}
     }
-    void EndJob(LauncherJob j,string result){
+    void EndJob(LauncherJob j,string result,bool error){
+        var prev=j.Progress;
+        WorkPhase phase=error?WorkPhase.Error:j.Preset.Bmax&&prev.Phase==WorkPhase.Complete?WorkPhase.Complete:j.Stop&&(!j.Preset.Bmax||prev.Phase!=WorkPhase.Attention)?WorkPhase.Stopped:j.Preset.Bmax?prev.Phase:WorkPhase.Complete;
+        if(j.Preset.Bmax&&phase!=WorkPhase.Complete&&phase!=WorkPhase.Error&&phase!=WorkPhase.Stopped)phase=WorkPhase.Attention;
+        int total=prev.Total,done=phase==WorkPhase.Complete?total:prev.Done;
+        string label=phase==WorkPhase.Error?"エラー":phase==WorkPhase.Stopped?"停止":phase==WorkPhase.Attention?"要確認":"完了";
+        if(total>0)label+="  "+done+"/"+total;
+        j.Progress=new WorkProgress(phase,done,total,label);
         j.Status=result;j.Running=false;running.Remove(j);JobLog(j,result);PumpJobs();
     }
     void JobLog(LauncherJob j,string message){WriteLog("#"+j.Id+" "+j.Preset.Name+": "+message);}
@@ -413,10 +433,10 @@ class Launcher : Form {
     }
     void WriteLog(string s){if(IsDisposed)return;if(InvokeRequired){try{BeginInvoke(new Action<string>(WriteLog),s);}catch{}return;}if(log.TextLength>45000)log.Text=log.Text.Substring(log.TextLength-30000);log.AppendText("["+DateTime.Now.ToString("HH:mm:ss")+"] "+s+Environment.NewLine);}
     Preset CinemaBase(){return config.Presets.FirstOrDefault(x=>!x.Cinema&&x.Name.StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase)&&File.Exists(x.Bat));}
-    void EditPreset(Preset p){if(p!=null&&p.NativeExpert){BasExpert.Configure(this,p);SaveSettings();return;}if(p!=null&&p.NativeInitial){MessageBox.Show(this,"内蔵処理：初期設定・位置水平修正。開始時にステージを選択します。従来BATファイルは変更していません。");return;}if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else config.Presets[config.Presets.IndexOf(p)]=n;active=n;
+    void EditPreset(Preset p){if(p!=null&&p.NativeExpert){BasExpert.Configure(this,p);SaveSettings();return;}if(p!=null&&p.NativeInitial){MessageBox.Show(this,"内蔵処理：初期設定・位置水平修正。開始時にステージを選択します。従来BATファイルは変更していません。");return;}if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;if(p==null)config.Presets.Add(n);else{config.Presets[config.Presets.IndexOf(p)]=n;foreach(var j in history.Where(j=>j.OwnerPreset==p))j.OwnerPreset=n;}active=n;
         if(p!=null&&String.IsNullOrEmpty(p.Bat)&&!String.IsNullOrEmpty(n.Bat)&&(p.Extensions==".wav"||p.Extensions==".mp3")){var other=config.Presets.FirstOrDefault(x=>x!=n&&!x.Bmax&&String.IsNullOrEmpty(x.Bat)&&x.Extensions==(p.Extensions==".wav"?".mp3":".wav"));if(other!=null&&MessageBox.Show(this,"WAV変換とMP3プロジェクト生成に同じBATを登録しますか？","共通BAT",MessageBoxButtons.YesNo)==DialogResult.Yes)other.Bat=n.Bat;}
         SaveSettings();RebuildButtons();UpdateState();}}
-    void DeletePreset(){if(active==null)return;if(active.Bmax||active.NormalizeAudio||active.Cinema||active.NativeInitial||active.NativeExpert){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
+    void DeletePreset(){if(active==null)return;if(running.Concat(waiting).Any(j=>j.OwnerPreset==active)){MessageBox.Show(this,"実行・待機中の工程は削除できません。");return;}if(active.Bmax||active.NormalizeAudio||active.Cinema||active.NativeInitial||active.NativeExpert){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
     static string[] Lines(string s){return (s??"").Replace("\r","").Split('\n').Where(x=>x.Length>0).ToArray();}
     static bool ValidArgument(string s){return s.IndexOfAny(new[]{'"','\r','\n','\0'})<0;}
     async void CheckUpdate(bool interactive){
@@ -504,17 +524,22 @@ class Launcher : Form {
                     if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(new Action(PumpJobs));}catch(InvalidOperationException){}
                 });
             }else if(p.NativeExpert){
-                int rc=await System.Threading.Tasks.Task.Run(()=>BasExpert.Run(p,inputs,msg=>JobLog(state,msg),()=>state.Stop));
+                state.Progress=new WorkProgress(WorkPhase.Working,0,0,"Expert調整・採点");
+                int rc=await System.Threading.Tasks.Task.Run(()=>BasExpert.Run(p,inputs,msg=>{
+                    if(msg.Contains("FullStable Pass")){var m=System.Text.RegularExpressions.Regex.Match(msg,@"FullStable Pass (\d+)");if(m.Success)state.Progress=new WorkProgress(WorkPhase.Working,0,0,"方向修正 Pass "+m.Groups[1].Value);}
+                    else if(msg.Contains("direction / score:"))state.Progress=new WorkProgress(WorkPhase.Working,0,0,"採点後処理");
+                    JobLog(state,msg);
+                },()=>state.Stop));
                 if(rc==130){state.Stop=true;result="停止（安全な処理区間終了）";}
                 else if(rc!=0){error=true;JobLog(state,rc==31?"AI学習済みデータが不足しています。TRAINで3組以上学習してください。":"BAS2 終了コード "+rc);}
                 else{done=inputs.Length;result="BAS2 内蔵処理完了";}
             }else if(p.NativeInitial){
-                done=await System.Threading.Tasks.Task.Run(()=>BasInitial.RunBatch(inputs,p.InitialEnvironment,msg=>JobLog(state,msg),()=>state.Stop,(n,total)=>{state.Status="完了 "+n+" / "+total;JobLog(state,"完了 "+n+" / "+total);}));
+                done=await System.Threading.Tasks.Task.Run(()=>BasInitial.RunBatch(inputs,p.InitialEnvironment,msg=>JobLog(state,msg),()=>state.Stop,(n,total)=>{state.Progress=new WorkProgress(WorkPhase.Working,n,total,"譜面調整");state.Status="完了 "+n+" / "+total;JobLog(state,"完了 "+n+" / "+total);}));
             }else if(p.Cinema){
                 await System.Threading.Tasks.Task.Run(()=>CinemaProject.Run(p.Bat,inputs[0],msg=>JobLog(state,msg)));done=1;
             }else if(p.NormalizeAudio){
                 explorer.ClosePreviews(inputs);
-                int code=await System.Threading.Tasks.Task.Run(()=>AudioNormalizer.Run(inputs,msg=>JobLog(state,msg),()=>state.Stop));
+                int code=await System.Threading.Tasks.Task.Run(()=>AudioNormalizer.Run(inputs,msg=>JobLog(state,msg),()=>state.Stop,(n,total)=>state.Progress=new WorkProgress(WorkPhase.Working,n,total,"音量調整")));
                 error=code!=0;
                 result=error?"音量調整: 一部失敗／要確認":state.Stop?"音量調整: 停止":"音量調整: 完了";
             }else{
@@ -522,14 +547,14 @@ class Launcher : Form {
                 var jobs=p.PerFile?inputs.Select(f=>new[]{f}).ToArray():new[]{inputs};
                 foreach(var batch in jobs){
                     if(state.Stop)break;
-                    state.Status="実行中 "+done+" / "+inputs.Length;
+                    state.Progress=new WorkProgress(WorkPhase.Working,p.PerFile?done:0,p.PerFile?inputs.Length:0,"処理中");state.Status="実行中 "+done+" / "+inputs.Length;
                     int code=await Execute(state,p,state.WorkingDirectory,batch);
                     if(code!=0){JobLog(state,"終了コード "+code+"。以降の処理は停止しました。");error=true;break;}
-                    done+=batch.Length;state.Status="完了 "+done+" / "+inputs.Length;JobLog(state,state.Status);
+                    done+=batch.Length;state.Progress=new WorkProgress(WorkPhase.Working,done,inputs.Length,"処理中");state.Status="完了 "+done+" / "+inputs.Length;JobLog(state,state.Status);
                 }
             }
         }catch(Exception e){error=true;JobLog(state,"エラー: "+e.Message);}
-        finally{EndJob(state,error?"エラー／要確認":result??(state.Stop?"停止 "+done+"件":"処理終了 "+done+"件"));}
+        finally{EndJob(state,error?"エラー／要確認":result??(state.Stop?"停止 "+done+"件":"処理終了 "+done+"件"),error);}
     }
     async System.Threading.Tasks.Task<int> Execute(LauncherJob state,Preset p,string wd,string[] job){
         var argv=Lines(p.Before).Concat(job).Concat(Lines(p.After)).ToArray();

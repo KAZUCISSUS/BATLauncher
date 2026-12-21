@@ -92,14 +92,16 @@ internal static class AudioNormalizer {
             log(Path.GetFileName(path)+" : "+measured+" → "+actual.ToString("F2",CultureInfo.InvariantCulture)+" LUFS");
         }finally{if(File.Exists(tmp))try{File.Delete(tmp);}catch{}}
     }
-    internal static int Run(IEnumerable<string> paths,Action<string> log,Func<bool> stopped){
+    internal static int Run(IEnumerable<string> paths,Action<string> log,Func<bool> stopped,Action<int,int> progress=null){
         string ffmpeg=FindTool("ffmpeg"),ffprobe=FindTool("ffprobe");
         var files=paths.SelectMany(Collect).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if(files.Length==0){log("対象音楽ファイルがありません。");return 1;}
-        int failed=0;
+        int failed=0,done=0;
+        if(progress!=null)progress(0,files.Length);
         foreach(string path in files){
             if(stopped())break;
             try{NormalizeOne(path,ffmpeg,ffprobe,log);}catch(Exception e){failed++;log("失敗（元ファイル保持）: "+path+" / "+e.Message);}
+            if(progress!=null)progress(++done,files.Length);
         }
         return failed==0?0:1;
     }

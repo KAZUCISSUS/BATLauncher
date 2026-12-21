@@ -134,9 +134,71 @@ internal static class JobScheduling {
         return null;
     }
 }
+internal enum WorkPhase { Idle, Working, Waiting, Attention, Complete, Error, Stopped }
+internal sealed class WorkProgress {
+    internal readonly int Done, Total;
+    internal readonly WorkPhase Phase;
+    internal readonly string Label;
+    internal WorkProgress(WorkPhase phase,int done=0,int total=0,string label=""){
+        Phase=phase;Total=Math.Max(0,total);Done=Math.Max(0,Math.Min(done,Total));Label=label;
+    }
+    internal bool Animated {get{return Phase==WorkPhase.Working&&Total==0;}}
+    internal static WorkProgress ForPreset(Preset preset,IEnumerable<LauncherJob> history){
+        var jobs=history.Where(j=>j.OwnerPreset==preset).ToArray();
+        var running=jobs.Where(j=>j.Running).ToArray();
+        var waiting=jobs.Where(j=>j.Waiting).ToArray();
+        if(running.Length==0){
+            if(waiting.Length>0)return new WorkProgress(WorkPhase.Waiting,0,0,"順番待ち "+waiting.Length+"件");
+            return jobs.Length>0?jobs.Last().Progress:new WorkProgress(WorkPhase.Idle);
+        }
+        var states=running.Select(j=>j.Progress).ToArray();
+        bool unknown=states.Any(x=>x.Total==0);
+        int done=unknown?0:states.Sum(x=>x.Done),total=unknown?0:states.Sum(x=>x.Total);
+        var phase=states.Any(x=>x.Phase==WorkPhase.Error)?WorkPhase.Error:
+            states.Any(x=>x.Phase==WorkPhase.Attention)?WorkPhase.Attention:
+            states.All(x=>x.Phase==WorkPhase.Waiting)?WorkPhase.Waiting:WorkPhase.Working;
+        string label=running.Length==1?states[0].Label:"実行 "+running.Length+"件";
+        if(total>0)label=(String.IsNullOrEmpty(label)?"":label+"  ")+done+"/"+total;
+        if(waiting.Length>0)label+="  待ち "+waiting.Length;
+        if(String.IsNullOrWhiteSpace(label))label="処理中";
+        return new WorkProgress(phase,done,total,label);
+    }
+}
+internal sealed class OperationButton:Button {
+    WorkProgress progress=new WorkProgress(WorkPhase.Idle);
+    int animation;
+    internal void Display(WorkProgress value,int tick){
+        if(progress.Phase==value.Phase&&progress.Done==value.Done&&progress.Total==value.Total&&progress.Label==value.Label&&!value.Animated)return;
+        progress=value;animation=tick;
+        var pad=value.Phase==WorkPhase.Idle?new Padding(5,0,5,0):new Padding(5,0,5,19);
+        if(Padding!=pad)Padding=pad;
+        AccessibleDescription=value.Label;Invalidate();
+    }
+    protected override void OnPaint(PaintEventArgs e){
+        base.OnPaint(e);
+        if(progress.Phase==WorkPhase.Idle)return;
+        Color color=progress.Phase==WorkPhase.Complete?Color.FromArgb(54,213,139):
+            progress.Phase==WorkPhase.Error?Color.FromArgb(255,112,112):
+            progress.Phase==WorkPhase.Working?Color.FromArgb(50,200,255):Color.FromArgb(245,198,76);
+        int w=Math.Max(0,ClientSize.Width-2),h=ClientSize.Height;
+        if(w==0||h<10)return;
+        using(var background=new SolidBrush(Color.FromArgb(16,24,33)))e.Graphics.FillRectangle(background,1,h-6,w,5);
+        int fill=progress.Total>0?(int)((long)w*progress.Done/progress.Total):0;
+        if(progress.Phase==WorkPhase.Complete)fill=w;
+        using(var brush=new SolidBrush(color)){
+            if(progress.Animated){int length=Math.Max(8,w/4),x=(animation*12)%(w+length)-length;int left=Math.Max(x,0),right=Math.Min(x+length,w);if(right>left)e.Graphics.FillRectangle(brush,1+left,h-6,right-left,5);}
+            else if(fill>0)e.Graphics.FillRectangle(brush,1,h-6,fill,5);
+            else if(progress.Phase!=WorkPhase.Working)e.Graphics.FillRectangle(brush,1,h-6,Math.Min(8,w),5);
+        }
+        using(var f=new Font(Font.FontFamily,Math.Max(7f,Font.Size-2f))){
+            TextRenderer.DrawText(e.Graphics,progress.Label,f,new Rectangle(5,h-22,Math.Max(0,w-9),15),color,TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+        }
+    }
+}
 internal sealed class LauncherJob {
     internal int Id;
-    internal Preset Preset;
+    internal Preset Preset,OwnerPreset;
+    internal volatile WorkProgress Progress=new WorkProgress(WorkPhase.Waiting);
     internal string[] Inputs;
     internal volatile bool Stop,Running,Waiting,SourcesStaged;
     internal string WorkingDirectory,BmaxQueue;
@@ -194,6 +256,7 @@ internal static class BmaxClient {
         for(int i=0;i<job.Inputs.Length;i++){
             if(job.Stop)return null;
             job.Status="音源転送 "+(i+1)+" / "+job.Inputs.Length;
+            job.Progress=new WorkProgress(WorkPhase.Working,0,0,job.Status);
             string song=Path.Combine(sources,(i+1).ToString("D6"));
             Directory.CreateDirectory(song);
             File.Copy(job.Inputs[i],Path.Combine(song,Path.GetFileName(job.Inputs[i])));
@@ -235,26 +298,35 @@ internal static class BmaxClient {
                 try{
                     if(!Directory.Exists(path))throw new IOException("キューフォルダが見つかりません");
                     if(job.Stop&&!cancelSent){File.WriteAllText(Path.Combine(path,"cancel"),"stop pending",Utf8);cancelSent=true;}
-                    int done=0,failed=0,canceled=0,running=0;
+                    int done=0,failed=0,canceled=0,running=0;bool retry=false;
                     foreach(string item in items){
                         string result=Path.Combine(item,"result.txt");
                         if(File.Exists(result)){
                             string value=File.ReadAllText(result,Utf8);
                             if(value.StartsWith("OK"))done++;else if(value.StartsWith("CANCELED"))canceled++;else failed++;
                             if(reported.Add(item))log(Path.GetFileName(item)+": "+value.Replace("\r","").Replace("\n"," / "));
-                        }else if(Directory.Exists(Path.Combine(item,"claim")))running++;
+                        }else if(Directory.Exists(Path.Combine(item,"claim"))){
+                            running++;
+                            try{string info=Path.Combine(item,"status.txt");if(File.Exists(info)){string msg=File.ReadAllText(info,Utf8);retry|=msg.Contains("再試行")||msg.Contains("再開");}}catch(IOException){}catch(UnauthorizedAccessException){}
+                        }
                     }
                     DateTime heartbeat=File.GetLastWriteTimeUtc(Path.Combine(queue,"agent-heartbeat.txt"));
                     string status="完了 "+done+"/"+items.Count+" / 実行 "+running+" / 失敗 "+failed+" / 停止 "+canceled;
                     if(DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))status+=" / BMAX未接続（Edge拡張機能を確認）";
                     if(cancelSent)status+=" / 停止要求済";
                     job.Status=status;
+                    bool disconnected=DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45);
+                    var phase=disconnected||cancelSent?WorkPhase.Attention:failed>0?WorkPhase.Error:retry?WorkPhase.Attention:running==0&&done+failed+canceled<items.Count?WorkPhase.Waiting:WorkPhase.Working;
+                    job.Progress=new WorkProgress(phase,done,items.Count,disconnected?"BMAX未接続":cancelSent?"停止要求":failed>0?"失敗 "+failed:retry?"再試行中":running==0?"処理待ち":"生成中");
                     if(status!=last){log(status);last=status;}
                     lastContact=DateTime.UtcNow;
-                    if(done+failed+canceled==items.Count)return "BMAX "+status;
+                    if(done+failed+canceled==items.Count){
+                        job.Progress=new WorkProgress(failed>0?WorkPhase.Error:canceled>0?WorkPhase.Stopped:WorkPhase.Complete,done,items.Count,failed>0?"失敗 "+failed:canceled>0?"停止 "+canceled:"完了");
+                        return "BMAX "+status;
+                    }
                     if(cancelSent&&DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))return "停止要求を保存（BMAX未接続（Edge拡張機能を確認）・既実行分は未確認）: "+path;
-                }catch(IOException ex){job.Status="共有再接続待ち: "+ex.Message;}
-                catch(UnauthorizedAccessException ex){job.Status="共有へのアクセス不可: "+ex.Message;}
+                }catch(IOException ex){job.Status="共有再接続待ち: "+ex.Message;job.Progress=new WorkProgress(WorkPhase.Attention,job.Progress.Done,job.Progress.Total,"共有再接続待ち");}
+                catch(UnauthorizedAccessException ex){job.Status="共有へのアクセス不可: "+ex.Message;job.Progress=new WorkProgress(WorkPhase.Attention,job.Progress.Done,job.Progress.Total,"共有アクセス不可");}
                 if(DateTime.UtcNow-lastContact>TimeSpan.FromMinutes(10))return "監視中断（BMAX側の処理は継続する可能性あり）: "+path;
                 Thread.Sleep(2000);
             }

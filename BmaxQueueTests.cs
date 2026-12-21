@@ -29,6 +29,7 @@ internal static class BmaxQueueTests {
             TestBasInitialParity(root);
             TestBasExpert(root);
             TestVrKeyboard(root);
+            TestOperationProgress();
             TestTargets(root);
             TestScheduling(root);
             TestManualFallback();
@@ -195,6 +196,29 @@ exit 0
         Console.WriteLine("VR keyboard modifiers, native input format and settings: PASS");
     }
     static void Check(bool value,string name){if(!value)throw new Exception(name);}
+    static void TestOperationProgress(){
+        var a=new Preset{Name="A",Bmax=true};var b=new Preset{Name="B"};
+        var x=new LauncherJob{OwnerPreset=a,Running=true,Progress=new WorkProgress(WorkPhase.Working,5,8,"生成中")};
+        var y=new LauncherJob{OwnerPreset=b,Running=true,Progress=new WorkProgress(WorkPhase.Working,2,6,"調整")};
+        var q=new LauncherJob{OwnerPreset=a,Waiting=true};
+        var jobs=new[]{x,y,q};
+        var p=WorkProgress.ForPreset(a,jobs);Check(p.Done==5&&p.Total==8&&p.Label.Contains("待ち 1")&&!p.Animated,"BMAX real progress plus queued");
+        Check(WorkProgress.ForPreset(b,jobs).Done==2,"Independent preset progress");
+        q.Waiting=false;q.Running=true;q.Progress=new WorkProgress(WorkPhase.Working,1,8,"生成中");
+        p=WorkProgress.ForPreset(a,jobs);Check(p.Done==6&&p.Total==16,"Aggregate concurrent same-preset jobs");
+        q.Progress=new WorkProgress(WorkPhase.Attention,1,8,"再試行");Check(WorkProgress.ForPreset(a,jobs).Phase==WorkPhase.Attention,"Retry attention");
+        q.Running=false;q.Waiting=true;x.Running=false;x.Progress=new WorkProgress(WorkPhase.Complete,8,8,"完了");
+        Check(WorkProgress.ForPreset(a,jobs).Phase==WorkPhase.Waiting,"Queued after previous completion");
+        q.Waiting=false;q.Progress=new WorkProgress(WorkPhase.Error,2,8,"エラー");Check(WorkProgress.ForPreset(a,jobs).Phase==WorkPhase.Error,"Latest terminal error preserved");
+        q.Running=true;q.Progress=new WorkProgress(WorkPhase.Working,0,0,"処理中");Check(WorkProgress.ForPreset(a,jobs).Animated,"Unknown progress animated, no invented percent");
+        using(var button=new OperationButton{Width=320,Height=43,Text="工程テスト",FlatStyle=FlatStyle.Flat}){
+            button.Display(WorkProgress.ForPreset(a,jobs),10);
+            using(var bitmap=new System.Drawing.Bitmap(button.Width,button.Height))button.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,button.Width,button.Height));
+            button.Display(new WorkProgress(WorkPhase.Complete,8,8,"完了 8/8"),11);
+            using(var bitmap=new System.Drawing.Bitmap(button.Width,button.Height)){button.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,button.Width,button.Height));Check(bitmap.GetPixel(20,button.Height-4).ToArgb()==System.Drawing.Color.FromArgb(54,213,139).ToArgb(),"Green bar painted at lower edge");}
+        }
+        Console.WriteLine("Operation progress: independent / aggregate / retry / queued / terminal / visual paint PASS");
+    }
     static void TestTargets(string root){
         string folder=Path.Combine(root,"map");
         Directory.CreateDirectory(folder);
