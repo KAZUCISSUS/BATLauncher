@@ -25,6 +25,7 @@ internal static class BmaxQueueTests {
             if(File.ReadAllText(Path.Combine(sources,"000002","song-b.mp3"))!="second audio")return 7;
             Console.WriteLine("BMAX queue: one MP3 copy per song, eight attempts per song: PASS");
             TestMapAppearance(root);
+            TestMapColorPalettes();
             TestBasInitial(root);
             TestBasInitialParity(root);
             TestBasExpert(root);
@@ -137,6 +138,42 @@ exit 0
         Check(rc==0&&output.Contains("FIXTURE lighting"),"BAS2 lighting restore path");
         Console.WriteLine("BAS2 same-process FullStable / existing AI model / lighting restoration: PASS");
     }
+    static void TestMapColorPalettes(){
+        var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+        Settings settings;
+        using(var reader=new StringReader("<Settings><MapColorPresets><MapColorPreset><Name>Pair</Name><Left>#123456</Left><Right>#654321</Right></MapColorPreset></MapColorPresets></Settings>"))settings=(Settings)serializer.Deserialize(reader);
+        Check(MapPaletteCatalog.Initialize(settings),"Migrate old settings");
+        Check(settings.MapColorPalettes.Select(x=>x.Name).SequenceEqual(new[]{"基本","Arcaea","BABYMONSTER","Cytus"}),"Four screenshot palette groups");
+        Check(settings.MapColorPalettes.Select(x=>x.Colors.Count).SequenceEqual(new[]{24,12,7,5}),"All sampled swatches preserved");
+        Check(settings.MapColorPalettes[1].Colors[5]=="#000000","Black preset is selectable");
+        Check(settings.MapColorPresets.Single().Left=="#123456"&&settings.MapColorPresets.Single().Right=="#654321","Pair presets retained");
+        var custom=MapPaletteCatalog.AddGroup(settings,"赤系");
+        Check(MapPaletteCatalog.AddColor(custom,"a1b2c3")&&custom.Colors.Single()=="#A1B2C3","Add canonical hex");
+        Check(!MapPaletteCatalog.AddColor(custom,"#a1b2c3"),"Duplicate color not added");
+        bool invalid=false;try{MapPaletteCatalog.AddColor(custom,"invalid");}catch(ArgumentException){invalid=true;}
+        Check(invalid&&custom.Colors.Count==1,"Invalid hex rejected");
+        MapPaletteCatalog.AddColor(custom,"#112233");MapPaletteCatalog.RemoveColor(custom,0);
+        MapPaletteCatalog.RenameGroup(settings,custom,"My colors");
+        Check(settings.MapPaletteSelected=="My colors"&&custom.Colors.Single()=="#112233","Rename and independent deletion");
+        string xml;using(var w=new StringWriter()){serializer.Serialize(w,settings);xml=w.ToString();}
+        using(var r=new StringReader(xml))settings=(Settings)serializer.Deserialize(r);
+        Check(!MapPaletteCatalog.Initialize(settings)&&settings.MapPaletteSelected=="My colors"&&settings.MapColorPalettes.Last().Colors.Single()=="#112233","Palette settings survive restart");
+        using(var picker=new MapColorPickerDialog(settings,delegate{},"#654321","Palette test")){
+            picker.Show();Application.DoEvents();
+            var combo=Descendants(picker).OfType<ComboBox>().Single(x=>x.Name=="PaletteGroups");
+            Check(combo.SelectedItem.ToString()=="My colors","Restore selected group");
+            combo.SelectedItem=settings.MapColorPalettes[1];Application.DoEvents();
+            var tile=Descendants(picker).OfType<Button>().First(x=>x.Name=="PaletteColor0");
+            tile.PerformClick();Application.DoEvents();
+            Check(picker.SelectedColor=="#FA6A8A"&&settings.MapPaletteSelected=="Arcaea","Choose individual color from changed group");
+        }
+        foreach(var p in settings.MapColorPalettes.ToArray())MapPaletteCatalog.RemoveGroup(settings,p);
+        using(var w=new StringWriter()){serializer.Serialize(w,settings);xml=w.ToString();}
+        using(var r=new StringReader(xml))settings=(Settings)serializer.Deserialize(r);
+        Check(!MapPaletteCatalog.Initialize(settings)&&settings.MapColorPalettes.Count==0,"Deleted groups are not restored on restart");
+        Console.WriteLine("Single color presets: migration, screenshot groups, persistence, picker selection: PASS");
+    }
+
     static void TestMapAppearance(string root){
         string folder=Path.Combine(root,"map-appearance");Directory.CreateDirectory(folder);
         string expert=Path.Combine(folder,"Standard_Expert_chromapper.dat"),plus=Path.Combine(folder,"ExpertPlus.dat"),info=Path.Combine(folder,"Info.dat");

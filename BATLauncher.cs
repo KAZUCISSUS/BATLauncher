@@ -42,6 +42,9 @@ public class Settings {
     public bool ExplorerExpanded=false;
     public string ExplorerTextApp="";
     public List<MapColorPreset> MapColorPresets;
+    public int MapPaletteRevision;
+    public List<MapColorPalette> MapColorPalettes;
+    public string MapPaletteSelected="";
     public List<string> MapStageCandidates;
 }
 static class Program {
