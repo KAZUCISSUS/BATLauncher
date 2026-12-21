@@ -28,13 +28,67 @@ internal static class LauncherSkin {
     internal static bool GlassActive;
     internal static Color C(int value){return Color.FromArgb(255,(value>>16)&255,(value>>8)&255,value&255);}
     internal static Color Mix(Color a,Color b,float k){k=Math.Max(0,Math.Min(1,k));return Color.FromArgb((int)(a.R+(b.R-a.R)*k),(int)(a.G+(b.G-a.G)*k),(int)(a.B+(b.B-a.B)*k));}
+    internal sealed class InstalledFont {
+        internal string Name;
+        internal bool Japanese;
+    }
+    // Inspect glyphs of the actual selected face, without display-time font fallback.
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern uint GetGlyphIndicesW(IntPtr dc,string text,int count,[Out] ushort[] glyphs,uint flags);
+    internal const string JapaneseSample="あいうえおアイウエオ日本語漢字";
+    internal static Font CreateFont(string name,float size,FontStyle style){
+        try{
+            using(var family=new FontFamily(name)){
+                var face=style&(FontStyle.Bold|FontStyle.Italic);
+                if(!family.IsStyleAvailable(face)){
+                    face=new[]{FontStyle.Regular,FontStyle.Bold,FontStyle.Italic,FontStyle.Bold|FontStyle.Italic}.First(f=>family.IsStyleAvailable(f));
+                }
+                return new Font(family,size,face|(style&(FontStyle.Underline|FontStyle.Strikeout)));
+            }
+        }catch{return new Font("Yu Gothic UI",size,style);}
+    }
+    static bool HasJapaneseGlyphs(IntPtr dc,Font font){
+        if(dc==IntPtr.Zero)return false;
+        IntPtr handle=IntPtr.Zero,old=IntPtr.Zero;
+        try{
+            handle=font.ToHfont();old=SelectObject(dc,handle);
+            if(old==IntPtr.Zero||old==new IntPtr(-1))return false;
+            var glyphs=new ushort[JapaneseSample.Length];
+            return GetGlyphIndicesW(dc,JapaneseSample,JapaneseSample.Length,glyphs,1)!=UInt32.MaxValue&&glyphs.All(g=>g!=0xffff&&g!=0);
+        }catch{return false;}
+        finally{
+            if(old!=IntPtr.Zero&&old!=new IntPtr(-1))SelectObject(dc,old);
+            if(handle!=IntPtr.Zero)DeleteObject(handle);
+        }
+    }
+    internal static InstalledFont[] InstalledFonts(){
+        var results=new List<InstalledFont>();IntPtr dc=IntPtr.Zero;
+        try{dc=CreateCompatibleDC(IntPtr.Zero);}catch{}
+        try{
+            foreach(var family in FontFamily.Families){
+                using(family){
+                    try{
+                        string name=family.Name;
+                        using(var f=CreateFont(name,10,FontStyle.Regular)){
+                            if(!String.Equals(name,f.FontFamily.Name,StringComparison.OrdinalIgnoreCase))continue;
+                            results.Add(new InstalledFont{Name=name,Japanese=HasJapaneseGlyphs(dc,f)});
+                        }
+                    }catch{}
+                }
+            }
+        }finally{if(dc!=IntPtr.Zero)DeleteDC(dc);}
+        return results.GroupBy(f=>f.Name,StringComparer.OrdinalIgnoreCase).Select(g=>g.First()).OrderBy(f=>f.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
     internal static LauncherAppearance Safe(LauncherAppearance a){
         a=a==null?new LauncherAppearance():a.Copy();
         if(!Ids.Contains(a.Material))a.Material="Classic";
         if(Single.IsNaN(a.FontSize)||Single.IsInfinity(a.FontSize))a.FontSize=10;
         a.FontSize=Math.Max(8,Math.Min(13,a.FontSize));a.Radius=Math.Max(0,Math.Min(18,a.Radius));a.Depth=Math.Max(0,Math.Min(100,a.Depth));
         if(String.IsNullOrWhiteSpace(a.FontName))a.FontName="Yu Gothic UI";
-        try{using(var f=new Font(a.FontName,a.FontSize))a.FontName=f.FontFamily.Name;}catch{a.FontName="Yu Gothic UI";}
+        try{using(var f=CreateFont(a.FontName,a.FontSize,FontStyle.Regular))a.FontName=f.FontFamily.Name;}catch{a.FontName="Yu Gothic UI";}
         return a;
     }
     internal static SkinPalette Get(LauncherAppearance a){
@@ -57,7 +111,7 @@ internal static class LauncherSkin {
     static readonly Dictionary<string,Font> fonts=new Dictionary<string,Font>();
     internal static Font FontFor(float size,FontStyle style){
         string name=Current.FontName,key=name+"|"+size.ToString(System.Globalization.CultureInfo.InvariantCulture)+"|"+style;
-        Font f;if(!fonts.TryGetValue(key,out f)){try{f=new Font(name,size,style);}catch{f=new Font("Yu Gothic UI",size,style);}fonts[key]=f;}return f;
+        Font f;if(!fonts.TryGetValue(key,out f)){f=CreateFont(name,size,style);fonts[key]=f;}return f;
     }
     static Color ConvertColor(Color c,SkinPalette before,SkinPalette after){
         if(c==before.Background||c==Color.Black&&before.Background==Color.Black)return after.Background;
@@ -202,7 +256,10 @@ internal class SkinButton:Button {
 internal sealed class AppearanceDialog:Form {
     internal LauncherAppearance Result;
     readonly ComboBox theme=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
-    readonly ComboBox font=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    readonly ComboBox font=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill,MaxDropDownItems=15,AutoCompleteSource=AutoCompleteSource.ListItems,AutoCompleteMode=AutoCompleteMode.SuggestAppend};
+    readonly CheckBox allFonts=new CheckBox{Text="全フォント",Dock=DockStyle.Fill};
+    internal string[] FontChoices{get{return font.Items.Cast<string>().ToArray();}}
+    internal void ShowAllFonts(bool value){allFonts.Checked=value;}
     readonly NumericUpDown fontSize=new NumericUpDown{Minimum=8,Maximum=13,DecimalPlaces=1,Increment=.5m,Dock=DockStyle.Fill};
     readonly TrackBar radius=new TrackBar{Minimum=0,Maximum=18,TickStyle=TickStyle.None,Dock=DockStyle.Fill};
     readonly TrackBar depth=new TrackBar{Minimum=0,Maximum=100,TickStyle=TickStyle.None,Dock=DockStyle.Fill};
@@ -219,12 +276,25 @@ internal sealed class AppearanceDialog:Form {
         for(int i=0;i<7;i++)layout.RowStyles.Add(new RowStyle(SizeType.Absolute,36));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
         theme.Items.AddRange(LauncherSkin.Names);theme.SelectedIndex=Array.IndexOf(LauncherSkin.Ids,a.Material);
-        var japanese=new[]{"Yu Gothic UI","Yu Gothic","Yu Mincho","Yu Mincho Demibold","Meiryo","Meiryo UI","MS UI Gothic","MS PGothic","MS PMincho","MS Gothic","MS Mincho","UD Digi Kyokasho N-R","UD Digi Kyokasho NK-R","BIZ UDGothic","BIZ UDPGothic","BIZ UDMincho","BIZ UDPMincho","Noto Sans CJK JP","Noto Sans JP","Noto Serif JP","ＭＳ ゴシック","ＭＳ 明朝","メイリオ","游ゴシック","游明朝","BIZ UDゴシック","BIZ UD明朝"};
-        var installed=FontFamily.Families.Select(f=>f.Name).ToArray();
-        font.Items.AddRange(installed.Where(f=>japanese.Contains(f,StringComparer.OrdinalIgnoreCase)).Concat(new[]{a.FontName}).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f=>f).Cast<object>().ToArray());
-        font.SelectedItem=a.FontName;fontSize.Value=(decimal)a.FontSize;radius.Value=a.Radius;depth.Value=a.Depth;acrylic.Checked=a.Acrylic;
+        var installed=LauncherSkin.InstalledFonts();
+        Action<string> populate=delegate(string selected){
+            var names=installed.Where(f=>allFonts.Checked||f.Japanese).Select(f=>f.Name).ToArray();
+            font.BeginUpdate();
+            try{
+                font.Items.Clear();font.Items.AddRange(names.Cast<object>().ToArray());
+                if(names.Length==0)font.Items.Add(a.FontName);
+                font.SelectedItem=selected;
+                if(font.SelectedIndex<0&&font.Items.Count>0)font.SelectedIndex=0;
+            }finally{font.EndUpdate();}
+        };
+        allFonts.Checked=!installed.Any(f=>f.Japanese)||installed.Any(f=>String.Equals(f.Name,a.FontName,StringComparison.OrdinalIgnoreCase)&&!f.Japanese);
+        populate(a.FontName);
+        allFonts.CheckedChanged+=delegate{populate(font.SelectedItem as string??a.FontName);};
+        fontSize.Value=(decimal)a.FontSize;radius.Value=a.Radius;depth.Value=a.Depth;acrylic.Checked=a.Acrylic;
         Action<string,Control,int> row=(label,c,n)=>{layout.Controls.Add(new Label{Text=label,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,n);layout.Controls.Add(c,1,n);};
-        row("質感",theme,0);row("日本語フォント",font,1);row("文字サイズ (pt)",fontSize,2);row("角丸",radius,3);row("立体感",depth,4);
+        var fontRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0)};
+        fontRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));fontRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,110));fontRow.Controls.Add(font,0,0);fontRow.Controls.Add(allFonts,1,0);
+        row("質感",theme,0);row("フォント",fontRow,1);row("文字サイズ (pt)",fontSize,2);row("角丸",radius,3);row("立体感",depth,4);
         var colors=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0)};
         colors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,70));colors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,30));colors.Controls.Add(accent,0,0);
         var resetColor=new Button{Text="標準色",Dock=DockStyle.Fill};colors.Controls.Add(resetColor,1,0);row("アクセント",colors,5);row("背景",acrylic,6);
@@ -242,11 +312,11 @@ internal sealed class AppearanceDialog:Form {
             // PaintSurface uses Graphics.Clear; draw each sample to independent small bitmap.
             using(var bmp=new Bitmap(w,h))using(var g=Graphics.FromImage(bmp)){
                 SkinButton.PaintSurface(g,new Rectangle(0,0,w,h),palette.Panel,value,false,false,true,palette.Background);
-                using(var f=new Font(value.FontName,value.FontSize))TextRenderer.DrawText(g,"BeatSage BMAX（8画面）  5 / 8",f,new Rectangle(10,0,w-20,h-6),palette.Text,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+                using(var f=LauncherSkin.CreateFont(value.FontName,value.FontSize,FontStyle.Regular))TextRenderer.DrawText(g,"BeatSage BMAX（8画面）  5 / 8",f,new Rectangle(10,0,w-20,h-6),palette.Text,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
                 using(var brush=new SolidBrush(Color.DeepSkyBlue))g.FillRectangle(brush,4,h-6,(w-8)*5/8,4);
                 e.Graphics.DrawImageUnscaled(bmp,9,6);
                 SkinButton.PaintSurface(g,new Rectangle(0,0,w,h),palette.Accent,value,false,false,true,palette.Background);
-                using(var f=new Font(value.FontName,value.FontSize))TextRenderer.DrawText(g,"処理開始・名前変更・譜面設定",f,new Rectangle(8,0,w-16,h),palette.Text,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+                using(var f=LauncherSkin.CreateFont(value.FontName,value.FontSize,FontStyle.Regular))TextRenderer.DrawText(g,"あいうえお・アイウエオ・日本語・譜面設定",f,new Rectangle(8,0,w-16,h),palette.Text,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
                 e.Graphics.DrawImageUnscaled(bmp,9,h+12);
             }
         };

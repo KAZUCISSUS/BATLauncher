@@ -247,7 +247,17 @@ exit 0
                     var restored=((Settings)serializer.Deserialize(stream)).Appearance;
                     Check(restored.Material=="Wood"&&restored.FontSize==11.5f&&restored.Radius==14&&restored.Depth==80&&restored.AccentArgb==123&&!restored.Acrylic,"Skin settings round trip");
                 }
-                using(var d=new AppearanceDialog(config.Appearance))Check(d.Result==null&&config.Appearance.Material=="Wood","Dialog does not mutate persisted settings");
+                var installed=LauncherSkin.InstalledFonts();
+                Check(installed.Length>0&&installed.Select(x=>x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()==installed.Length,"Installed font discovery");
+                var jp=installed.Where(x=>x.Japanese).Select(x=>x.Name).ToArray();
+                using(var d=new AppearanceDialog(config.Appearance)){
+                    Check(d.Result==null&&config.Appearance.Material=="Wood","Dialog does not mutate persisted settings");
+                    d.ShowAllFonts(true);Check(d.FontChoices.SequenceEqual(installed.Select(f=>f.Name)),"All installed fonts selectable");
+                    d.ShowAllFonts(false);
+                    if(jp.Length>0)Check(d.FontChoices.SequenceEqual(jp),"Japanese glyph filter");
+                }
+                using(var f=LauncherSkin.CreateFont(installed[0].Name,12,System.Drawing.FontStyle.Regular))Check(f.FontFamily.Name==installed[0].Name,"Installed face usable in preview");
+                Console.WriteLine("Installed font discovery and Japanese glyph filter: PASS ("+installed.Length+" installed, "+jp.Length+" Japanese)");
                 var invalid=LauncherSkin.Safe(new LauncherAppearance{Material="unknown",FontSize=99,Radius=100,Depth=-1});
                 Check(invalid.Material=="Classic"&&invalid.FontSize==13&&invalid.Radius==18&&invalid.Depth==0,"Validate appearance settings");
             }finally{LauncherSkin.Apply(form,original,false);}
