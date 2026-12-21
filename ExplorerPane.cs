@@ -489,8 +489,8 @@ internal sealed class ExplorerPane:UserControl {
         RememberView();
         persistTimer.Stop();
         int id=++request;
-        if(String.IsNullOrWhiteSpace(path)){loading=false;current="";entries=new ExplorerEntry[0];list.Items.Clear();address.Text="";search.Enabled=false;info.Text="タブ設定でロケーションを指定してください。";return;}
-        loading=true;loadingTab=LocationTab;search.Enabled=false;entries=new ExplorerEntry[0];list.BeginUpdate();try{list.Items.Clear();}finally{list.EndUpdate();}mapAppearance.Visible=false;address.Text=path;info.Text="読み込み中…";current="";
+        if(String.IsNullOrWhiteSpace(path)){loading=false;loadingTab=null;current="";entries=new ExplorerEntry[0];Render(false);list.Enabled=true;address.Text="";search.Enabled=false;info.Text="タブ設定でロケーションを指定してください。";return;}
+        loading=true;loadingTab=LocationTab;search.Enabled=false;list.Enabled=false;mapAppearance.Visible=false;address.Text=path;info.Text="読み込み中…";current="";
         try{
             string p=Path.GetFullPath(path.Trim().Trim('"'));
             var result=await Task.Run(()=>ExplorerFiles.Read(p));
@@ -499,11 +499,11 @@ internal sealed class ExplorerPane:UserControl {
             var tab=LocationTab;string query=clearName?"":tab.NameFor(p);
             applyingTab=true;try{search.Text=query;tab.RememberName(p,query);}finally{applyingTab=false;}
             search.Enabled=true;
-            var view=SavedView(p);Render();RestoreView(view);
+            var view=SavedView(p);Render(false);RestoreView(view);list.Enabled=true;
             if(!Visible){if(view==null)LocationTab.CurrentFolder=p;}
             else RememberView();
             ScheduleSave();
-        }catch(Exception ex){if(id==request&&!IsDisposed){loading=false;loadingTab=null;search.Enabled=true;info.Text="開けません: "+ex.Message;}}
+        }catch(Exception ex){if(id==request&&!IsDisposed){loading=false;loadingTab=null;current="";entries=new ExplorerEntry[0];Render(false);search.Enabled=true;list.Enabled=true;info.Text="開けません: "+ex.Message;}}
     }
     void Navigate(string path){
         if(loading)return;
@@ -519,12 +519,11 @@ internal sealed class ExplorerPane:UserControl {
     void Back(){if(!loading&&back.ContainsKey(LocationTab)&&back[LocationTab].Count>0)LoadFolder(back[LocationTab].Pop());}
     void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
     static Color MapStatusColor(int state){return state==5?Color.OrangeRed:state==4?Color.LimeGreen:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;}
-    void Render(){
+    void Render(bool retainView=true){
         rendering=true;
         try{
         for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=(filter&(1<<i))!=0?Accent:PanelBg;
-        var view=CaptureView();
-        var selected=new HashSet<string>(view.Selected,StringComparer.OrdinalIgnoreCase);
+        var view=retainView?CaptureView():null;
         var sort=LocationTab.SortFor(filter);
         var rows=ExplorerFiles.Sort(entries.Where(e=>ExplorerFiles.Matches(e,filter,search.Text)),sort.Column,sort.Descending);
         list.BeginUpdate();try{list.Items.Clear();foreach(var e in rows){
@@ -534,14 +533,14 @@ internal sealed class ExplorerPane:UserControl {
             item.SubItems.Add(e.MapStatus==-2?"":Mp3MapStatus.Label(e.MapStatus));item.SubItems[1].ForeColor=MapStatusColor(e.MapStatus);item.UseItemStyleForSubItems=false;
             item.SubItems.Add(e.Modified.ToString("yyyy/MM/dd HH:mm"));item.SubItems.Add(e.Folder?"フォルダ":ext.TrimStart('.').ToUpperInvariant());item.SubItems.Add(e.Folder?"":(e.Bytes/1024.0).ToString("N0")+" KB");
             for(int i=0;i<item.SubItems.Count;i++){if(i!=1)item.SubItems[i].ForeColor=Fg;item.SubItems[i].BackColor=PanelBg;}
-            list.Items.Add(item);if(selected.Contains(e.Path)){if(checkMode)item.Checked=true;else item.Selected=true;}
+            list.Items.Add(item);
         }}finally{list.EndUpdate();}
         RestoreView(view);
         if(!loading&&current!="")info.Text=rows.Length+" 件 / "+entries.Length+" 件  |  MP3の譜面状態をクリックで変更";
         }finally{rendering=false;}
         UpdateMapAppearance();
     }
-    string[] Selection(){return (checkMode?list.CheckedItems.Cast<ListViewItem>():list.SelectedItems.Cast<ListViewItem>()).Where(x=>x!=null&&x.Tag is string).Select(x=>(string)x.Tag).ToArray();}
+    string[] Selection(){if(loading)return new string[0];return (checkMode?list.CheckedItems.Cast<ListViewItem>():list.SelectedItems.Cast<ListViewItem>()).Where(x=>x!=null&&x.Tag is string).Select(x=>(string)x.Tag).ToArray();}
     void ToggleMulti(){var old=Selection();checkMode=!checkMode;list.CheckBoxes=checkMode;multi.BackColor=checkMode?Accent:PanelBg;foreach(ListViewItem x in list.Items){bool selected=old.Contains((string)x.Tag);if(checkMode)x.Checked=selected;else{x.Checked=false;x.Selected=selected;}}UpdateMapAppearance();}
     void AddSelected(){var rows=Selection();if(rows.Length>0)add(rows);}
     void OpenSelected(){var a=Selection();if(a.Length!=1)return;try{
