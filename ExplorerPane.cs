@@ -518,7 +518,21 @@ internal sealed class ExplorerPane:UserControl {
     }
     void Back(){if(!loading&&back.ContainsKey(LocationTab)&&back[LocationTab].Count>0)LoadFolder(back[LocationTab].Pop());}
     void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
-    static Color MapStatusColor(int state){return state==5?Color.OrangeRed:state==4?Color.LimeGreen:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;}
+    static Color MapStatusColor(int state){
+        Color color=state==5?Color.OrangeRed:state==4?Color.LimeGreen:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;
+        return LauncherSkin.Era(LauncherSkin.Current.Material)==null?color:LauncherSkin.StatusInk(color,PanelBg);
+    }
+    internal void RefreshSkinColors(){
+        var states=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);foreach(var e in entries)states[e.Path]=e.MapStatus;
+        foreach(ListViewItem item in list.Items){
+            int state; if(item.Tag is string&&states.TryGetValue((string)item.Tag,out state)){
+                for(int i=0;i<item.SubItems.Count;i++){
+                    item.SubItems[i].BackColor=PanelBg;item.SubItems[i].ForeColor=i==1?MapStatusColor(state):Fg;
+                }
+            }
+        }
+        list.Invalidate();
+    }
     void Render(bool retainView=true){
         rendering=true;
         try{

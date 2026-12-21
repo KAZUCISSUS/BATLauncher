@@ -33,6 +33,7 @@ internal static class BmaxQueueTests {
             TestVrKeyboard(root);
             TestOperationProgress();
             TestLauncherSkin();
+            TestEraSkinFiles(root);
             TestTargets(root);
             TestScheduling(root);
             TestManualFallback();
@@ -302,7 +303,48 @@ exit 0
                 Check(invalid.Material=="Classic"&&invalid.FontSize==13&&invalid.Radius==18&&invalid.Depth==0,"Validate appearance settings");
             }finally{LauncherSkin.Apply(form,original,false);}
         }
-        Console.WriteLine("Launcher skin seven themes, progress paint, font, selection, settings: PASS");
+        Console.WriteLine("Launcher skin "+LauncherSkin.Ids.Length+" themes, progress paint, font, selection, settings: PASS");
+    }
+    static void TestEraSkinFiles(string root){
+        string folder=Path.Combine(root,"skins");
+        var warnings=new List<string>();
+        var reserved=new[]{"Classic","Glossy","Matte","Glass","Obsidian","Wood","Sapphire"};
+        var expected=new[]{"Win95","Win98","WinME","WinXP","Win7","Win10","Win11"};
+        Check(expected.All(x=>LauncherSkin.Ids.Contains(x)),"All Windows-era skins registered");
+        var era=EraSkin.Load(folder,reserved,warnings);
+        Check(era.Select(x=>x.Id).SequenceEqual(expected)&&Directory.GetFiles(folder,"*.xml").Length==7&&warnings.Count==0,"External defaults created");
+        foreach(var d in era){
+            var a=LauncherSkin.EraDefaults(d.Id);
+            Check(a!=null&&a.Radius==d.Radius&&a.Depth==d.Depth,"Era preset geometry "+d.Id);
+            var palette=LauncherSkin.Get(a);
+            Check(LauncherSkin.Contrast(palette.Panel,LauncherSkin.Ink(palette.Panel,palette.Text))>=4.5,"Panel contrast "+d.Id);
+            Check(LauncherSkin.Contrast(palette.Accent,LauncherSkin.Ink(palette.Accent,palette.Text))>=4.5,"Accent contrast "+d.Id);
+            using(var bitmap=new System.Drawing.Bitmap(220,46))
+            using(var g=System.Drawing.Graphics.FromImage(bitmap)){
+                SkinButton.PaintSurface(g,new System.Drawing.Rectangle(0,0,220,46),palette.Accent,a,false,false,true,palette.Background);
+                Check(bitmap.GetPixel(110,23).ToArgb()!=palette.Background.ToArgb(),"Era paint "+d.Id);
+            }
+        }
+        string file=Path.Combine(folder,"Win95.xml");
+        string custom=File.ReadAllText(file).Replace("Win95","CustomTest").Replace("Windows 95風","Test theme");
+        File.WriteAllText(Path.Combine(folder,"custom.xml"),custom);
+        string edited=File.ReadAllText(file).Replace("#C7C7C7","#D7D7D7");
+        File.WriteAllText(file,edited);
+        File.WriteAllText(Path.Combine(folder,"Win98.xml"),"<invalid />");
+        File.WriteAllText(Path.Combine(folder,"evil.xml"),"<!DOCTYPE skin [<!ENTITY x SYSTEM 'file:///not-read'>]><skin id='&x;'/>");
+        File.WriteAllText(Path.Combine(folder,"reserved.xml"),custom.Replace("CustomTest","Classic"));
+        era=EraSkin.Load(folder,reserved,warnings);
+        Check(era.Count==8&&era.Any(x=>x.Id=="CustomTest")&&era[0].Colors[0]==0xd7d7d7,"Custom skin loaded, modified standard preserved");
+        Check(File.ReadAllText(file)==edited&&era[1].Id=="Win98"&&era[1].Colors[0]==0xc4cacd&&warnings.Count>=3,"Malformed, duplicate and DTD files safely rejected");
+        // Appearance is persisted by the existing settings serializer, with no job or preset migration.
+        var settings=new Settings{Appearance=LauncherSkin.EraDefaults("WinXP")};
+        var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+        using(var stream=new MemoryStream()){
+            serializer.Serialize(stream,settings);stream.Position=0;
+            var restored=((Settings)serializer.Deserialize(stream)).Appearance;
+            Check(restored.Material=="WinXP"&&restored.Radius==6&&restored.Depth==82,"Windows skin persists across startup");
+        }
+        Console.WriteLine("Windows-era skins, external XML, contrast, paint and persistence: PASS");
     }
     static void TestTargets(string root){
         string folder=Path.Combine(root,"map");

@@ -195,7 +195,7 @@ internal sealed class OperationButton:SkinButton {
             else if(progress.Phase!=WorkPhase.Working)e.Graphics.FillRectangle(brush,inset,h-6,Math.Min(8,w),5);
         }
         using(var f=new Font(Font.FontFamily,Math.Max(7f,Font.Size-2f))){
-            TextRenderer.DrawText(e.Graphics,progress.Label,f,new Rectangle(5,h-LauncherSkin.Height(22),Math.Max(0,w-9),LauncherSkin.Height(15)),color,TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(e.Graphics,progress.Label,f,new Rectangle(5,h-LauncherSkin.Height(22),Math.Max(0,w-9),LauncherSkin.Height(15)),LauncherSkin.Era(LauncherSkin.Current.Material)==null?color:LauncherSkin.StatusInk(color,BackColor),TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
         }
     }
 }

@@ -179,7 +179,7 @@ class Launcher : Form {
         vrKeyboard=new VrKeyboard(configDir);
         var vrKey=Make("VRキー",delegate{vrKeyboard.Toggle();},36);vrKey.AutoSize=false;vrKey.Dock=DockStyle.Fill;top.Controls.Add(vrKey,3,0);
         FormClosed+=delegate{vrKeyboard.Dispose();};
-        var drop=new Label{Text="ここへドラッグ＆ドロップ\nWAV / MP3 / ZIP / 動画 / フォルダ",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill,BackColor=Accent,Font=new Font(Font.FontFamily,12,FontStyle.Bold),Margin=new Padding(0,3,0,5)};
+        var drop=new SkinDropLabel{Text="ここへドラッグ＆ドロップ\nWAV / MP3 / ZIP / 動画 / フォルダ",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill,BackColor=Accent,Font=new Font(Font.FontFamily,12,FontStyle.Bold),Margin=new Padding(0,3,0,5)};
         root.Controls.Add(drop,0,1);
         var fileBar=Bar();count.AutoSize=true;count.Margin=new Padding(0,7,8,0);fileBar.Controls.Add(count);
         addFiles=Make("＋ファイル",delegate{using(var d=new OpenFileDialog{Multiselect=true,Filter="すべてのファイル|*.*"})if(d.ShowDialog(this)==DialogResult.OK)Append(d.FileNames);},30);
@@ -209,7 +209,7 @@ class Launcher : Form {
         log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=PanelBg;log.ForeColor=Fg;log.BorderStyle=BorderStyle.None;log.Font=new Font("Yu Gothic UI",9F);root.Controls.Add(log,0,8);
         compactRoot=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Padding=new Padding(6),BackColor=Bg,Visible=false};
         compactRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));compactRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,104));
-        compactDrop=new Label{Dock=DockStyle.Fill,BackColor=Accent,ForeColor=Fg,TextAlign=ContentAlignment.MiddleCenter,Font=new Font(Font.FontFamily,11,FontStyle.Bold),Margin=new Padding(0,0,4,0)};
+        compactDrop=new SkinDropLabel{Dock=DockStyle.Fill,BackColor=Accent,ForeColor=Fg,TextAlign=ContentAlignment.MiddleCenter,Font=new Font(Font.FontFamily,11,FontStyle.Bold),Margin=new Padding(0,0,4,0)};
         compactRoot.Controls.Add(compactDrop,0,0);
         var expand=Make("元に戻す",delegate{SetCompact(false);},42);expand.AutoSize=false;expand.Dock=DockStyle.Fill;expand.Margin=new Padding(0);compactRoot.Controls.Add(expand,1,0);
         Controls.Add(compactRoot);BindDrop(normalHost);BindDrop(compactRoot);
@@ -223,6 +223,7 @@ class Launcher : Form {
         Shown+=delegate{ApplyAppearance();if(config.ExplorerExpanded)SetExplorer(true);CheckUpdate(false);};
         FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberExplorerSize();config.Width=leftWidth+Width-ClientSize.Width;config.Height=compact?fullSize.Height:Height;}explorer.SaveCurrentView();};
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
+        foreach(string warning in LauncherSkin.SkinWarnings)WriteLog("スキン: "+warning);
         RefreshFiles();Append(args.Where(p=>File.Exists(p)||Directory.Exists(p)));
     }
     void EditAppearance(){
@@ -234,7 +235,7 @@ class Launcher : Form {
     void ApplyAppearance(){
         LauncherSkin.Apply(this,config.Appearance,true);
         if(!compact)MinimumSize=new Size(MinimumSize.Width,AppearanceMinHeight());
-        FixFileListHeight();RefreshProgress();
+        FixFileListHeight();RefreshProgress();if(explorer!=null)explorer.RefreshSkinColors();
         if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic&&!LauncherSkin.GlassActive)WriteLog("すりガラス背景効果が利用できないため、不透明な質感で表示します。");
     }
     int AppearanceMinHeight(){return Math.Min(Screen.FromControl(this).WorkingArea.Height,LauncherSkin.Height(normalMinimum.Height));}
