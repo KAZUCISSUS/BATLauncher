@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -12,6 +12,9 @@ using Microsoft.VisualBasic.FileIO;
 public class ExplorerSortPreference {
     public int FilterMask,Column;
     public bool Descending;
+}
+public class ExplorerFolderNameFilter {
+    public string Folder="",Text="";
 }
 public class ExplorerLocation {
     public string Name="ホーム";
@@ -41,6 +44,37 @@ public class ExplorerLocation {
         return sort;
     }
     public string NameFilter="",CurrentFolder="",TopPath="";
+    public int NameFilterRevision;
+    public List<ExplorerFolderNameFilter> FolderNameFilters=new List<ExplorerFolderNameFilter>();
+    static string FolderKey(string folder){
+        if(String.IsNullOrWhiteSpace(folder))return "";
+        try{string full=System.IO.Path.GetFullPath(folder.Trim().Trim('"')).TrimEnd('\\','/');return full.EndsWith(":",StringComparison.Ordinal)?full+System.IO.Path.DirectorySeparatorChar:full;}catch{return folder.TrimEnd('\\','/');}
+    }
+    void MigrateNameFilters(){
+        if(FolderNameFilters==null)FolderNameFilters=new List<ExplorerFolderNameFilter>();
+        if(NameFilterRevision!=0)return;
+        string oldFolder=FolderKey(String.IsNullOrWhiteSpace(CurrentFolder)?Path:CurrentFolder);
+        if(oldFolder!=""&&!String.IsNullOrEmpty(NameFilter)&&!FolderNameFilters.Any(x=>x!=null&&String.Equals(FolderKey(x.Folder),oldFolder,StringComparison.OrdinalIgnoreCase)))
+            FolderNameFilters.Add(new ExplorerFolderNameFilter{Folder=oldFolder,Text=NameFilter});
+        NameFilterRevision=1;
+    }
+    internal string NameFor(string folder){
+        MigrateNameFilters();string key=FolderKey(folder);
+        var match=FolderNameFilters.FirstOrDefault(x=>x!=null&&String.Equals(FolderKey(x.Folder),key,StringComparison.OrdinalIgnoreCase));
+        return match==null?"":match.Text??"";
+    }
+    internal void RememberName(string folder,string text){
+        MigrateNameFilters();string key=FolderKey(folder);
+        NameFilter=text??"";
+        if(key=="")return;
+        FolderNameFilters.RemoveAll(x=>x==null||String.Equals(FolderKey(x.Folder),key,StringComparison.OrdinalIgnoreCase));
+        if(NameFilter.Length>0)FolderNameFilters.Add(new ExplorerFolderNameFilter{Folder=key,Text=NameFilter});
+    }
+    internal void RemapNames(string oldPath,string newPath){
+        MigrateNameFilters();
+        foreach(var item in FolderNameFilters.Where(x=>x!=null))item.Folder=ExplorerFiles.Remap(item.Folder??"",oldPath,newPath);
+        FolderNameFilters.RemoveAll(x=>x==null||String.IsNullOrEmpty(x.Folder));
+    }
     public int[] ColumnWidths=new[]{260,95,131,80,78};
     public string[] SelectedPaths=new string[0];
 }
@@ -155,6 +189,13 @@ internal static class ExplorerFiles {
         text=(text??"").Trim();
         if(text.Length==0)return true;
         if(Regex.IsMatch(text,@"^\d+[xX]+$")&&Regex.IsMatch(e.Name,Regex.Replace(text,"[xX]","[0-9]"),RegexOptions.CultureInvariant))return true;
+        // A series ID plus track number is an ordered numeric search. Brackets,
+        // spaces and intervening title text are optional; longer numbers are not.
+        var song=Regex.Match(text,@"^(?:\[(?<series>[0-9]{5}|[0-9]{8})\]|(?<series>[0-9]{5}|[0-9]{8}))\s+(?<track>[0-9]{1,2})$",RegexOptions.CultureInvariant);
+        if(song.Success){
+            string series=song.Groups["series"].Value,track=song.Groups["track"].Value;
+            return Regex.IsMatch(e.Name,@"(?<![0-9])"+series+"(?:"+track+@"|[^0-9].*?(?<![0-9])"+track+@")(?![0-9])",RegexOptions.CultureInvariant);
+        }
         if(text.IndexOfAny(new[]{'*','?'})<0)return e.Name.IndexOf(text,StringComparison.OrdinalIgnoreCase)>=0;
         // Wildcards are literal filename patterns, never executable expressions.
         string pattern=Regex.Escape(text).Replace(@"\*",".*").Replace(@"\?",".");
@@ -282,6 +323,7 @@ internal sealed class ExplorerPane:UserControl {
     ExplorerEntry[] entries=new ExplorerEntry[0];
     int selectedTab,filter,request;
     bool working,loading,checkMode;
+    ExplorerLocation loadingTab;
     string current="";
     string[] clip=new string[0];
     bool cut;
@@ -307,7 +349,7 @@ internal sealed class ExplorerPane:UserControl {
         tab.CurrentFolder=current;tab.SelectedPaths=state.Selected;tab.TopPath=state.Top??"";tab.TopIndex=state.Index;
     }
     internal void SaveCurrentView(){
-        persistTimer.Stop();if(!applyingTab)LocationTab.NameFilter=search.Text;RememberView();save();
+        persistTimer.Stop();if(!applyingTab&&!loading)LocationTab.RememberName(current!=""?current:Destination(),search.Text);RememberView();save();
     }
     void ScheduleSave(){if(applyingTab)return;persistTimer.Stop();persistTimer.Start();}
     void UpdateHeaders(){
@@ -321,7 +363,7 @@ internal sealed class ExplorerPane:UserControl {
             filter=tab.LoadFilter();
             if(tab.ColumnWidths==null||tab.ColumnWidths.Length!=columnNames.Length)tab.ColumnWidths=new[]{260,95,131,80,78};
             for(int i=0;i<columnNames.Length;i++)list.Columns[i].Width=Math.Max(0,Math.Min(10000,tab.ColumnWidths[i]));
-            search.Text=tab.NameFilter??"";UpdateHeaders();
+            search.Text=tab.NameFor(Destination());UpdateHeaders();
             for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=(filter&(1<<i))!=0?Accent:PanelBg;
         }finally{applyingTab=false;}
     }
@@ -373,7 +415,7 @@ internal sealed class ExplorerPane:UserControl {
         nav.Controls.Add(address,3,0);nav.Controls.Add(Make("移動",delegate{Navigate(address.Text);}),4,0);content.Controls.Add(nav,0,0);
         var find=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0)};
         find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,85));find.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,68));
-        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{if(!applyingTab){LocationTab.NameFilter=search.Text;if(!loading)Render();ScheduleSave();}};find.Controls.Add(search,1,0);find.Controls.Add(Make("クリア",delegate{search.Clear();}),2,0);content.Controls.Add(find,0,1);
+        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Name="NameFilter";search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{if(!applyingTab&&!loading){LocationTab.RememberName(current!=""?current:Destination(),search.Text);Render();ScheduleSave();}};find.Controls.Add(search,1,0);find.Controls.Add(Make("クリア",delegate{search.Clear();}),2,0);content.Controls.Add(find,0,1);
         var tools=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=3,Margin=new Padding(0)};
         for(int i=0;i<5;i++)tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
         for(int i=0;i<3;i++)tools.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));
@@ -431,9 +473,10 @@ internal sealed class ExplorerPane:UserControl {
     static void StyleText(TextBox b){b.BackColor=PanelBg;b.ForeColor=Fg;b.BorderStyle=BorderStyle.FixedSingle;}
     Button Make(string text,Action click){var b=new SkinButton{Text=text,Dock=DockStyle.Fill,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;b.Click+=delegate{if(!working)click();};return b;}
     ExplorerLocation LocationTab{get{return settings.ExplorerLocations[selectedTab];}}
+    string Destination(){var tab=LocationTab;return paths.ContainsKey(tab)?paths[tab]:String.IsNullOrWhiteSpace(tab.CurrentFolder)?tab.Path:tab.CurrentFolder;}
     internal void OpenCurrent(){
-        var tab=LocationTab;
-        string dest=paths.ContainsKey(tab)?paths[tab]:String.IsNullOrWhiteSpace(tab.CurrentFolder)?tab.Path:tab.CurrentFolder;
+        string dest=Destination();
+        if(loading&&loadingTab==LocationTab)return;
         if(!working&&(loading||!String.Equals(current,dest,StringComparison.OrdinalIgnoreCase)))LoadFolder(dest);
         else if(!loading&&current!="")RestoreView(SavedView(current));
     }
@@ -441,30 +484,39 @@ internal sealed class ExplorerPane:UserControl {
         foreach(Control c in tabs.Controls.Cast<Control>().ToArray())c.Dispose();tabs.Controls.Clear();
         for(int i=0;i<settings.ExplorerLocations.Count;i++){int n=i;var b=Make(settings.ExplorerLocations[i].Name,delegate{SwitchTab(n);});b.Dock=DockStyle.None;b.Width=76;b.Height=LauncherSkin.Height(54);b.Margin=new Padding(2);b.BackColor=i==selectedTab?Accent:PanelBg;tabs.Controls.Add(b);}
     }
-    async void LoadFolder(string path){
+    async void LoadFolder(string path,bool clearName=false){
+        if(!loading&&current!="")LocationTab.RememberName(current,search.Text);
         RememberView();
+        persistTimer.Stop();
         int id=++request;
-        if(String.IsNullOrWhiteSpace(path)){loading=false;current="";entries=new ExplorerEntry[0];list.Items.Clear();address.Text="";info.Text="タブ設定でロケーションを指定してください。";return;}
-        loading=true;entries=new ExplorerEntry[0];list.Items.Clear();address.Text=path;info.Text="読み込み中…";current="";
+        if(String.IsNullOrWhiteSpace(path)){loading=false;current="";entries=new ExplorerEntry[0];list.Items.Clear();address.Text="";search.Enabled=false;info.Text="タブ設定でロケーションを指定してください。";return;}
+        loading=true;loadingTab=LocationTab;search.Enabled=false;entries=new ExplorerEntry[0];list.Items.Clear();address.Text=path;info.Text="読み込み中…";current="";
         try{
             string p=Path.GetFullPath(path.Trim().Trim('"'));
             var result=await Task.Run(()=>ExplorerFiles.Read(p));
             if(id!=request||IsDisposed)return;
-            current=p;paths[LocationTab]=p;address.Text=p;entries=result;loading=false;
+            current=p;paths[LocationTab]=p;address.Text=p;entries=result;loading=false;loadingTab=null;
+            var tab=LocationTab;string query=clearName?"":tab.NameFor(p);
+            applyingTab=true;try{search.Text=query;tab.RememberName(p,query);}finally{applyingTab=false;}
+            search.Enabled=true;
             var view=SavedView(p);Render();RestoreView(view);
             if(!Visible){if(view==null)LocationTab.CurrentFolder=p;}
             else RememberView();
-        }catch(Exception ex){if(id==request&&!IsDisposed){loading=false;info.Text="開けません: "+ex.Message;}}
+            ScheduleSave();
+        }catch(Exception ex){if(id==request&&!IsDisposed){loading=false;loadingTab=null;search.Enabled=true;info.Text="開けません: "+ex.Message;}}
     }
     void Navigate(string path){
         if(loading)return;
-        if(current!=""&&!String.Equals(current,path,StringComparison.OrdinalIgnoreCase)){
+        string dest;try{dest=Path.GetFullPath(path.Trim().Trim('"'));}catch(Exception ex){Fail(ex);return;}
+        bool child=false;
+        if(current!=""&&!String.Equals(current.TrimEnd('\\','/'),dest.TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase)){
+            child=dest.StartsWith(current.TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
             if(!back.ContainsKey(LocationTab))back[LocationTab]=new Stack<string>();
             back[LocationTab].Push(current);
         }
-        LoadFolder(path);
+        LoadFolder(dest,child);
     }
-    void Back(){if(back.ContainsKey(LocationTab)&&back[LocationTab].Count>0)LoadFolder(back[LocationTab].Pop());}
+    void Back(){if(!loading&&back.ContainsKey(LocationTab)&&back[LocationTab].Count>0)LoadFolder(back[LocationTab].Pop());}
     void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
     static Color MapStatusColor(int state){return state==5?Color.OrangeRed:state==4?Color.LimeGreen:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;}
     void Render(){
@@ -539,7 +591,7 @@ internal sealed class ExplorerPane:UserControl {
                 if(String.IsNullOrWhiteSpace(name.Text))throw new IOException("タブ名が必要です。");string p=Path.GetFullPath(path.Text.Trim().Trim('"'));
                 if(!Directory.Exists(p))throw new IOException("フォルダが見つかりません。");
                 if(create){SaveCurrentView();current="";settings.ExplorerLocations.Add(new ExplorerLocation{Name=name.Text.Trim(),Path=p});selectedTab=settings.ExplorerLocations.Count-1;}
-                else {SaveCurrentView();LocationTab.Name=name.Text.Trim();if(!String.Equals(LocationTab.Path,p,StringComparison.OrdinalIgnoreCase)){LocationTab.Path=p;paths.Remove(LocationTab);back.Remove(LocationTab);views.Remove(LocationTab);LocationTab.CurrentFolder="";LocationTab.TopPath="";LocationTab.TopIndex=0;LocationTab.SelectedPaths=new string[0];current="";}}
+                else {SaveCurrentView();LocationTab.Name=name.Text.Trim();if(!String.Equals(LocationTab.Path,p,StringComparison.OrdinalIgnoreCase)){LocationTab.Path=p;++request;loading=false;loadingTab=null;paths.Remove(LocationTab);back.Remove(LocationTab);views.Remove(LocationTab);LocationTab.CurrentFolder="";LocationTab.TopPath="";LocationTab.TopIndex=0;LocationTab.SelectedPaths=new string[0];current="";}}
             }catch(Exception ex){Fail(ex);return;}}else return;
             settings.ExplorerTab=selectedTab;ApplyTab();save();RebuildTabs();OpenCurrent();
         }
@@ -623,7 +675,7 @@ internal sealed class ExplorerPane:UserControl {
                 foreach(var tab in settings.ExplorerLocations){
                     string p=ExplorerFiles.Remap(tab.Path,pair.Key,pair.Value);if(p!=null)tab.Path=p;
                     if(paths.ContainsKey(tab)){p=ExplorerFiles.Remap(paths[tab],pair.Key,pair.Value);if(p==null)paths.Remove(tab);else paths[tab]=p;}
-                    views.Remove(tab);
+                    views.Remove(tab);tab.RemapNames(pair.Key,pair.Value);
                     tab.CurrentFolder=ExplorerFiles.Remap(tab.CurrentFolder??"",pair.Key,pair.Value)??"";
                     tab.TopPath=ExplorerFiles.Remap(tab.TopPath??"",pair.Key,pair.Value)??"";
                     tab.SelectedPaths=(tab.SelectedPaths??new string[0]).Select(x=>ExplorerFiles.Remap(x,pair.Key,pair.Value)).Where(x=>x!=null).ToArray();

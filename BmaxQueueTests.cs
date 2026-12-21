@@ -37,6 +37,7 @@ internal static class BmaxQueueTests {
             TestManualFallback();
             TestExplorer(root);
             TestFilterProfiles(root);
+            TestFolderNameFilters(root);
             TestRenameHistory(root);
             TestDownloadIds(root);
             TestScriptWorkingDirectory(root);
@@ -512,6 +513,53 @@ exit 0
         Check(Path.GetFileName(ExplorerFiles.RenameTarget(folder,Path.GetFileName(folder).Replace(rule2.Search,rule2.Replacement)))=="DARK map","Folder replacement");
         Console.WriteLine("Rename history picker, deletion, deduplication, XML persistence, file/folder rules: PASS");
     }
+    static void TestFolderNameFilters(string root){
+        foreach(string query in new[]{"[27001] 06","27001 06"}){
+            foreach(string n in new[]{"Beat Sage [27001] 06","Beat Sage 27001 06","27001 曲名 06","[27001]曲名06","2700106","27001-06.mp3"})
+                Check(ExplorerFiles.Matches(new ExplorerEntry{Name=n},0,query),"Ordered song number match: "+n);
+            foreach(string n in new[]{"[27002] 06","[27001] 07","127001 06","270010 06","27001 106","27001 060","06 [27001]"})
+                Check(!ExplorerFiles.Matches(new ExplorerEntry{Name=n},0,query),"No wrong song number match: "+n);
+        }
+        string dir=Path.Combine(root,"folder-search");Directory.CreateDirectory(dir);
+        string child=Path.Combine(dir,"Beat Sage [27001] song 06");
+        Directory.CreateDirectory(child);Directory.CreateDirectory(Path.Combine(dir,"27001 07"));
+        File.WriteAllText(Path.Combine(child,"Info.dat"),"map");File.WriteAllText(Path.Combine(child,"song.ogg"),"audio");
+        var config=new Settings();var tab=new ExplorerLocation{Name="譜面",Path=dir,CurrentFolder=dir,NameFilter="[27001] 06"};
+        config.ExplorerLocations.Add(tab);config.ExplorerLocations.Add(new ExplorerLocation{Name="別",Path=dir,NameFilter="27001 07"});
+        using(var host=new Form{Width=850,Height=650,ShowInTaskbar=false})
+        using(var audio=new AudioMiniPlayer())
+        using(var panel=new ExplorerPane(config,delegate{},delegate{},delegate{return true;},delegate{return true;},delegate{},delegate{},audio)){
+            host.Controls.Add(panel);host.Show();panel.OpenCurrent();
+            var list=Descendants(panel).OfType<ListView>().Single();
+            var find=Descendants(panel).OfType<TextBox>().Single(x=>x.Name=="NameFilter");
+            Func<string,Button> button=name=>Descendants(panel).OfType<Button>().Single(x=>x.Text==name);
+            WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child));
+            Check(find.Text=="[27001] 06","Migrated parent name search");
+            list.Items[0].Selected=true;button("開く").PerformClick();
+            WaitUntil(()=>list.Items.Count==2&&find.Text=="");
+            find.Text="Info";Check(list.Items.Count==1&&list.Items[0].Text=="Info.dat","Independent child search");
+            button("↑").PerformClick();
+            WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child)&&find.Text=="[27001] 06");
+            button("↻").PerformClick();
+            WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child)&&find.Text=="[27001] 06");
+            list.Items[0].Selected=true;button("開く").PerformClick();
+            WaitUntil(()=>list.Items.Count==2&&find.Text=="");
+            button("←").PerformClick();
+            WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child)&&find.Text=="[27001] 06");
+            button("別").PerformClick();WaitUntil(()=>list.Items.Count==1&&list.Items[0].Text=="27001 07"&&find.Text=="27001 07");
+            button("譜面").PerformClick();WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child)&&find.Text=="[27001] 06");
+            panel.SaveCurrentView();host.Close();
+        }
+        var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+        using(var stream=new MemoryStream()){
+            serializer.Serialize(stream,config);stream.Position=0;
+            var restored=(Settings)serializer.Deserialize(stream);
+            Check(restored.ExplorerLocations[0].NameFor(dir)=="[27001] 06"&&restored.ExplorerLocations[0].NameFor(child)=="","Parent and child name filter persistence");
+            Check(restored.ExplorerLocations[1].NameFor(dir)=="27001 07","Same folder different tab persistence");
+        }
+        Console.WriteLine("Folder name filters: ordered song numbers, descent clearing, up/back restoration, tab persistence: PASS");
+    }
+
     static void TestFilterProfiles(string root){
         string folder=Path.Combine(root,"filter-profiles");Directory.CreateDirectory(folder);
         var sample=new byte[]{255,251,144,100}.Concat(new byte[800]).ToArray();
