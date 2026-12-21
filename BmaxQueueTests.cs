@@ -354,7 +354,7 @@ exit 0
                 byte[] bytes=System.Text.Encoding.UTF8.GetBytes(body??"");
                 string head=method+" "+route+" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"+(token==null?"":"Authorization: Bearer "+token+"\r\n")+(login==null?"":"Tailscale-User-Login: "+login+"\r\n")+(body==null?"":"Content-Type: application/json\r\nContent-Length: "+bytes.Length+"\r\n")+"\r\n";
                 byte[] header=System.Text.Encoding.ASCII.GetBytes(head);stream.Write(header,0,header.Length);stream.Write(bytes,0,bytes.Length);
-                using(var reader=new StreamReader(stream,System.Text.Encoding.UTF8))return reader.ReadToEnd();
+                using(var reader=new StreamReader(stream,System.Text.Encoding.UTF8)){string result=reader.ReadToEnd();Console.WriteLine("Remote HTTP "+method+" "+route+": "+result.Split('\n')[0].Trim());return result;}
             }
         }
     }

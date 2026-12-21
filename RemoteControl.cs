@@ -136,7 +136,9 @@ internal sealed class RemoteServer:IDisposable {
                 lock(gate){if(stopped){client.Close();break;}current=client;}
                 using(client){
                     client.ReceiveTimeout=5000;client.SendTimeout=5000;
-                    using(var stream=client.GetStream())Handle(stream);
+                    using(var stream=client.GetStream()){
+                        Handle(stream);try{client.Client.Shutdown(SocketShutdown.Send);}catch(SocketException){}
+                    }
                 }
             }catch{}finally{lock(gate){current=null;}if(client!=null)try{client.Close();}catch{}}
         }
@@ -168,19 +170,22 @@ internal sealed class RemoteServer:IDisposable {
                 if(i<=0||headers.ContainsKey(line.Substring(0,i)))throw new RemoteFault(400,"HTTPヘッダー形式");
                 headers.Add(line.Substring(0,i),line.Substring(i+1).Trim());
             }
+            if(headers.ContainsKey("Transfer-Encoding"))throw new RemoteFault(400,"未対応の転送形式");
+            string length;int count=0;if(headers.TryGetValue("Content-Length",out length)&&(!Int32.TryParse(length,out count)||count<0||count>65536))throw new RemoteFault(400,"本文サイズ上限");
+            // Drain the declared bounded body before rejecting a request, so
+            // Windows TCP doesn't reset the socket and discard the error reply.
+            byte[] b=new byte[count];int pos=0;
+            while(pos<count){if(sw.ElapsedMilliseconds>10000)throw new RemoteFault(400,"本文タイムアウト");int n=stream.Read(b,pos,count-pos);if(n==0)throw new EndOfStreamException();pos+=n;}
             string auth;if(!headers.TryGetValue("Authorization",out auth)||!RemoteGuard.EqualToken("Bearer "+PairingToken,auth))throw new RemoteFault(401,"ペアリングが必要です。");
             string login;
             if(!headers.TryGetValue("Tailscale-User-Login",out login)||String.IsNullOrWhiteSpace(login))throw new RemoteFault(403,"Tailscale Serve経由で接続してください（ユーザーデバイスのみ）。");
             if(pairedLogin==null)pairedLogin=login;
             else if(!String.Equals(pairedLogin,login,StringComparison.Ordinal))throw new RemoteFault(403,"別のTailscaleユーザーです。");
-            if(headers.ContainsKey("Transfer-Encoding"))throw new RemoteFault(400,"未対応の転送形式");
-            string length;int count=0;if(headers.TryGetValue("Content-Length",out length)&&(!Int32.TryParse(length,out count)||count<0||count>65536))throw new RemoteFault(400,"本文サイズ上限");
             string route=request[1];bool get=request[0]=="GET",post=request[0]=="POST";
             if(!(get&&route=="/v1/state"||post&&new[]{"/v1/browse","/v1/start","/v1/stop","/v1/console","/v1/skin"}.Contains(route)))throw new RemoteFault(404,"未対応の操作です。");
             D data=new D();
             if(post){
                 string type;if(!headers.TryGetValue("Content-Type",out type)||!type.Split(';')[0].Trim().Equals("application/json",StringComparison.OrdinalIgnoreCase)||count==0)throw new RemoteFault(400,"JSONが必要です。");
-                byte[] b=new byte[count];int pos=0;while(pos<count){if(sw.ElapsedMilliseconds>10000)throw new RemoteFault(400,"本文タイムアウト");int n=stream.Read(b,pos,count-pos);if(n==0)throw new EndOfStreamException();pos+=n;}
                 try{data=Json().DeserializeObject(new UTF8Encoding(false,true).GetString(b)) as D;}catch{throw new RemoteFault(400,"JSON形式が不正です。");}
                 if(data==null)throw new RemoteFault(400,"JSON形式が不正です。");
             }else if(count!=0)throw new RemoteFault(400,"GET本文は禁止");
