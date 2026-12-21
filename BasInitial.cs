@@ -83,7 +83,7 @@ internal static class BasInitial {
     static Note Stack(List<Note> notes,HashSet<Note> changed,ref int count){
         if(notes.Count==0)return null;
         // Same decision order as the reference: lowest lane, then layer zero if available.
-        var ordered=notes.OrderBy(x=>x.Lane).ToList();var n=ordered.FirstOrDefault(x=>x.Layer==0)??ordered.FirstOrDefault(x=>x.Layer>0);
+        var ordered=notes.ToList();ordered.Sort((a,b)=>a.Lane.CompareTo(b.Lane));var n=ordered.FirstOrDefault(x=>x.Layer==0)??ordered.FirstOrDefault(x=>x.Layer>0);
         if(n==null)throw new IOException("不正なノーツレイヤー");
         count=ordered.Count-1;foreach(var other in ordered)if(other!=n)changed.Add(other);
         return n;
@@ -98,7 +98,7 @@ internal static class BasInitial {
     }
     internal static int Adjust(D data,double bpm){
         if(Get(data,"_notes")==null)return -1;
-        var sorted=ArrayOf(Get(data,"_notes")).Select(x=>new Note(x)).OrderBy(n=>n.Time).ToArray();
+        var list=ArrayOf(Get(data,"_notes")).Select(x=>new Note(x)).ToList();list.Sort((a,b)=>a.Time.CompareTo(b.Time));var sorted=list.ToArray();
         var changed=new HashSet<Note>();var marks=new List<object>();var final=new List<object>();
         foreach(var n in sorted)if((n.Type==0||n.Type==1)&&n.Dir==8){n.Dir=1;changed.Add(n);}
         // Both look-ahead scans observe the already updated notes exactly as in BAS1.
@@ -110,7 +110,7 @@ internal static class BasInitial {
             }
             if(c.Lane==1||c.Lane==2)
                 for(int j=i+1;j<sorted.Length&&sorted[j].Time-c.Time<=.25;j++){
-                    var n=sorted[j];if(n.Lane==c.Lane&&((c.Type==0&&n.Type==1)||(c.Type==1&&n.Type==0))){marks.Add(Bookmark(c.Time,"[MEM] 連続ノーツ",true));break;}
+                    var n=sorted[j];if(n.Lane==c.Lane){if((c.Type==0&&n.Type==1)||(c.Type==1&&n.Type==0))marks.Add(Bookmark(c.Time,"[MEM] 連続ノーツ",true));break;}
                 }
         }
         int[] lanes={-1,-1},dirs={-1,-1};
