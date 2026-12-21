@@ -4,6 +4,18 @@ from pathlib import Path
 from unittest.mock import patch
 import CinemaProject as c
 
+def project_bytes(project, output, title, rows, end):
+    # Same section structure and CRLF format as the existing AviUtl2 BAT.
+    content=f"[project]\nfile={project}\n[scene.0]\nname={title}\nvideo.width=2292\nvideo.height=3440\nvideo.rate=60\nvideo.scale=1\noutput.file={output}\n"
+    for i,(layer,first,last,effects) in enumerate(rows):
+        content+=f"[{i}]\nlayer={layer}\nframe={first},{last}\n"
+        for j,effect in enumerate(effects):
+            content+=f"[{i}.{j}]\n"+effect
+    return content.replace("\n","\r\n").encode("utf-8")
+
+def audio_effects(track):
+    return [f"effect.name=音声ファイル\nファイル={track}\n再生位置=0.000\n"]
+
 class CinemaExistingMovie(unittest.TestCase):
     def test_preserves_video_and_reuses_project(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -15,21 +27,19 @@ class CinemaExistingMovie(unittest.TestCase):
             image=root/"image.jpg"
             image.write_bytes(b"test image")
             work=root/"projects"
-            def project_bytes(project, output, title, rows, end):
-                return ("video.width=100\nvideo.height=100\noutput.file="+str(output)+"\nファイル="+str(track)+"\n").encode()
-            ns={"WORK_DIR":work,"MEDIA_DIR":root,"timing":lambda _: (0,0,1), "probe":lambda _: {"streams":[{"codec_type":"video","width":2560,"height":1440}]}, "project_bytes":project_bytes,"ensure_same":lambda *_:None}
-            with patch.object(c,"background",return_value=image),patch.object(c,"timelines",return_value=([],0)):
+            ns={"WORK_DIR":work,"MEDIA_DIR":root,"timing":lambda _: (0,0,1), "probe":lambda _: {"streams":[{"codec_type":"video","width":2560,"height":1440}]}, "project_bytes":project_bytes,"ensure_same":lambda *_:None,"audio_effects":audio_effects}
+            with patch.object(c,"background",return_value=image):
                 project=c.generate(ns,track)
-            self.assertTrue(project.is_file())
-            self.assertEqual(output.read_bytes(),b"existing movie")
-            original=project.read_bytes()
-            self.assertEqual(c.generate(ns,track),project)
-            self.assertEqual(project.read_bytes(),original)
-            self.assertEqual(output.read_bytes(),b"existing movie")
-            project.write_bytes(b"custom edited/unrecognized")
-            with self.assertRaises(ValueError): c.generate(ns,track)
-            self.assertEqual(project.read_bytes(),b"custom edited/unrecognized")
-            self.assertEqual(output.read_bytes(),b"existing movie")
+                self.assertTrue(project.is_file())
+                self.assertEqual(output.read_bytes(),b"existing movie")
+                original=project.read_bytes()
+                self.assertEqual(c.generate(ns,track),project)
+                self.assertEqual(project.read_bytes(),original)
+                self.assertEqual(output.read_bytes(),b"existing movie")
+                project.write_bytes(b"custom edited/unrecognized")
+                with self.assertRaises(ValueError): c.generate(ns,track)
+                self.assertEqual(project.read_bytes(),b"custom edited/unrecognized")
+                self.assertEqual(output.read_bytes(),b"existing movie")
 
 class ArtworkTests(unittest.TestCase):
     def setUp(self):
@@ -106,6 +116,63 @@ class ArtworkTests(unittest.TestCase):
             c.check_image(self.ns,b"\x89PNG\r\n\x1a\n")
             run.assert_called_once()
         with self.assertRaises(ValueError):c.check_image(self.ns,b"not an image")
+
+    def legacy_project(self,track,old,scale=120):
+        self.work.mkdir(exist_ok=True)
+        project=self.work/("[MOVIE] "+track.stem+".aup2")
+        output=self.root/(project.stem+".mp4")
+        output.write_bytes(b"existing video")
+        ns=dict(self.ns,audio_effects=audio_effects)
+        rows,end=c.timelines(ns,track,old,4,scale)
+        raw=project_bytes(project,output,"背景動画用",rows,end)
+        raw=raw.replace(b"video.width=2292",b"video.width=2560").replace(b"video.height=3440",b"video.height=1440")
+        project.write_bytes(b"\xef\xbb\xbf"+raw)
+        return project,output
+
+    def test_wide_update_repairs_existing_projects_only_for_matching_theme(self):
+        old=self.image("","Dark Tango.png","800:1200")
+        track=self.root/"Dark Tango [27001] 01.mp3";track.touch()
+        project,output=self.legacy_project(track,old)
+        other=self.root/"Spring [27001] 01.mp3";other.touch()
+        unrelated,_=self.legacy_project(other,old)
+        before=project.read_bytes();untouched=unrelated.read_bytes()
+        wide=self.image("new","Dark Tango.png","1600:900")
+        target,=c.update_artwork(self.ns,"wide",[wide])
+        expected=before.replace(str(old).encode(),str(target).encode()).replace("拡大率=120.000".encode(),"拡大率=160.000".encode())
+        self.assertEqual(project.read_bytes(),expected)
+        self.assertEqual(unrelated.read_bytes(),untouched)
+        self.assertEqual(output.read_bytes(),b"existing video")
+        self.assertEqual(old.read_text(),"800:1200")
+        backups=list(self.work.glob("*.backup"))
+        self.assertEqual(len(backups),1);self.assertEqual(backups[0].read_bytes(),before)
+        self.assertEqual(c.generate(self.ns,track),project)
+        self.assertEqual(len(list(self.work.glob("*.backup"))),1)
+        wide.write_text("3200:1800")
+        c.update_artwork(self.ns,"wide",[wide])
+        self.assertEqual(project.read_bytes(),expected.replace("拡大率=160.000".encode(),"拡大率=80.000".encode()))
+
+    def test_existing_project_repaired_when_reopened_after_previous_registration(self):
+        old=self.image("","Dark Tango.png","800:1200")
+        wide=self.image("work/Cinema背景テーマ","Dark Tango.png","1600:900")
+        track=self.root/"Dark Tango [27001] 01.mp3";track.touch()
+        project,output=self.legacy_project(track,old)
+        original=project.read_bytes()
+        self.assertEqual(c.generate(self.ns,track),project)
+        self.assertIn(str(wide).encode(),project.read_bytes())
+        self.assertNotIn(str(old).encode(),project.read_bytes())
+        self.assertEqual(output.read_bytes(),b"existing video")
+        self.assertEqual(next(self.work.glob("*.backup")).read_bytes(),original)
+
+    def test_ambiguous_image_refuses_to_modify(self):
+        old=self.image("","Dark Tango.png","800:1200")
+        track=self.root/"Dark Tango [27001] 01.mp3";track.touch()
+        project,output=self.legacy_project(track,old)
+        original=project.read_bytes()+("[9]\r\nlayer=0\r\nframe=0,5\r\n[9.0]\r\neffect.name=画像ファイル\r\nファイル="+str(old)+"\r\n").encode()
+        project.write_bytes(original)
+        wide=self.image("new","Dark Tango.png","1600:900")
+        with self.assertRaises(ValueError):c.update_artwork(self.ns,"wide",[wide])
+        self.assertEqual(project.read_bytes(),original)
+        self.assertEqual(output.read_bytes(),b"existing video")
 
     def test_reject_portrait_background(self):
         self.image("work/動画テーマ","Dark Tango.png","600:900")

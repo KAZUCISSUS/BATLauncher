@@ -154,6 +154,8 @@ def update_artwork(ns, kind, inputs):
             replace_artwork(ns, target, wide_folder / (key + target.suffix.lower()))
         replace_artwork(ns, image, target)
         print("[画像更新]", target, flush=True)
+        if kind == "wide":
+            refresh_theme_projects(ns, key, target)
     return [target for _, target, _ in plan]
 
 def background(ns, track):
@@ -209,6 +211,109 @@ def timelines(ns, track, image, duration, scale):
     ]
     return [(0,0,end,image_fx),(11,LEAD,LEAD+frames-1,audio),(12,0,end,wave)],end
 
+def project_sections(raw):
+    # Preserve the original line endings, BOM, ordering and all unrelated effects.
+    sections = {}
+    headers = list(re.finditer(r"(?m)^\[([^\]\r\n]+)\]\r?$", raw))
+    for i, match in enumerate(headers):
+        ident = match[1]
+        if ident in sections:
+            raise ValueError("プロジェクトのセクションが重複しています")
+        end = headers[i+1].start() if i+1 < len(headers) else len(raw)
+        sections[ident] = (match.end(), end, raw[match.end():end])
+    return sections
+
+def prop(section, key):
+    values = re.findall(r"(?m)^"+re.escape(key)+r"=([^\r\n]*)", section)
+    return values[0] if len(values)==1 else None
+
+def read_project(project):
+    original = project.read_bytes()
+    return original, original.decode("utf-8")
+
+def refresh_project(ns, project, track, image, original=None, raw=None):
+    if original is None:
+        original, raw = read_project(project)
+    sections = project_sections(raw)
+    scene = sections.get("scene.0", (0,0,""))[2]
+    output = ns["MEDIA_DIR"] / (project.stem+".mp4")
+    def same_path(a, b):
+        return a is not None and os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(str(b)))
+    audio = [body for ident, (_,_,body) in sections.items()
+             if re.fullmatch(r"\d+\.\d+",ident) and prop(body,"effect.name")=="音声ファイル"]
+    if (prop(scene,"name")!="背景動画用" or prop(scene,"video.width")!=str(WIDTH)
+            or prop(scene,"video.height")!=str(HEIGHT) or prop(scene,"video.rate")!=str(FPS)
+            or prop(scene,"video.scale")!="1" or not same_path(prop(scene,"output.file"),output)
+            or len(audio)!=1 or not same_path(prop(audio[0],"ファイル"),track)):
+        raise ValueError("Cinemaプロジェクトの形式・音源が一致しません: "+str(project))
+    images = []
+    for ident, (_,_,body) in sections.items():
+        if re.fullmatch(r"\d+\.\d+",ident) and prop(body,"effect.name")=="画像ファイル":
+            parent=ident.split(".")[0]
+            obj=sections.get(parent,(0,0,""))[2]
+            if prop(obj,"layer")=="0" and re.fullmatch(r"0,\d+",prop(obj,"frame") or ""):
+                images.append((ident,parent))
+    if len(images)!=1:
+        raise ValueError("背景画像のレイヤーを一意に特定できません: "+str(project))
+    ident,parent=images[0]
+    outputs=[i for i,(_,_,body) in sections.items()
+             if re.fullmatch(re.escape(parent)+r"\.\d+",i) and prop(body,"effect.name")=="基本出力"]
+    if len(outputs)!=1:
+        raise ValueError("背景画像の基本出力を一意に特定できません: "+str(project))
+    w,h=image_dimensions(ns,image)
+    if w<=h:
+        raise ValueError("Cinema背景画像は横長である必要があります")
+    scale=f"{min(WIDTH/w,HEIGHT/h)*100:.3f}"
+    edits=[]
+    for sec,key,value in ((ident,"ファイル",str(image)),(outputs[0],"拡大率",scale)):
+        start,end,body=sections[sec]
+        if prop(body,key) is None:
+            raise ValueError("背景画像設定が見つかりません: "+str(project))
+        body=re.sub(r"(?m)^"+re.escape(key)+r"=[^\r\n]*",lambda _:key+"="+value,body)
+        edits.append((start,end,body))
+    for start,end,body in sorted(edits,reverse=True):
+        raw=raw[:start]+body+raw[end:]
+    updated=raw.encode("utf-8")
+    if updated==original:
+        return False
+    # Backup before an atomic replacement. Refuse to overwrite a changed project.
+    with tempfile.TemporaryDirectory(dir=project.parent) as folder:
+        staged=Path(folder)/"timeline.aup2"
+        staged.write_bytes(updated)
+        if project.read_bytes()!=original:
+            raise ValueError("編集中にプロジェクトが変更されました: "+str(project))
+        with tempfile.NamedTemporaryFile(prefix=project.name+".",suffix=".backup",dir=project.parent,delete=False) as backup:
+            backup.write(original)
+        if project.read_bytes()!=original:
+            raise ValueError("編集中にプロジェクトが変更されました: "+str(project))
+        os.replace(staged,project)
+    print("[Cinema背景反映]",project,"/ 拡大率",scale,flush=True)
+    return True
+
+def refresh_theme_projects(ns, key, image):
+    count=0
+    problems=[]
+    for project in ns["WORK_DIR"].glob("[[]MOVIE] *.aup2"):
+        # Match the project filename first, then cross-check the exact audio reference.
+        track_name=project.stem[len("[MOVIE] "):]+".mp3"
+        try:
+            if artwork_from_track(ns,Path(track_name)).casefold()!=key.casefold():
+                continue
+        except ValueError:
+            continue
+        try:
+            original,raw=read_project(project)
+            audio_paths=[prop(body,"ファイル") for ident,(_,_,body) in project_sections(raw).items()
+                         if re.fullmatch(r"\d+\.\d+",ident) and prop(body,"effect.name")=="音声ファイル"]
+            if len(audio_paths)!=1 or not audio_paths[0] or Path(audio_paths[0]).name.casefold()!=track_name.casefold():
+                raise ValueError("音源を一意に特定できません")
+            count+=refresh_project(ns,project,Path(audio_paths[0]),image,original,raw)
+        except (ValueError,OSError,StopIteration,KeyError,subprocess.SubprocessError) as exc:
+            problems.append(str(project)+": "+str(exc))
+    print("[Cinema背景反映] 更新済み",count,"件（開いているプロジェクトは再度開いてください）",flush=True)
+    if problems:
+        raise ValueError("画像は登録済みですが、次のプロジェクトは安全のため変更しませんでした: "+"; ".join(problems))
+
 def generate(ns, track):
     work, media = ns["WORK_DIR"], ns["MEDIA_DIR"]
     label = "[MOVIE] " + track.stem
@@ -216,11 +321,8 @@ def generate(ns, track):
     if os.path.lexists(output):
         print("既存の動画は変更せず保持します:", output, flush=True)
     if os.path.lexists(project):
-        raw = project.read_text(encoding="utf-8-sig")
-        if (re.findall(r"(?m)^ファイル=(.+\.mp3)$",raw,re.I)!=[str(track)]
-                or "video.width=2560\n" not in raw or "video.height=1440\n" not in raw
-                or "output.file="+str(output)+"\n" not in raw):
-            raise ValueError("既存プロジェクトが異なるため上書きしません: "+str(project))
+        image=background(ns,track)
+        refresh_project(ns,project,track,image)
         return project
     work.mkdir(parents=True, exist_ok=True)
     before=track.stat()
