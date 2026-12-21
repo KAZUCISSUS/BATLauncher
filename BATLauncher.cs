@@ -106,6 +106,9 @@ class Launcher : Form {
     ReleaseInfo latestRelease;
     Button updateButton;
     VrKeyboard vrKeyboard;
+    RemoteServer remoteServer;
+    readonly Dictionary<string,int> remoteRequests=new Dictionary<string,int>();
+    ToolStripMenuItem remoteMenu;
     
     string startupWarning = "";
     public Launcher(string[] args) {
@@ -171,8 +174,11 @@ class Launcher : Form {
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,92));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,76));
         var title=new Label{Text="BAT Launcher",AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Font.FontFamily,13,FontStyle.Bold)};
-        var appearanceMenu=new ContextMenuStrip();appearanceMenu.Items.Add("外観設定",null,delegate{EditAppearance();});title.ContextMenuStrip=appearanceMenu;top.Controls.Add(title,0,0);
-        FormClosed+=delegate{appearanceMenu.Dispose();};
+        var appearanceMenu=new ContextMenuStrip();appearanceMenu.Items.Add("外観設定",null,delegate{EditAppearance();});
+        remoteMenu=new ToolStripMenuItem("Android 遠隔操作を有効化");remoteMenu.Click+=delegate{RemoteToggle();};appearanceMenu.Items.Add(remoteMenu);
+        appearanceMenu.Items.Add("Android ペアリングキー表示",null,delegate{if(remoteServer!=null)RemoteSetup.ShowPairing(this,remoteServer);else MessageBox.Show(this,"遠隔操作を有効化してください。");});
+        title.ContextMenuStrip=appearanceMenu;top.Controls.Add(title,0,0);
+        FormClosed+=delegate{RemoteStop();appearanceMenu.Dispose();};
         pin=Make("",delegate{TopMost=!TopMost;config.Topmost=TopMost;UpdatePin();SaveSettings();},36);pin.AutoSize=false;pin.Dock=DockStyle.Fill;top.Controls.Add(pin,1,0);UpdatePin();
         collapse=Make("折りたたむ",delegate{SetCompact(true);},36);collapse.AutoSize=false;collapse.Dock=DockStyle.Fill;top.Controls.Add(collapse,2,0);
         root.Controls.Add(top,0,0);
@@ -190,7 +196,7 @@ class Launcher : Form {
         var controls=Bar();remove=Make("選択解除",delegate{foreach(string p in fileList.SelectedItems.Cast<string>().ToArray())files.Remove(p);RefreshFiles();},34);
         clear=Make("全クリア",delegate{files.Clear();RefreshFiles();},34);
         newPreset=Make("＋処理登録",delegate{EditPreset(null);},34);
-        controls.Controls.Add(remove);controls.Controls.Add(clear);controls.Controls.Add(newPreset);controls.Controls.Add(Make("外観",EditAppearance,34));root.Controls.Add(controls,0,4);
+        controls.Controls.Add(remove);controls.Controls.Add(clear);controls.Controls.Add(newPreset);var look=Make("外観",EditAppearance,34);look.ContextMenuStrip=appearanceMenu;controls.Controls.Add(look);root.Controls.Add(controls,0,4);
         buttons.Dock=DockStyle.Fill;buttons.AutoScroll=true;buttons.WrapContents=false;buttons.FlowDirection=FlowDirection.TopDown;buttons.BackColor=PanelBg;root.Controls.Add(buttons,0,5);
         buttons.SizeChanged+=delegate{SizeButtons();};
         progressTimer.Tick+=delegate{RefreshProgress();};progressTimer.Start();FormClosed+=delegate{progressTimer.Dispose();};
@@ -225,6 +231,122 @@ class Launcher : Form {
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
         foreach(string warning in LauncherSkin.SkinWarnings)WriteLog("スキン: "+warning);
         RefreshFiles();Append(args.Where(p=>File.Exists(p)||Directory.Exists(p)));
+    }
+    void RemoteStop(){
+        var server=remoteServer;remoteServer=null;if(server!=null)server.Dispose();
+        remoteRequests.Clear();
+        if(remoteMenu!=null&&!remoteMenu.IsDisposed)remoteMenu.Text="Android 遠隔操作を有効化";
+    }
+    void RemoteToggle(){
+        if(remoteServer!=null){RemoteStop();WriteLog("Android遠隔操作を停止しました。実行中ジョブは継続します。");return;}
+        using(var d=new RemoteSetup(config.ExplorerLocations,config.Presets)){
+            if(d.ShowDialog(this)!=DialogResult.OK)return;
+            try{
+                remoteRequests.Clear();
+                remoteServer=new RemoteServer(d.Roots,d.Presets,RemoteDispatch);
+                remoteMenu.Text="Android 遠隔操作を停止";
+                WriteLog("Android遠隔操作を有効化しました（localhost:18765、認証必須）。");
+                RemoteSetup.ShowPairing(this,remoteServer);
+            }catch(Exception ex){RemoteStop();MessageBox.Show(this,"Android遠隔操作を有効化できません: "+ex.Message);}
+        }
+    }
+    object RemoteDispatch(RemoteServer server,string route,Dictionary<string,object> data){
+        var completion=new System.Threading.Tasks.TaskCompletionSource<object>();int pending=0;
+        try{
+            BeginInvoke(new Action(delegate{
+                if(System.Threading.Interlocked.CompareExchange(ref pending,1,0)!=0)return;
+                try{
+                    if(remoteServer!=server||server.Stopped||IsDisposed)throw new RemoteFault(503,"遠隔操作は停止しています。");
+                    completion.SetResult(RemoteOnUi(server,route,data));
+                }catch(Exception ex){completion.SetException(ex);}
+            }));
+        }catch{throw new RemoteFault(503,"Launcherに接続できません。");}
+        try{
+            if(!completion.Task.Wait(20000)){
+                System.Threading.Interlocked.CompareExchange(ref pending,2,0);
+                throw new RemoteFault(503,"応答待ち。ジョブ一覧で結果を確認してください。");
+            }
+            return completion.Task.Result;
+        }catch(AggregateException ex){var fault=ex.GetBaseException() as RemoteFault;if(fault!=null)throw fault;throw new RemoteFault(500,"処理に失敗しました。PC側を確認してください。");}
+    }
+    bool RemoteCanSee(RemoteServer server,LauncherJob job){
+        if(remoteRequests.Values.Contains(job.Id))return true;
+        if(!server.Presets.Any(p=>p.Owner==job.OwnerPreset))return false;
+        try{return job.Inputs.All(x=>RemoteGuard.Contains(RemoteGuard.Canonical(x),server.Roots));}catch{return false;}
+    }
+    object RemoteOnUi(RemoteServer server,string route,Dictionary<string,object> data){
+        if(route=="/v1/state"){
+            return new{version=OnlineUpdate.CurrentVersion,computer=Environment.MachineName,
+                presets=server.Presets.Where(x=>config.Presets.Contains(x.Owner)&&x.Unchanged()).Select(x=>new{id=x.Id,name=x.Value.Name,extensions=x.Value.Extensions,
+                kind=x.Value.NativeExpert?"expert":x.Value.NativeInitial?"initial":x.Value.Bmax?"bmax":x.Value.NormalizeAudio?"normalize":x.Value.Cinema?"cinema":x.Value.ArtworkKind!=0?"artwork":"bat",
+                mode=x.Value.ExpertMode,action=x.Value.ExpertAction,theme=x.Value.ExpertTheme}).ToArray(),
+                jobs=history.Where(j=>RemoteCanSee(server,j)).Reverse().Take(100).Select(j=>{var p=j.Progress;return new{id=j.Id,name=j.Preset.Name,status=j.Status,phase=p.Phase.ToString(),done=p.Done,total=p.Total,label=p.Label,
+                    inputs=j.Inputs.Select(Path.GetFileName).ToArray(),canStop=!j.Stop&&(j.Waiting||j.Running&&(j.Preset.PerFile||j.Preset.Bmax||j.Preset.NormalizeAudio||j.Preset.NativeInitial||j.Preset.NativeExpert)),
+                    console=j.Console!=null&&!j.Console.IsDisposed?j.Console.RemotePrompt():null};}).ToArray(),
+                skins=LauncherSkin.Ids.Select((id,i)=>new{id=id,name=LauncherSkin.Names[i]}).ToArray(),skin=LauncherSkin.Current.Material,busy=updating||explorerBusy};
+        }
+        if(updating||explorerBusy)throw new RemoteFault(409,"PC側の処理が完了してから再試行してください。");
+        if(route=="/v1/start")return RemoteStart(server,data);
+        if(route=="/v1/skin"){
+            string id=RemoteGuard.Text(data,"id",40);
+            if(!LauncherSkin.Ids.Contains(id))throw new RemoteFault(400,"スキンがありません。");
+            var value=LauncherSkin.EraDefaults(id)??config.Appearance.Copy();value.Material=id;
+            config.Appearance=value;ApplyAppearance();SaveSettings();return new{ok=true};
+        }
+        int jobId=RemoteGuard.Number(data,"id",1,Int32.MaxValue);
+        var job=history.FirstOrDefault(j=>j.Id==jobId&&RemoteCanSee(server,j));
+        if(job==null)throw new RemoteFault(404,"ジョブがありません。");
+        if(route=="/v1/stop"){
+            if(job.Stop)return new{ok=true};
+            if(!job.Waiting&&!(job.Running&&(job.Preset.PerFile||job.Preset.Bmax||job.Preset.NormalizeAudio||job.Preset.NativeInitial||job.Preset.NativeExpert)))throw new RemoteFault(409,"このジョブは停止要求できません。");
+            job.Stop=true;job.Status="停止要求（未開始分・安全な処理区間）";PumpJobs();return new{ok=true};
+        }
+        if(route=="/v1/console"){
+            if(job.Console==null||job.Console.IsDisposed)throw new RemoteFault(409,"操作パネルがありません。");
+            string nonce=RemoteGuard.Text(data,"prompt",64),key=RemoteGuard.Text(data,"key",1);
+            if(!job.Console.RemoteChoose(nonce,key))throw new RemoteFault(409,"選択肢が変わったか、既に回答済みです。");
+            return new{ok=true};
+        }
+        throw new RemoteFault(404,"未対応です。");
+    }
+    object RemoteStart(RemoteServer server,Dictionary<string,object> data){
+        string request=RemoteGuard.Text(data,"requestId",36);Guid g;
+        if(!Guid.TryParseExact(request,"D",out g))throw new RemoteFault(400,"リクエストIDが不正です。");
+        int previous;if(remoteRequests.TryGetValue(request,out previous))return new{id=previous,duplicate=true};
+        if(remoteRequests.Count>=5000)throw new RemoteFault(409,"遠隔操作を再有効化してください。");
+        object confirm;if(!data.TryGetValue("confirmed",out confirm)||!(confirm is bool)||!(bool)confirm)throw new RemoteFault(400,"処理内容の確認が必要です。");
+        var definition=server.Presets.FirstOrDefault(x=>x.Id==RemoteGuard.Text(data,"preset",40));
+        if(definition==null||!config.Presets.Contains(definition.Owner)||!definition.Unchanged())throw new RemoteFault(403,"処理が変更されたか、許可されていません。PCで再許可してください。");
+        var p=definition.Value.Snapshot();
+        var inputs=RemoteGuard.Paths(data,server.Roots);
+        if(!PresetTargets.Visible(new[]{p},inputs).Contains(p))throw new RemoteFault(400,"対象拡張子または件数が処理に一致しません。");
+        string wd=null,queue=null;
+        if(p.Bmax){
+            if(String.IsNullOrWhiteSpace(config.BmaxQueue)||inputs.Any(x=>!File.Exists(x)))throw new RemoteFault(400,"BMAX共有キューまたはMP3を確認してください。");queue=config.BmaxQueue;
+        }else if(p.NativeInitial){
+            if(!inputs.All(Directory.Exists))throw new RemoteFault(400,"譜面フォルダを指定してください。");p.InitialEnvironment=RemoteGuard.Number(data,"environment",0,3);
+        }else if(p.NativeExpert){
+            if(!inputs.All(Directory.Exists)||!File.Exists(p.Bat))throw new RemoteFault(400,"譜面フォルダ・処理元BATを確認してください。");
+            p.ExpertMode=RemoteGuard.Text(data,"mode",32);p.ExpertAction=RemoteGuard.Text(data,"action",32);p.ExpertTheme=RemoteGuard.Text(data,"theme",32);
+            if(!BasExpert.Modes.Contains(p.ExpertMode)||!BasExpert.Actions.Contains(p.ExpertAction)||!BasExpert.Themes.Contains(p.ExpertTheme)||p.ExpertMode!="TRAIN"&&p.ExpertAction=="LightingOnly"&&p.ExpertTheme=="SKIP")throw new RemoteFault(400,"Expert設定が不正です。");
+        }else if(p.Cinema||p.ArtworkKind!=0){
+            var basePreset=CinemaBase();if(basePreset==null||!inputs.All(File.Exists))throw new RemoteFault(400,"AviUtl2 BATまたは対象ファイルを確認してください。");
+            p.Bat=basePreset.Bat;wd=Path.GetDirectoryName(p.Bat);
+        }else{
+            if(String.IsNullOrWhiteSpace(p.Bat)||!File.Exists(p.Bat)||!(p.Bat.EndsWith(".bat",StringComparison.OrdinalIgnoreCase)||p.Bat.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase)))throw new RemoteFault(400,"PC側でBAT/CMDを設定してください。");
+            wd=String.IsNullOrWhiteSpace(p.WorkingDirectory)?Path.GetDirectoryName(p.Bat):p.WorkingDirectory;
+            if(!Directory.Exists(wd))throw new RemoteFault(400,"作業フォルダがありません。");
+            foreach(var batch in p.PerFile?inputs.Select(x=>new[]{x}).ToArray():new[]{inputs}){
+                var argv=Lines(p.Before).Concat(batch).Concat(Lines(p.After)).ToArray();
+                if(!ValidArgument(p.Bat)||argv.Any(x=>!ValidArgument(x))||p.Bat.Length+argv.Sum(x=>x.Length+3)+64>7900)throw new RemoteFault(400,"BATの引数またはコマンド長に問題があります。");
+            }
+            if(p.NormalizeAudio)try{AudioNormalizer.FindTool("ffmpeg");AudioNormalizer.FindTool("ffprobe");}catch{throw new RemoteFault(400,"ffmpeg/ffprobeを確認してください。");}
+        }
+        int id=nextJobId;remoteRequests.Add(request,id);
+        try{EnqueueJob(p,inputs,wd,queue,definition.Owner);}
+        catch{if(!history.Any(j=>j.Id==id))remoteRequests.Remove(request);throw;}
+        WriteLog("Androidからジョブ #"+id+" を受付: "+p.Name);
+        return new{id=id,duplicate=false};
     }
     void EditAppearance(){
         using(var d=new AppearanceDialog(config.Appearance)){
@@ -414,12 +536,12 @@ class Launcher : Form {
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
-    void EnqueueJob(Preset p,string[] inputs,string wd,string queue){
-        var j=new LauncherJob{Id=nextJobId++,Preset=p.Snapshot(),OwnerPreset=active??p,Inputs=(string[])inputs.Clone(),Status="順番待ち",Waiting=true,WorkingDirectory=wd,BmaxQueue=queue};
+    int EnqueueJob(Preset p,string[] inputs,string wd,string queue,Preset owner=null){
+        var j=new LauncherJob{Id=nextJobId++,Preset=p.Snapshot(),OwnerPreset=owner??active??p,Inputs=(string[])inputs.Clone(),Status="順番待ち",Waiting=true,WorkingDirectory=wd,BmaxQueue=queue};
         waiting.Add(j);history.Add(j);
         string reason=JobScheduling.WaitingReason(j,waiting,running);
         if(reason!=null){j.Status="順番待ち: "+reason;JobLog(j,j.Status+" / "+inputs.Length+"件");}
-        PumpJobs();
+        PumpJobs();return j.Id;
     }
     void PumpJobs(){
         if(pumping||explorerBusy)return;

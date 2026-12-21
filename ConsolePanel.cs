@@ -133,6 +133,22 @@ internal sealed class ConsolePanel : Form {
         foreach(Control c in choices.Controls)c.Enabled=can;
         message.Text=snap==null?"コンソール未接続。元のCMDでも操作できます。":usingManual?"表示されたプロンプトを確認して、必要なキーのみ押してください。":"ボタンを押すと、BATに該当キーを直接入力します。";
     }
+    static string RemotePromptHash(string signature){
+        using(var hash=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(signature))).Replace("-","");
+    }
+    internal object RemotePrompt(){
+        if(!Alive()||manualMode)return null;
+        var snap=ConsoleBridge.ReadScreen(process.Id);var menu=Detect(snap);
+        if(menu==null||snap.Signature==lastSent)return null;
+        return new{title=menu.Title,prompt=RemotePromptHash(snap.Signature),options=menu.Options.Select(x=>new{label=x.TrimStart('~',' '),key=x[0].ToString()}).ToArray()};
+    }
+    internal bool RemoteChoose(string prompt,string key){
+        if(!Alive()||manualMode)return false;
+        var snap=ConsoleBridge.ReadScreen(process.Id);var menu=Detect(snap);
+        if(menu==null||snap.Signature==lastSent||RemotePromptHash(snap.Signature)!=prompt||key.Length!=1||!menu.Options.Any(x=>x[0]==key[0]))return false;
+        if(!ConsoleBridge.Send(process.Id,key[0]=='~'?'\r':key[0]))return false;
+        lastSent=snap.Signature;foreach(Control c in choices.Controls)c.Enabled=false;message.Text="Androidから回答しました。";return true;
+    }
     void Rebuild(){
         foreach(Control c in choices.Controls.Cast<Control>().ToArray())c.Dispose();choices.Controls.Clear();
         if(usingManual){

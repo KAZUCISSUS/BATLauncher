@@ -34,6 +34,7 @@ internal static class BmaxQueueTests {
             TestOperationProgress();
             TestLauncherSkin();
             TestEraSkinFiles(root);
+            TestRemoteControl(root);
             TestTargets(root);
             TestScheduling(root);
             TestManualFallback();
@@ -345,6 +346,47 @@ exit 0
             Check(restored.Material=="WinXP"&&restored.Radius==6&&restored.Depth==82,"Windows skin persists across startup");
         }
         Console.WriteLine("Windows-era skins, external XML, contrast, paint and persistence: PASS");
+    }
+    static string RemoteHttp(int port,string method,string route,string token,string body=null,string login="test@example.invalid"){
+        using(var client=new System.Net.Sockets.TcpClient()){
+            client.Connect(System.Net.IPAddress.Loopback,port);client.ReceiveTimeout=10000;
+            using(var stream=client.GetStream()){
+                byte[] bytes=System.Text.Encoding.UTF8.GetBytes(body??"");
+                string head=method+" "+route+" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"+(token==null?"":"Authorization: Bearer "+token+"\r\n")+(login==null?"":"Tailscale-User-Login: "+login+"\r\n")+(body==null?"":"Content-Type: application/json\r\nContent-Length: "+bytes.Length+"\r\n")+"\r\n";
+                byte[] header=System.Text.Encoding.ASCII.GetBytes(head);stream.Write(header,0,header.Length);stream.Write(bytes,0,bytes.Length);
+                using(var reader=new StreamReader(stream,System.Text.Encoding.UTF8))return reader.ReadToEnd();
+            }
+        }
+    }
+    static void TestRemoteControl(string root){
+        string allowed=Path.Combine(root,"allowed"),outside=Path.Combine(root,"allowed-other");
+        Directory.CreateDirectory(allowed);Directory.CreateDirectory(outside);
+        string song=Path.Combine(allowed,"song.mp3"),secret=Path.Combine(outside,"secret.mp3");
+        File.WriteAllText(song,"song");File.WriteAllText(secret,"private");
+        Check(RemoteGuard.Inside(song,new[]{allowed})==song,"Remote authorized file");
+        try{RemoteGuard.Inside(secret,new[]{allowed});throw new Exception("Outside accepted");}catch(RemoteFault e){Check(e.Code==403,"Remote sibling rejected");}
+        try{RemoteGuard.Inside(Path.Combine(allowed,"..","allowed-other","secret.mp3"),new[]{allowed});throw new Exception("Traversal accepted");}catch(RemoteFault e){Check(e.Code==403,"Remote traversal rejected");}
+        try{RemoteGuard.Existing(@"\\?\C:\Windows");throw new Exception("Device accepted");}catch(RemoteFault e){Check(e.Code==403,"Remote device path rejected");}
+        var preset=new Preset{Name="test",Extensions=".mp3"};
+        var permission=new RemotePreset(preset);preset.Name="changed";Check(!permission.Unchanged(),"Remote preset changes require reapproval");
+        int dispatched=0;
+        using(var server=new RemoteServer(new[]{allowed},new[]{permission},(s,r,d)=>{System.Threading.Interlocked.Increment(ref dispatched);return new{ok=true};},0)){
+            int port=server.BoundPort;string token=server.PairingToken;
+            Check(token.Length==64&&RemoteGuard.EqualToken(token,token)&&!RemoteGuard.EqualToken(token,"0"+token.Substring(1)+"x"),"Remote random pairing");
+            Check(RemoteHttp(port,"GET","/v1/state",null).StartsWith("HTTP/1.1 401"),"Unauthenticated rejected");
+            Check(RemoteHttp(port,"GET","/v1/state",token,null,null).StartsWith("HTTP/1.1 403"),"Missing Serve identity rejected");
+            Check(RemoteHttp(port,"POST","/v1/exec",token,"{}").StartsWith("HTTP/1.1 404"),"No arbitrary execution endpoint");
+            Check(RemoteHttp(port,"GET","/v1/state",token).StartsWith("HTTP/1.1 200")&&dispatched==1,"Authorized request");
+            Check(RemoteHttp(port,"GET","/v1/state",token,null,"other@example.invalid").StartsWith("HTTP/1.1 403"),"Different paired identity rejected");
+            var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+            string browse=json.Serialize(new{path=allowed,query="",offset=0});
+            string response=RemoteHttp(port,"POST","/v1/browse",token,browse);
+            Check(response.StartsWith("HTTP/1.1 200")&&response.Contains("song.mp3")&&!response.Contains("secret.mp3"),"Remote browse scoped");
+            Check(RemoteHttp(port,"POST","/v1/browse",token,json.Serialize(new{path=outside,query="",offset=0})).StartsWith("HTTP/1.1 403"),"Remote browse outside rejected");
+            Check(RemoteHttp(port,"POST","/v1/start",token,json.Serialize(new{paths=new[]{secret}})).StartsWith("HTTP/1.1 403")&&dispatched==1,"Remote launch outside rejected before dispatch");
+            Check(RemoteHttp(port,"POST","/v1/start",token,json.Serialize(new{paths=new[]{song}})).StartsWith("HTTP/1.1 200")&&dispatched==2,"Remote launch authorized input dispatch");
+        }
+        Console.WriteLine("Remote loopback HTTP, authentication, input scope, preset reapproval: PASS");
     }
     static void TestTargets(string root){
         string folder=Path.Combine(root,"map");

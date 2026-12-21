@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'jp.kazucissus.batlauncher'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'jp.kazucissus.batlauncher'
+        minSdk 28
+        targetSdk 35
+        versionCode 10513
+        versionName '1.5.13'
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
