@@ -211,34 +211,163 @@ internal sealed class LauncherJob {
     internal ConsolePanel Console;
     public override string ToString(){return "#"+Id+"  "+Preset.Name+"  |  "+Status;}
 }
+// One owner-drawn row per job, using the same real progress model as Android.
+internal sealed class JobCardList:ListBox {
+    readonly bool compact;
+    int animation;
+    internal JobCardList(bool compactRows=false){
+        compact=compactRows;Dock=DockStyle.Fill;DrawMode=DrawMode.OwnerDrawFixed;
+        IntegralHeight=false;BorderStyle=BorderStyle.None;HorizontalScrollbar=false;
+        AccessibleName="ジョブカード一覧";BackColor=LauncherSkin.Palette.Background;
+        ForeColor=LauncherSkin.Palette.Text;RefreshSkin();
+    }
+    internal LauncherJob SelectedJob {get{return SelectedItem as LauncherJob;}}
+    internal void SelectJob(LauncherJob job){if(job!=null&&Items.Contains(job))SelectedItem=job;}
+    internal void RefreshJobs(IList<LauncherJob> jobs,int tick){
+        animation=tick;
+        // Append without rebuilding: selection, focus and scroll survive progress updates.
+        if(Items.Count<jobs.Count){
+            bool follow=SelectedIndex<0||SelectedIndex==Items.Count-1;
+            int top=TopIndex;
+            BeginUpdate();
+            try{
+                for(int n=Items.Count;n<jobs.Count;n++)Items.Add(jobs[n]);
+                if(follow)SelectedIndex=Items.Count-1;
+                else if(top>=0)TopIndex=top;
+            }finally{EndUpdate();}
+        }
+        if(Visible)Invalidate();
+    }
+    internal void RefreshSkin(){
+        BackColor=LauncherSkin.Palette.Background;ForeColor=LauncherSkin.Palette.Text;
+        Font=LauncherSkin.FontFor(LauncherSkin.Current.FontSize,FontStyle.Regular);
+        AdjustHeight();Invalidate();
+    }
+    void AdjustHeight(){
+        int target=Math.Max(Font.Height*(compact?2:3)+13,LauncherSkin.Height(compact?55:82));
+        if(compact&&ClientSize.Height>0)target=Math.Min(target,Math.Max(Font.Height+12,ClientSize.Height));
+        if(ItemHeight!=target)ItemHeight=target;
+    }
+    protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);AdjustHeight();}
+    protected override void OnFontChanged(EventArgs e){base.OnFontChanged(e);AdjustHeight();}
+    internal static WorkPhase PhaseOf(LauncherJob job,WorkProgress p){
+        if(job.Waiting)return job.Stop?WorkPhase.Attention:WorkPhase.Waiting;
+        if(job.Running&&job.Stop)return WorkPhase.Attention;
+        return p.Phase;
+    }
+    internal static string PhaseName(LauncherJob job,WorkPhase phase){
+        if(job.Stop&&(job.Waiting||job.Running))return "停止要求";
+        switch(phase){
+            case WorkPhase.Working:return "実行中";
+            case WorkPhase.Waiting:return "待機中";
+            case WorkPhase.Attention:return "要確認";
+            case WorkPhase.Complete:return "完了";
+            case WorkPhase.Error:return "エラー";
+            case WorkPhase.Stopped:return "停止";
+            default:return "待機中";
+        }
+    }
+    internal static int FillWidth(WorkProgress p,WorkPhase phase,int width){
+        return phase==WorkPhase.Complete?width:p.Total>0?(int)((long)width*p.Done/p.Total):0;
+    }
+    static Color PhaseColor(WorkPhase phase){
+        switch(phase){
+            case WorkPhase.Complete:return Color.FromArgb(54,213,139);
+            case WorkPhase.Error:return Color.FromArgb(255,112,112);
+            case WorkPhase.Working:return Color.FromArgb(50,200,255);
+            case WorkPhase.Attention:return Color.FromArgb(245,198,76);
+            case WorkPhase.Stopped:return Color.FromArgb(150,155,166);
+            default:return Color.FromArgb(177,155,95);
+        }
+    }
+    protected override void OnDrawItem(DrawItemEventArgs e){
+        if(e.Index<0||e.Index>=Items.Count)return;
+        var j=(LauncherJob)Items[e.Index];var p=j.Progress;
+        var phase=PhaseOf(j,p);string state=PhaseName(j,phase);
+        var palette=LauncherSkin.Palette;
+        bool selected=(e.State&DrawItemState.Selected)!=0;
+        var g=e.Graphics;
+        using(var background=new SolidBrush(BackColor))g.FillRectangle(background,e.Bounds);
+        var r=new Rectangle(e.Bounds.X+3,e.Bounds.Y+2,Math.Max(1,e.Bounds.Width-6),Math.Max(1,e.Bounds.Height-4));
+        Color surface=selected?LauncherSkin.Mix(palette.Panel,palette.Accent,.22f):palette.Panel;
+        Color ink=LauncherSkin.Ink(surface,palette.Text);
+        Color accent=LauncherSkin.StatusInk(PhaseColor(phase),surface);
+        using(var brush=new SolidBrush(surface))g.FillRectangle(brush,r);
+        using(var pen=new Pen(selected?LauncherSkin.StatusInk(palette.Accent,surface):palette.Border))g.DrawRectangle(pen,r.X,r.Y,r.Width-1,r.Height-1);
+        using(var brush=new SolidBrush(accent))g.FillRectangle(brush,r.X,r.Y+1,3,Math.Max(0,r.Height-2));
+        int x=r.X+9,w=Math.Max(0,r.Width-18),y=r.Y+3;
+        int line=Font.Height+2;
+        const TextFormatFlags flags=TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis;
+        var bold=LauncherSkin.FontFor(Font.SizeInPoints,FontStyle.Bold);
+        if(r.Height<3*line+7&&p.Total>0)state+=" "+p.Done+"/"+p.Total;
+        int badge=Math.Min(w,TextRenderer.MeasureText(state,bold).Width+4);
+        if(w>0){
+            TextRenderer.DrawText(g,"#"+j.Id+"  "+j.Preset.Name,bold,new Rectangle(x,y,Math.Max(0,w-badge-5),line),ink,flags);
+            TextRenderer.DrawText(g,state,bold,new Rectangle(x+w-badge,y,badge,line),accent,flags|TextFormatFlags.Right);
+        }
+        int gaugeHeight=5,barY=r.Bottom-7;
+        if(barY>=y+2*line){
+            string units=p.Total>0?p.Done+" / "+p.Total:
+                phase==WorkPhase.Complete?"完了":phase==WorkPhase.Working?"進捗計測不可":"";
+            string msg=String.IsNullOrEmpty(p.Label)?j.Status:p.Label;
+            if(!String.IsNullOrEmpty(units)&&!(msg??"").Contains(units))msg=(msg??"")+"   "+units;
+            TextRenderer.DrawText(g,msg??"",Font,new Rectangle(x,y+line,w,line),ink,flags);
+            if(barY>=y+3*line)TextRenderer.DrawText(g,j.Status??"",Font,new Rectangle(x,y+2*line,w,line),LauncherSkin.Ink(surface,palette.Muted),flags);
+        }
+        if(w>0&&barY>=y+line){
+            using(var brush=new SolidBrush(LauncherSkin.Mix(surface,ink,.16f)))g.FillRectangle(brush,x,barY,w,gaugeHeight);
+            using(var brush=new SolidBrush(accent)){
+                int fill=FillWidth(p,phase,w);
+                if(phase==WorkPhase.Working&&p.Total==0){
+                    int length=Math.Max(8,w/4),pos=(animation*12)%(w+length)-length;
+                    int left=Math.Max(0,pos),right=Math.Min(w,pos+length);
+                    if(right>left)g.FillRectangle(brush,x+left,barY,right-left,gaugeHeight);
+                }else if(fill>0)g.FillRectangle(brush,x,barY,fill,gaugeHeight);
+            }
+        }
+        if((e.State&DrawItemState.Focus)!=0)ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(r,-2,-2),ink,surface);
+    }
+}
 internal sealed class JobWindow:Form {
     readonly List<LauncherJob> jobs;
     readonly Action changed;
-    readonly ListBox list=new ListBox();
+    readonly JobCardList list=new JobCardList();
     readonly TextBox detail=new TextBox();
-    readonly Button openConsole=new Button{Text="操作パネル",AutoSize=true};
-    readonly Button stop=new Button{Text="未開始分を停止",AutoSize=true};
-    readonly Button folder=new Button{Text="キューを開く",AutoSize=true};
-    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=500};
+    TableLayoutPanel body;
+    readonly Button openConsole=new SkinButton{Text="操作パネル",AutoSize=true};
+    readonly Button stop=new SkinButton{Text="未開始分を停止",AutoSize=true};
+    readonly Button folder=new SkinButton{Text="キューを開く",AutoSize=true};
+    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=120};
+    int tick;
     internal JobWindow(List<LauncherJob> source,Action onChanged){
-        jobs=source;changed=onChanged;Text="BAT Launcher - ジョブ一覧";Size=new Size(670,430);MinimumSize=new Size(390,300);
-        var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(8)};
-        body.RowStyles.Add(new RowStyle(SizeType.Percent,55));body.RowStyles.Add(new RowStyle(SizeType.Percent,45));body.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
-        list.Dock=DockStyle.Fill;list.HorizontalScrollbar=true;body.Controls.Add(list,0,0);
+        jobs=source;changed=onChanged;Text="BAT Launcher - ジョブ一覧";Size=new Size(670,520);MinimumSize=new Size(390,300);
+        body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(8)};
+        body.RowStyles.Add(new RowStyle(SizeType.Percent,65));body.RowStyles.Add(new RowStyle(SizeType.Percent,35));body.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
+        body.Controls.Add(list,0,0);
         detail.Dock=DockStyle.Fill;detail.Multiline=true;detail.ReadOnly=true;detail.ScrollBars=ScrollBars.Both;detail.WordWrap=false;body.Controls.Add(detail,0,1);
         var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};bar.Controls.Add(openConsole);bar.Controls.Add(stop);bar.Controls.Add(folder);body.Controls.Add(bar,0,2);Controls.Add(body);
         list.SelectedIndexChanged+=delegate{UpdateDetails();};
         openConsole.Click+=delegate{var j=Selected();if(j!=null&&j.Console!=null&&!j.Console.IsDisposed){j.Console.Show();j.Console.WindowState=FormWindowState.Normal;j.Console.Activate();}};
-        stop.Click+=delegate{var j=Selected();if(j!=null&&(j.Waiting||j.Running)&&!j.Stop){j.Stop=true; j.Status="停止要求（未開始分）";changed();RefreshRows();}};
+        stop.Click+=delegate{var j=Selected();if(j!=null&&stop.Enabled){j.Stop=true; j.Status="停止要求（未開始分）";changed();RefreshRows();}};
         folder.Click+=delegate{var j=Selected();if(j!=null&&!String.IsNullOrEmpty(j.QueueFolder))try{System.Diagnostics.Process.Start("explorer.exe","\""+j.QueueFolder+"\"");}catch(Exception ex){MessageBox.Show(ex.Message);}};
-        timer.Tick+=delegate{RefreshRows();};timer.Start();FormClosed+=delegate{timer.Dispose();};RefreshRows();
+        timer.Tick+=delegate{RefreshRows();};timer.Start();FormClosed+=delegate{timer.Dispose();};RefreshRows();RefreshSkin();
     }
-    LauncherJob Selected(){return list.SelectedIndex>=0&&list.SelectedIndex<jobs.Count?jobs[list.SelectedIndex]:null;}
+    internal void RefreshSkin(){
+        var palette=LauncherSkin.Palette;
+        BackColor=palette.Background;ForeColor=palette.Text;
+        Font=LauncherSkin.FontFor(LauncherSkin.Current.FontSize,FontStyle.Regular);
+        detail.BackColor=palette.Panel;detail.ForeColor=LauncherSkin.Ink(palette.Panel,palette.Text);
+        foreach(var button in new[]{openConsole,stop,folder}){
+            button.BackColor=palette.Panel;button.ForeColor=LauncherSkin.Ink(palette.Panel,palette.Text);
+            button.FlatStyle=FlatStyle.Flat;button.FlatAppearance.BorderColor=palette.Border;
+        }
+        body.RowStyles[2].Height=LauncherSkin.Height(44);
+        list.RefreshSkin();
+    }
+    internal void SelectJob(LauncherJob job){RefreshRows();list.SelectJob(job);}
+    LauncherJob Selected(){return list.SelectedJob;}
     void RefreshRows(){
-        int i=list.SelectedIndex;var rows=jobs.Select(j=>j.ToString()).ToArray();
-        if(!list.Items.Cast<string>().SequenceEqual(rows)){
-            list.BeginUpdate();list.Items.Clear();list.Items.AddRange(rows);if(rows.Length>0)list.SelectedIndex=i>=0&&i<rows.Length?i:rows.Length-1;list.EndUpdate();
-        }UpdateDetails();
+        tick=(tick+1)%100000;list.RefreshJobs(jobs,tick);UpdateDetails();
     }
     void UpdateDetails(){
         var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);

@@ -79,6 +79,9 @@ class Launcher : Form {
     FlowLayoutPanel buttons = new FlowLayoutPanel();
     Label status = new Label(), count = new Label(), selected = new Label();
     TextBox log = new TextBox();
+    readonly JobCardList jobCards=new JobCardList(true);
+    Button logToggle;
+    bool textLogVisible;
     Button run, edit, delete, clear, remove, addFiles, addFolder, newPreset, stop, showConsole;
     readonly List<LauncherJob> running = new List<LauncherJob>();
     readonly List<LauncherJob> waiting = new List<LauncherJob>();
@@ -155,10 +158,10 @@ class Launcher : Form {
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,34));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,210));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent,35));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent,32));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,65));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent,30));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent,50));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,113));
         normalHost=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Padding=new Padding(0),Margin=new Padding(0),BackColor=Bg};
         normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -211,8 +214,16 @@ class Launcher : Form {
         var statBar=Bar();status.AutoSize=true;status.ForeColor=Muted;status.Margin=new Padding(0,7,5,0);statBar.Controls.Add(status);
         stop=Make("ジョブ一覧",delegate{ShowJobs();},28);statBar.Controls.Add(stop);
         showConsole=Make("操作パネル",delegate{ShowJobs();},28);showConsole.Visible=false;statBar.Controls.Add(showConsole);
-        updateButton=Make("更新",delegate{CheckUpdate(true);},28);statBar.Controls.Add(updateButton);root.Controls.Add(statBar,0,7);
-        log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=PanelBg;log.ForeColor=Fg;log.BorderStyle=BorderStyle.None;log.Font=new Font("Yu Gothic UI",9F);root.Controls.Add(log,0,8);
+        updateButton=Make("更新",delegate{CheckUpdate(true);},28);statBar.Controls.Add(updateButton);
+        logToggle=Make("ログ",ToggleLog,28);statBar.Controls.Add(logToggle);root.Controls.Add(statBar,0,7);
+        log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=PanelBg;log.ForeColor=Fg;log.BorderStyle=BorderStyle.None;log.Font=new Font("Yu Gothic UI",9F);
+        var logHost=new Panel{Dock=DockStyle.Fill,BackColor=PanelBg};
+        logHost.Controls.Add(log);logHost.Controls.Add(jobCards);log.Visible=false;jobCards.BringToFront();
+        var logMenu=new ContextMenuStrip();logMenu.Items.Add("カード / 詳細ログ切替",null,delegate{ToggleLog();});
+        jobCards.ContextMenuStrip=logMenu;log.ContextMenuStrip=logMenu;FormClosed+=delegate{logMenu.Dispose();};
+        jobCards.DoubleClick+=delegate{if(jobCards.SelectedJob!=null)ShowJobs(jobCards.SelectedJob);};
+        jobCards.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Enter&&jobCards.SelectedJob!=null){ShowJobs(jobCards.SelectedJob);e.Handled=true;e.SuppressKeyPress=true;}};
+        root.Controls.Add(logHost,0,8);
         compactRoot=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Padding=new Padding(6),BackColor=Bg,Visible=false};
         compactRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));compactRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,104));
         compactDrop=new SkinDropLabel{Dock=DockStyle.Fill,BackColor=Accent,ForeColor=Fg,TextAlign=ContentAlignment.MiddleCenter,Font=new Font(Font.FontFamily,11,FontStyle.Bold),Margin=new Padding(0,0,4,0)};
@@ -357,7 +368,7 @@ class Launcher : Form {
     void ApplyAppearance(){
         LauncherSkin.Apply(this,config.Appearance,true);
         if(!compact)MinimumSize=new Size(MinimumSize.Width,AppearanceMinHeight());
-        FixFileListHeight();RefreshProgress();if(explorer!=null)explorer.RefreshSkinColors();
+        FixFileListHeight();jobCards.RefreshSkin();if(jobWindow!=null&&!jobWindow.IsDisposed)jobWindow.RefreshSkin();RefreshProgress();if(explorer!=null)explorer.RefreshSkinColors();
         if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic&&!LauncherSkin.GlassActive)WriteLog("すりガラス背景効果が利用できないため、不透明な質感で表示します。");
     }
     int AppearanceMinHeight(){return Math.Min(Screen.FromControl(this).WorkingArea.Height,LauncherSkin.Height(normalMinimum.Height));}
@@ -497,6 +508,7 @@ class Launcher : Form {
     void RefreshProgress(){
         progressTick=(progressTick+1)%100000;
         foreach(var b in buttons.Controls.OfType<OperationButton>())b.Display(WorkProgress.ForPreset((Preset)b.Tag,history),progressTick);
+        jobCards.RefreshJobs(history,progressTick);
     }
     void RebuildButtons(){
         var inputs=TargetInputs();
@@ -518,8 +530,14 @@ class Launcher : Form {
         }finally{buttons.ResumeLayout(true);}
     }
     void SizeButtons(){foreach(Control c in buttons.Controls)c.Width=Math.Max(100,buttons.ClientSize.Width-23);}
-    void ShowJobs(){
+    void ToggleLog(){
+        textLogVisible=!textLogVisible;log.Visible=textLogVisible;jobCards.Visible=!textLogVisible;
+        logToggle.Text=textLogVisible?"カード":"ログ";
+        if(textLogVisible){log.BringToFront();log.SelectionStart=log.TextLength;log.ScrollToCaret();}else jobCards.BringToFront();
+    }
+    void ShowJobs(LauncherJob selectedJob=null){
         if(jobWindow==null||jobWindow.IsDisposed)jobWindow=new JobWindow(history,PumpJobs);
+        if(selectedJob!=null)jobWindow.SelectJob(selectedJob);
         jobWindow.Show();jobWindow.WindowState=FormWindowState.Normal;jobWindow.Activate();
     }
     void UpdateState(){

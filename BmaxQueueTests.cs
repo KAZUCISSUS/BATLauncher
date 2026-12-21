@@ -32,6 +32,7 @@ internal static class BmaxQueueTests {
             TestBasExpert(root);
             TestVrKeyboard(root);
             TestOperationProgress();
+            TestJobCards();
             TestLauncherSkin();
             TestEraSkinFiles(root);
             TestRemoteControl(root);
@@ -262,6 +263,29 @@ exit 0
             using(var bitmap=new System.Drawing.Bitmap(button.Width,button.Height)){button.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,button.Width,button.Height));Check(bitmap.GetPixel(20,button.Height-4).ToArgb()==System.Drawing.Color.FromArgb(54,213,139).ToArgb(),"Green bar painted at lower edge");}
         }
         Console.WriteLine("Operation progress: independent / aggregate / retry / queued / terminal / visual paint PASS");
+    }
+    static void TestJobCards(){
+        var p=new Preset{Name="カードテスト"};
+        var a=new LauncherJob{Id=1,Preset=p,Inputs=new[]{"a"},Running=true,Status="処理中",Progress=new WorkProgress(WorkPhase.Working,3,8,"生成中")};
+        var b=new LauncherJob{Id=2,Preset=p,Inputs=new[]{"b"},Waiting=true,Status="順番待ち"};
+        var rows=new List<LauncherJob>{a,b};
+        Check(JobCardList.FillWidth(a.Progress,WorkPhase.Working,80)==30,"Card uses actual completed count");
+        Check(JobCardList.FillWidth(new WorkProgress(WorkPhase.Working),WorkPhase.Working,80)==0,"Unknown card has no invented percent");
+        Check(JobCardList.FillWidth(new WorkProgress(WorkPhase.Complete),WorkPhase.Complete,80)==80,"Completion fills card");
+        Check(JobCardList.FillWidth(new WorkProgress(WorkPhase.Error,2,8),WorkPhase.Error,80)==20,"Error retains partial progress");
+        Check(JobCardList.PhaseOf(b,b.Progress)==WorkPhase.Waiting,"Queued card phase");
+        a.Stop=true;Check(JobCardList.PhaseOf(a,a.Progress)==WorkPhase.Attention&&JobCardList.PhaseName(a,WorkPhase.Attention)=="停止要求","Stop request is not falsely reported stopped");a.Stop=false;
+        using(var form=new Form{ClientSize=new System.Drawing.Size(350,240)})
+        using(var list=new JobCardList()){
+            form.Controls.Add(list);form.CreateControl();list.CreateControl();
+            list.RefreshJobs(rows,0);Check(list.Items.Count==2&&list.SelectedJob==b,"Card rows follow new jobs");
+            list.SelectJob(a);
+            b.Waiting=false;b.Running=true;b.Progress=new WorkProgress(WorkPhase.Working);
+            rows.Add(new LauncherJob{Id=3,Preset=p,Inputs=new[]{"c"},Progress=new WorkProgress(WorkPhase.Complete)});
+            list.RefreshJobs(rows,1);Check(list.Items.Count==3&&list.SelectedJob==a,"Selection survives progress and append");
+            using(var bitmap=new System.Drawing.Bitmap(list.Width,list.Height))list.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,list.Width,list.Height));
+        }
+        Console.WriteLine("Job cards: real progress / unknown / completion / error / stop / stable selection PASS");
     }
     static void TestLauncherSkin(){
         var original=LauncherSkin.Current;
