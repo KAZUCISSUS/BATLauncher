@@ -6,6 +6,7 @@ using System.Windows.Forms;
 using System.Diagnostics;
 internal static class BmaxQueueTests {
     [STAThread] static int Main() {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         string root=Path.Combine(Path.GetTempPath(),"bmax-test-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {
@@ -37,6 +38,7 @@ internal static class BmaxQueueTests {
             TestManualFallback();
             TestExplorer(root);
             TestFilterProfiles(root);
+            Console.WriteLine("Testing folder name filters...");
             TestFolderNameFilters(root);
             TestRenameHistory(root);
             TestDownloadIds(root);
@@ -45,7 +47,7 @@ internal static class BmaxQueueTests {
             TestAudio(root);
             TestJunction(root);
             return 0;
-        } finally {Directory.Delete(root,true);}
+        } catch(Exception ex){Console.Error.WriteLine(ex);return 1;} finally {Directory.Delete(root,true);}
     }
 
 

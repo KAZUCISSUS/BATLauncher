@@ -7,10 +7,11 @@ permissions:
   contents: write
 concurrency:
   group: batlauncher-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 12
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
