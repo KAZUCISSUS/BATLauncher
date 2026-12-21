@@ -322,7 +322,7 @@ internal sealed class ExplorerPane:UserControl {
     readonly ImageList icons=new ImageList();
     ExplorerEntry[] entries=new ExplorerEntry[0];
     int selectedTab,filter,request;
-    bool working,loading,checkMode;
+    bool working,loading,checkMode,rendering;
     ExplorerLocation loadingTab;
     string current="";
     string[] clip=new string[0];
@@ -490,7 +490,7 @@ internal sealed class ExplorerPane:UserControl {
         persistTimer.Stop();
         int id=++request;
         if(String.IsNullOrWhiteSpace(path)){loading=false;current="";entries=new ExplorerEntry[0];list.Items.Clear();address.Text="";search.Enabled=false;info.Text="タブ設定でロケーションを指定してください。";return;}
-        loading=true;loadingTab=LocationTab;search.Enabled=false;entries=new ExplorerEntry[0];list.Items.Clear();address.Text=path;info.Text="読み込み中…";current="";
+        loading=true;loadingTab=LocationTab;search.Enabled=false;entries=new ExplorerEntry[0];list.BeginUpdate();try{list.Items.Clear();}finally{list.EndUpdate();}mapAppearance.Visible=false;address.Text=path;info.Text="読み込み中…";current="";
         try{
             string p=Path.GetFullPath(path.Trim().Trim('"'));
             var result=await Task.Run(()=>ExplorerFiles.Read(p));
@@ -520,6 +520,8 @@ internal sealed class ExplorerPane:UserControl {
     void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
     static Color MapStatusColor(int state){return state==5?Color.OrangeRed:state==4?Color.LimeGreen:state==3?Color.LightGreen:state==2?Color.DeepSkyBlue:state==1?Color.Gold:Fg;}
     void Render(){
+        rendering=true;
+        try{
         for(int i=0;i<filters.Length;i++)if(filters[i]!=null)filters[i].BackColor=(filter&(1<<i))!=0?Accent:PanelBg;
         var view=CaptureView();
         var selected=new HashSet<string>(view.Selected,StringComparer.OrdinalIgnoreCase);
@@ -534,10 +536,12 @@ internal sealed class ExplorerPane:UserControl {
             for(int i=0;i<item.SubItems.Count;i++){if(i!=1)item.SubItems[i].ForeColor=Fg;item.SubItems[i].BackColor=PanelBg;}
             list.Items.Add(item);if(selected.Contains(e.Path)){if(checkMode)item.Checked=true;else item.Selected=true;}
         }}finally{list.EndUpdate();}
-        RestoreView(view);UpdateMapAppearance();
+        RestoreView(view);
         if(!loading&&current!="")info.Text=rows.Length+" 件 / "+entries.Length+" 件  |  MP3の譜面状態をクリックで変更";
+        }finally{rendering=false;}
+        UpdateMapAppearance();
     }
-    string[] Selection(){return (checkMode?list.CheckedItems.Cast<ListViewItem>():list.SelectedItems.Cast<ListViewItem>()).Select(x=>(string)x.Tag).ToArray();}
+    string[] Selection(){return (checkMode?list.CheckedItems.Cast<ListViewItem>():list.SelectedItems.Cast<ListViewItem>()).Where(x=>x!=null&&x.Tag is string).Select(x=>(string)x.Tag).ToArray();}
     void ToggleMulti(){var old=Selection();checkMode=!checkMode;list.CheckBoxes=checkMode;multi.BackColor=checkMode?Accent:PanelBg;foreach(ListViewItem x in list.Items){bool selected=old.Contains((string)x.Tag);if(checkMode)x.Checked=selected;else{x.Checked=false;x.Selected=selected;}}UpdateMapAppearance();}
     void AddSelected(){var rows=Selection();if(rows.Length>0)add(rows);}
     void OpenSelected(){var a=Selection();if(a.Length!=1)return;try{
@@ -556,7 +560,7 @@ internal sealed class ExplorerPane:UserControl {
             using(var process=System.Diagnostics.Process.Start(ExplorerFiles.ScriptStartInfo(a[0]))){}
         }else System.Diagnostics.Process.Start(a[0]);
     }catch(Exception e){Fail(e);}}
-    void UpdateMapAppearance(){var a=Selection();mapAppearance.Visible=a.Length==1&&MapAppearance.TryOpen(a[0])!=null;}
+    void UpdateMapAppearance(){if(loading||rendering||IsDisposed)return;var a=Selection();mapAppearance.Visible=a.Length==1&&MapAppearance.TryOpen(a[0])!=null;}
     void EditMapAppearance(){
         var a=Selection();if(a.Length!=1)return;
         try{var m=MapAppearance.Open(a[0]);if(m==null)throw new IOException("Info.dat に登録された Expert 譜面を1件選択してください。");if(!approve(new[]{m.InfoPath,m.MapPath}))return;using(var d=new MapAppearanceDialog(m,settings,save,approve)){d.TopMost=FindForm()!=null&&FindForm().TopMost;d.ShowDialog(this);}}catch(Exception ex){Fail(ex);}

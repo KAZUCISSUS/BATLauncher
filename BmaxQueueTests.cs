@@ -535,21 +535,22 @@ exit 0
             var list=Descendants(panel).OfType<ListView>().Single();
             var find=Descendants(panel).OfType<TextBox>().Single(x=>x.Name=="NameFilter");
             Func<string,Button> button=name=>Descendants(panel).OfType<Button>().Single(x=>x.Text==name);
-            WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child));
+            Func<string,bool> oneRow=expected=>{if(list.Items.Count!=1)return false;var item=list.Items[0];return item!=null&&Equals(item.Tag,expected);};
+            WaitUntil(()=>oneRow(child),"initial parent filter");
             Check(find.Text=="[27001] 06","Migrated parent name search");
             list.Items[0].Selected=true;button("開く").PerformClick();
-            WaitUntil(()=>list.Items.Count==2&&find.Text=="");
+            WaitUntil(()=>list.Items.Count==2&&find.Text=="","open child without filter");
             find.Text="Info";Check(list.Items.Count==1&&list.Items[0].Text=="Info.dat","Independent child search");
             button("↑").PerformClick();
-            WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child)&&find.Text=="[27001] 06");
+            WaitUntil(()=>oneRow(child)&&find.Text=="[27001] 06","parent filter restored");
             button("↻").PerformClick();
-            WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child)&&find.Text=="[27001] 06");
+            WaitUntil(()=>oneRow(child)&&find.Text=="[27001] 06","parent filter restored");
             list.Items[0].Selected=true;button("開く").PerformClick();
-            WaitUntil(()=>list.Items.Count==2&&find.Text=="");
+            WaitUntil(()=>list.Items.Count==2&&find.Text=="","open child without filter");
             button("←").PerformClick();
-            WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child)&&find.Text=="[27001] 06");
-            button("別").PerformClick();WaitUntil(()=>list.Items.Count==1&&list.Items[0].Text=="27001 07"&&find.Text=="27001 07");
-            button("譜面").PerformClick();WaitUntil(()=>list.Items.Count==1&&Equals(list.Items[0].Tag,child)&&find.Text=="[27001] 06");
+            WaitUntil(()=>oneRow(child)&&find.Text=="[27001] 06","parent filter restored");
+            button("別").PerformClick();WaitUntil(()=>oneRow(Path.Combine(dir,"27001 07"))&&find.Text=="27001 07","other tab filter");
+            button("譜面").PerformClick();WaitUntil(()=>oneRow(child)&&find.Text=="[27001] 06","parent filter restored");
             panel.SaveCurrentView();host.Close();
         }
         var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
@@ -732,10 +733,10 @@ exit 0
     static IEnumerable<Control> Descendants(Control root){
         foreach(Control child in root.Controls){yield return child;foreach(Control nested in Descendants(child))yield return nested;}
     }
-    static void WaitUntil(Func<bool> condition){
+    static void WaitUntil(Func<bool> condition,string label="Explorer asynchronous load completed"){
         var timer=Stopwatch.StartNew();
         while(!condition()&&timer.ElapsedMilliseconds<10000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
-        Check(condition(),"Explorer asynchronous load completed");
+        Check(condition(),label);
     }
 
     static byte[] EncodeSize(int n,bool sync){
