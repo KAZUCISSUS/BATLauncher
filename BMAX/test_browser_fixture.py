@@ -28,12 +28,19 @@ async def test_existing_browser_download(p, root, data, output):
     try:
         port_file = profile / "DevToolsActivePort"
         for _ in range(200):
-            if port_file.exists():
-                break
             if process.returncode is not None:
                 raise RuntimeError("CDP fixture browser exited")
+            try:
+                lines=port_file.read_text().splitlines()
+                if len(lines)>=2 and lines[0].isdigit() and lines[1].startswith("/"):
+                    port,token=lines[:2]
+                    break
+            except (FileNotFoundError, PermissionError):
+                # Chromium can create the file before releasing its Windows write lock.
+                pass
             await asyncio.sleep(.1)
-        port, token = port_file.read_text().splitlines()[:2]
+        else:
+            raise RuntimeError("CDP fixture browser did not publish a readable endpoint")
         b = await p.chromium.connect_over_cdp(
             f"http://127.0.0.1:{port}", no_defaults=True, is_local=True
         )
