@@ -33,6 +33,7 @@ internal static class BmaxQueueTests {
             TestVrKeyboard(root);
             TestOperationProgress();
             TestJobCards();
+            TestLocalBatLease(root);
             TestLauncherSkin();
             TestEraSkinFiles(root);
             TestRemoteControl(root);
@@ -287,6 +288,27 @@ exit 0
         }
         Console.WriteLine("Job cards: real progress / unknown / completion / error / stop / stable selection PASS");
     }
+    static void TestLocalBatLease(string root){
+        string folder=Path.Combine(root,"bat-cache"),path=Path.Combine(folder,"元の名前.bat");Directory.CreateDirectory(folder);
+        byte[] script=System.Text.Encoding.UTF8.GetBytes("@echo off\r\necho %~dp0 %~nx0\r\n");
+        File.WriteAllBytes(path,script);
+        var p=new Preset{Name="test",Bat=path};
+        Check(LocalBatLease.Capture(p)&&LocalBatLease.HasCopy(p),"BAT snapshot captured locally");
+        var snap=p.Snapshot();
+        using(LocalBatLease.Acquire(snap))Check(File.ReadAllBytes(path).SequenceEqual(script),"Original BAT remains unchanged");
+        Check(File.Exists(path),"Existing original retained");
+        File.Delete(path);
+        using(LocalBatLease.Acquire(snap))Check(File.ReadAllBytes(path).SequenceEqual(script),"Missing BAT restored with exact original filename and content");
+        Check(!File.Exists(path),"Temporary restored source removed");
+        File.WriteAllText(path,"changed");bool rejected=false;
+        try{using(LocalBatLease.Acquire(snap)){} }catch(IOException){rejected=true;}
+        Check(rejected&&File.ReadAllText(path)=="changed","Changed source never overwritten");
+        Check(LocalBatLease.Capture(p),"Explicit local recapture accepted");
+        var m4a=new LauncherJob{Preset=new Preset{ConvertM4a=true},Inputs=new[]{Path.Combine(folder,"sample.m4a")},Running=true};
+        Check(m4a.CanSafeStop&&JobScheduling.LockedPaths(m4a).Contains(Path.Combine(folder,"sample.mp3")),"M4A stop and output lock");
+        Console.WriteLine("Local BAT snapshot / original path / source change protection / M4A output lock: PASS");
+    }
+
     static void TestLauncherSkin(){
         var original=LauncherSkin.Current;
         using(var form=new Form{BackColor=LauncherSkin.Palette.Background,ForeColor=LauncherSkin.Palette.Text,Font=new System.Drawing.Font("Yu Gothic UI",10)})
@@ -824,6 +846,7 @@ exit 0
         string ffmpeg,ffprobe;
         try{ffmpeg=AudioNormalizer.FindTool("ffmpeg");ffprobe=AudioNormalizer.FindTool("ffprobe");}
         catch(FileNotFoundException){Console.WriteLine("FFmpeg unavailable: skipping codec integration test");return;}
+        TestM4a(root,ffmpeg,ffprobe);
         string folder=Path.Combine(root,"audio"),nested=Path.Combine(folder,"nested");Directory.CreateDirectory(nested);
         string wav=Path.Combine(folder,"音量.wav"),ogg=Path.Combine(nested,"音量.ogg"),bad=Path.Combine(nested,"invalid.mp3");
         var token=System.Threading.CancellationToken.None;
@@ -837,6 +860,22 @@ exit 0
         Check(meta.Contains("keepme"),"Ogg comment preserved");
         bool rejected=false;try{AudioNormalizer.NormalizeOne(bad,ffmpeg,ffprobe,Console.WriteLine);}catch(IOException){rejected=true;}
         Check(rejected&&File.ReadAllText(bad)=="invalid","Invalid audio is not overwritten");
+    }
+
+    static void TestM4a(string root,string ffmpeg,string ffprobe){
+        string folder=Path.Combine(root,"m4a");Directory.CreateDirectory(folder);
+        string path=Path.Combine(folder,"変換 テスト.m4a"),art=Path.Combine(folder,"art.jpg");
+        using(var img=new System.Drawing.Bitmap(32,32)){using(var g=System.Drawing.Graphics.FromImage(img))g.Clear(System.Drawing.Color.Orange);img.Save(art,System.Drawing.Imaging.ImageFormat.Jpeg);}
+        var token=System.Threading.CancellationToken.None;
+        AudioNormalizer.RunTool(ffmpeg,new[]{"-hide_banner","-f","lavfi","-i","sine=frequency=440:duration=2","-i",art,"-map","0:a:0","-map","1:v:0","-c:a","aac","-c:v","copy","-disposition:v","attached_pic","-metadata","title=日本語","-metadata","artist=歌手","-metadata","album=アルバム","-metadata","album_artist=アルバム歌手","-metadata","composer=作曲","-metadata","track=01/10","-metadata","disc=1/2","-metadata","comment=⚠️ 確認","-metadata","lyrics=歌詞",path},token);
+        byte[] original=File.ReadAllBytes(path);
+        string target=M4aConverter.ConvertOne(path,ffmpeg,ffprobe,Console.WriteLine);
+        Check(target==Path.ChangeExtension(path,".mp3")&&File.ReadAllBytes(path).SequenceEqual(original),"Same-folder MP3 and original retained");
+        string meta=AudioNormalizer.RunTool(ffprobe,new[]{"-v","error","-show_entries","stream=bit_rate:stream_disposition=attached_pic:format_tags","-of","json",target},token);
+        Check(meta.Contains("320000")&&meta.Contains("アルバム歌手")&&meta.Contains("歌詞")&&meta.Contains("⚠️ 確認"),"320 kbps with tags");
+        byte[] saved=File.ReadAllBytes(target);bool rejected=false;try{M4aConverter.ConvertOne(path,ffmpeg,ffprobe,Console.WriteLine);}catch(IOException){rejected=true;}
+        Check(rejected&&saved.SequenceEqual(File.ReadAllBytes(target)),"MP3 collision never overwrites");
+        Console.WriteLine("M4A 320kbps, Japanese tags, album art and collision protection: PASS");
     }
 
     static IEnumerable<Control> Descendants(Control root){

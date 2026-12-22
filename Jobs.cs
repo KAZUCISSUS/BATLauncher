@@ -50,7 +50,7 @@ internal static class JobPaths {
 }
 internal static class PresetTargets {
     internal static bool IsAviProject(Preset p){
-        return p.ArtworkKind==0&&!p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.NativeInitial&&!p.NativeExpert&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
+        return p.ArtworkKind==0&&!p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.ConvertM4a&&!p.NativeInitial&&!p.NativeExpert&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
     }
     internal static bool IsProjectImage(string f){
         return !Directory.Exists(f)&&new[]{".png",".jpg",".jpeg"}.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase);
@@ -93,7 +93,7 @@ internal static class JobScheduling {
             if(!String.IsNullOrWhiteSpace(remote.QueueFolder)&&local.Inputs.Any(f=>JobPaths.Overlap(f,remote.QueueFolder)))
                 return "BMAX共有ジョブフォルダ重複";
             if(remote.SourcesStaged)return null;
-            foreach(var song in remote.Inputs)foreach(var target in local.Inputs){
+            foreach(var song in remote.Inputs)foreach(var target in LockedPaths(local)){
                 if(!JobPaths.Overlap(song,target))continue;
                 // The supplied Expert BAT enumerates map directories, not
                 // loose MP3s directly in a non-map parent folder.
@@ -106,8 +106,11 @@ internal static class JobScheduling {
         }
         if(a.Preset.NativeExpert&&b.Preset.NativeExpert)return "BAS2共有学習データ";
         if(JobPaths.Overlap(a.Preset.Bat,b.Preset.Bat))return "同一BAT";
-        foreach(var f in a.Inputs)foreach(var g in b.Inputs)if(JobPaths.Overlap(f,g))return "対象重複: "+f;
+        foreach(var f in LockedPaths(a))foreach(var g in LockedPaths(b))if(JobPaths.Overlap(f,g))return "対象重複: "+f;
         return null;
+    }
+    internal static IEnumerable<string> LockedPaths(LauncherJob job){
+        return job.Preset.ConvertM4a?job.Inputs.Concat(job.Inputs.Select(x=>Path.ChangeExtension(x,".mp3"))):job.Inputs;
     }
     internal static bool Conflicts(LauncherJob a,LauncherJob b){return ConflictReason(a,b)!=null;}
     internal static string WaitingReason(LauncherJob job,IList<LauncherJob> waiting,IList<LauncherJob> running){
@@ -124,7 +127,7 @@ internal static class JobScheduling {
             if(!String.IsNullOrWhiteSpace(job.QueueFolder)&&JobPaths.Overlap(job.QueueFolder,path))return true;
             if(job.SourcesStaged)return false;
         }
-        return job.Inputs.Any(input=>JobPaths.Overlap(input,path));
+        return LockedPaths(job).Any(input=>JobPaths.Overlap(input,path));
     }
     // Independent work may pass blocked work, but conflicting requests stay FIFO.
     internal static LauncherJob NextReady(IList<LauncherJob> waiting,IList<LauncherJob> running){
@@ -209,12 +212,17 @@ internal sealed class LauncherJob {
     internal volatile string Status;
     internal volatile string QueueFolder;
     internal ConsolePanel Console;
+    internal System.Diagnostics.Process Process;
+    internal bool CanSafeStop {get{return !Stop&&(Waiting||Running&&(Preset.PerFile||Preset.Bmax||Preset.NormalizeAudio||Preset.ConvertM4a||Preset.NativeInitial||Preset.NativeExpert));}}
+    internal bool CanForceStop {get{try{return !Stop&&Running&&Process!=null&&!Process.HasExited;}catch{return false;}}}
+    internal bool CanStop {get{return CanSafeStop||CanForceStop;}}
     public override string ToString(){return "#"+Id+"  "+Preset.Name+"  |  "+Status;}
 }
 // One owner-drawn row per job, using the same real progress model as Android.
 internal sealed class JobCardList:ListBox {
     readonly bool compact;
     int animation;
+    internal Action<LauncherJob> RequestStop;
     internal JobCardList(bool compactRows=false){
         compact=compactRows;Dock=DockStyle.Fill;DrawMode=DrawMode.OwnerDrawFixed;
         IntegralHeight=false;BorderStyle=BorderStyle.None;HorizontalScrollbar=false;
@@ -280,6 +288,21 @@ internal sealed class JobCardList:ListBox {
             default:return Color.FromArgb(177,155,95);
         }
     }
+    Rectangle StopBounds(Rectangle row){
+        int width=TextRenderer.MeasureText("停止",Font).Width+12;
+        return new Rectangle(row.Right-width-12,row.Top+5,width,Font.Height+4);
+    }
+    protected override void OnMouseDown(MouseEventArgs e){
+        int index=IndexFromPoint(e.Location);
+        if(index>=0&&index<Items.Count){
+            var job=(LauncherJob)Items[index];
+            if(e.Button==MouseButtons.Right)SelectedIndex=index;
+            if(e.Button==MouseButtons.Left&&RequestStop!=null&&job.CanStop&&StopBounds(GetItemRectangle(index)).Contains(e.Location)){
+                SelectedIndex=index;if(RequestStop!=null)RequestStop(job);return;
+            }
+        }
+        base.OnMouseDown(e);
+    }
     protected override void OnDrawItem(DrawItemEventArgs e){
         if(e.Index<0||e.Index>=Items.Count)return;
         var j=(LauncherJob)Items[e.Index];var p=j.Progress;
@@ -300,11 +323,22 @@ internal sealed class JobCardList:ListBox {
         const TextFormatFlags flags=TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis;
         var bold=LauncherSkin.FontFor(Font.SizeInPoints,FontStyle.Bold);
         if(r.Height<3*line+7&&p.Total>0)state+=" "+p.Done+"/"+p.Total;
+        if(j.CanStop&&RequestStop!=null){
+            var action=StopBounds(e.Bounds);
+            int buttonWidth=action.Width+4;
+            if(w>buttonWidth){
+                Color stopInk=LauncherSkin.StatusInk(Color.FromArgb(255,112,112),surface);
+                using(var pen=new Pen(stopInk))g.DrawRectangle(pen,action.X,action.Y,action.Width-1,action.Height-1);
+                TextRenderer.DrawText(g,"停止",Font,action,stopInk,flags|TextFormatFlags.HorizontalCenter);
+                w-=buttonWidth;
+            }
+        }
         int badge=Math.Min(w,TextRenderer.MeasureText(state,bold).Width+4);
         if(w>0){
             TextRenderer.DrawText(g,"#"+j.Id+"  "+j.Preset.Name,bold,new Rectangle(x,y,Math.Max(0,w-badge-5),line),ink,flags);
             TextRenderer.DrawText(g,state,bold,new Rectangle(x+w-badge,y,badge,line),accent,flags|TextFormatFlags.Right);
         }
+        w=Math.Max(0,r.Width-18);
         int gaugeHeight=5,barY=r.Bottom-7;
         if(barY>=y+2*line){
             string units=p.Total>0?p.Done+" / "+p.Total:
@@ -330,17 +364,17 @@ internal sealed class JobCardList:ListBox {
 }
 internal sealed class JobWindow:Form {
     readonly List<LauncherJob> jobs;
-    readonly Action changed;
+    readonly Action<LauncherJob> changed;
     readonly JobCardList list=new JobCardList();
     readonly TextBox detail=new TextBox();
     TableLayoutPanel body;
     readonly Button openConsole=new SkinButton{Text="操作パネル",AutoSize=true};
-    readonly Button stop=new SkinButton{Text="未開始分を停止",AutoSize=true};
+    readonly Button stop=new SkinButton{Text="停止",AutoSize=true};
     readonly Button folder=new SkinButton{Text="キューを開く",AutoSize=true};
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=120};
     int tick;
-    internal JobWindow(List<LauncherJob> source,Action onChanged){
-        jobs=source;changed=onChanged;Text="BAT Launcher - ジョブ一覧";Size=new Size(670,520);MinimumSize=new Size(390,300);
+    internal JobWindow(List<LauncherJob> source,Action<LauncherJob> onChanged){
+        jobs=source;changed=onChanged;list.RequestStop=onChanged;Text="BAT Launcher - ジョブ一覧";Size=new Size(670,520);MinimumSize=new Size(390,300);
         body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(8)};
         body.RowStyles.Add(new RowStyle(SizeType.Percent,65));body.RowStyles.Add(new RowStyle(SizeType.Percent,35));body.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         body.Controls.Add(list,0,0);
@@ -348,7 +382,7 @@ internal sealed class JobWindow:Form {
         var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};bar.Controls.Add(openConsole);bar.Controls.Add(stop);bar.Controls.Add(folder);body.Controls.Add(bar,0,2);Controls.Add(body);
         list.SelectedIndexChanged+=delegate{UpdateDetails();};
         openConsole.Click+=delegate{var j=Selected();if(j!=null&&j.Console!=null&&!j.Console.IsDisposed){j.Console.Show();j.Console.WindowState=FormWindowState.Normal;j.Console.Activate();}};
-        stop.Click+=delegate{var j=Selected();if(j!=null&&stop.Enabled){j.Stop=true; j.Status="停止要求（未開始分）";changed();RefreshRows();}};
+        stop.Click+=delegate{var j=Selected();if(j!=null&&stop.Enabled){changed(j);RefreshRows();}};
         folder.Click+=delegate{var j=Selected();if(j!=null&&!String.IsNullOrEmpty(j.QueueFolder))try{System.Diagnostics.Process.Start("explorer.exe","\""+j.QueueFolder+"\"");}catch(Exception ex){MessageBox.Show(ex.Message);}};
         timer.Tick+=delegate{RefreshRows();};timer.Start();FormClosed+=delegate{timer.Dispose();};RefreshRows();RefreshSkin();
     }
@@ -373,7 +407,7 @@ internal sealed class JobWindow:Form {
         var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);
         if(detail.Text!=value)detail.Text=value;
         openConsole.Enabled=j!=null&&j.Console!=null&&!j.Console.IsDisposed;
-        stop.Enabled=j!=null&&!j.Stop&&(j.Waiting||(j.Running&&(j.Preset.PerFile||j.Preset.Bmax||j.Preset.NormalizeAudio||j.Preset.NativeInitial||j.Preset.NativeExpert)));
+        stop.Enabled=j!=null&&j.CanStop;
         folder.Enabled=j!=null&&!String.IsNullOrEmpty(j.QueueFolder);
     }
 }
@@ -467,5 +501,49 @@ internal static class BmaxClient {
                 Thread.Sleep(2000);
             }
         });
+    }
+}
+
+
+internal sealed class LocalBatLease:IDisposable {
+    readonly string path;
+    readonly byte[] payload;
+    readonly bool created;
+    LocalBatLease(string path,byte[] payload,bool created){this.path=path;this.payload=payload;this.created=created;}
+    internal static bool Supported(Preset p){
+        return !p.Bmax&&!p.NativeInitial&&!p.NormalizeAudio&&!p.ConvertM4a&&!p.Cinema&&p.ArtworkKind==0;
+    }
+    internal static bool HasCopy(Preset p){return !String.IsNullOrEmpty(p.BatPayload)&&String.Equals(p.Bat,p.BatPayloadPath,StringComparison.OrdinalIgnoreCase);}
+    internal static bool Available(Preset p){return File.Exists(p.Bat)||HasCopy(p);}
+    internal static bool Capture(Preset p){
+        if(!Supported(p)||!File.Exists(p.Bat))return false;
+        if(!new[]{".bat",".cmd"}.Contains(Path.GetExtension(p.Bat),StringComparer.OrdinalIgnoreCase))return false;
+        var fi=new FileInfo(p.Bat);if(fi.Length>16*1024*1024)throw new IOException("BATが16MBを超えるため内蔵できません: "+p.Name);
+        string value=Convert.ToBase64String(File.ReadAllBytes(p.Bat));
+        if(HasCopy(p)&&p.BatPayload==value)return false;
+        p.BatPayload=value;p.BatPayloadPath=p.Bat;return true;
+    }
+    internal static void UseSource(Preset destination,Preset source){
+        destination.Bat=source.Bat;destination.BatPayload=source.BatPayload;destination.BatPayloadPath=source.BatPayloadPath;
+    }
+    internal static LocalBatLease Acquire(Preset p){
+        if(!HasCopy(p))return new LocalBatLease(null,null,false);
+        byte[] bytes=Convert.FromBase64String(p.BatPayload);
+        string path=Path.GetFullPath(p.Bat);
+        if(File.Exists(path)){
+            if(!File.ReadAllBytes(path).SequenceEqual(bytes))throw new IOException("登録後にBATが更新されました。PC側の設定から再取り込みしてください: "+p.Name);
+            return new LocalBatLease(path,bytes,false);
+        }
+        // Exact original location and filename preserve %~dp0, %~nx0 and self-reading hybrids.
+        if(!Directory.Exists(Path.GetDirectoryName(path)))throw new IOException("元のBATフォルダがありません: "+Path.GetDirectoryName(path));
+        bool made=false;
+        try{using(var f=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){made=true;f.Write(bytes,0,bytes.Length);}}
+        catch{if(made)try{File.Delete(path);}catch{}throw;}
+        return new LocalBatLease(path,bytes,true);
+    }
+    public void Dispose(){
+        if(!created)return;
+        // Do not delete a file modified by the BAT or any other process.
+        try{if(File.Exists(path)&&File.ReadAllBytes(path).SequenceEqual(payload))File.Delete(path);}catch{}
     }
 }

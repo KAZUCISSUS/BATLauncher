@@ -113,3 +113,76 @@ internal static class AudioNormalizer {
         return file;
     }
 }
+
+
+// M4A to CBR MP3. A new file is published only after verification; source is never deleted.
+internal static class M4aConverter {
+    static readonly string[] ImportantTags={"title","artist","album","album_artist","composer","genre","track","disc","date","comment","lyrics","copyright"};
+    static System.Collections.Generic.Dictionary<string,object> Dict(object v){return v as System.Collections.Generic.Dictionary<string,object>??new System.Collections.Generic.Dictionary<string,object>();}
+    static object Get(System.Collections.Generic.Dictionary<string,object> d,string k){object v;return d.TryGetValue(k,out v)?v:null;}
+    static string Val(System.Collections.Generic.Dictionary<string,object> d,string k){return Convert.ToString(Get(d,k),CultureInfo.InvariantCulture);}
+    static System.Collections.Generic.Dictionary<string,object> Probe(string tool,string path){
+        string json=AudioNormalizer.RunTool(tool,new[]{"-v","error","-show_streams","-show_format","-of","json",path},CancellationToken.None);
+        return new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,object>>(json.Trim());
+    }
+    static System.Collections.Generic.Dictionary<string,object>[] Streams(System.Collections.Generic.Dictionary<string,object> p){
+        var values=Get(p,"streams") as System.Collections.IEnumerable;
+        return values==null?new System.Collections.Generic.Dictionary<string,object>[0]:values.Cast<object>().Select(Dict).ToArray();
+    }
+    static bool Attached(System.Collections.Generic.Dictionary<string,object> s){return Val(Dict(Get(s,"disposition")),"attached_pic")=="1";}
+    static System.Collections.Generic.Dictionary<string,string> Tags(System.Collections.Generic.Dictionary<string,object> p){
+        var result=new System.Collections.Generic.Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var kv in Dict(Get(Dict(Get(p,"format")),"tags")))result[kv.Key]=Convert.ToString(kv.Value,CultureInfo.InvariantCulture);
+        return result;
+    }
+    internal static bool IsM4a(string path){return String.Equals(Path.GetExtension(path),".m4a",StringComparison.OrdinalIgnoreCase)&&!Directory.Exists(path);}
+    internal static string ConvertOne(string path,string ffmpeg,string ffprobe,Action<string> log){
+        if(!IsM4a(path)||!File.Exists(path))throw new IOException("M4Aファイルを指定してください。");
+        ExplorerFiles.RejectLink(path);
+        string target=Path.ChangeExtension(path,".mp3");
+        if(File.Exists(target)||Directory.Exists(target))throw new IOException("同名MP3が存在するため上書きしません: "+target);
+        var original=new FileInfo(path);long size=original.Length;DateTime modified=original.LastWriteTimeUtc;
+        var before=Probe(ffprobe,path);var streams=Streams(before);
+        var audio=streams.Where(x=>Val(x,"codec_type")=="audio").ToArray();
+        if(audio.Length!=1)throw new IOException("音声ストリームを一意に特定できません。");
+        var covers=streams.Where(x=>Val(x,"codec_type")=="video"&&Attached(x)).ToArray();
+        if(streams.Any(x=>Val(x,"codec_type")=="video"&&!Attached(x)))throw new IOException("動画ストリームを含むため変換しません。");
+        string tmp=Path.Combine(Path.GetDirectoryName(path),".BATLauncher-m4a-"+Guid.NewGuid().ToString("N")+".mp3");
+        try{
+            var args=new List<string>{"-hide_banner","-nostdin","-n","-i",path,"-map","0:"+Val(audio[0],"index"),"-map_metadata","0","-c:a","libmp3lame","-b:a","320k","-id3v2_version","4","-write_id3v1","0"};
+            int rate;Int32.TryParse(Val(audio[0],"sample_rate"),out rate);
+            if(!new[]{32000,44100,48000}.Contains(rate))args.AddRange(new[]{"-ar","44100"});
+            int channels;Int32.TryParse(Val(audio[0],"channels"),out channels);if(channels>2)args.AddRange(new[]{"-ac","2"});
+            for(int i=0;i<covers.Length;i++){
+                string n=i.ToString(CultureInfo.InvariantCulture),codec=Val(covers[i],"codec_name");
+                args.AddRange(new[]{"-map","0:"+Val(covers[i],"index"),"-c:v:"+n,codec=="mjpeg"||codec=="png"?"copy":"png","-disposition:v:"+n,"attached_pic"});
+            }
+            args.Add(tmp);AudioNormalizer.RunTool(ffmpeg,args,CancellationToken.None);
+            if(!File.Exists(tmp)||new FileInfo(tmp).Length==0)throw new IOException("変換結果が空です。");
+            var after=Probe(ffprobe,tmp);var output=Streams(after);var mp3=output.Where(x=>Val(x,"codec_type")=="audio").ToArray();
+            if(mp3.Length!=1||Val(mp3[0],"codec_name")!="mp3"||Val(mp3[0],"bit_rate")!="320000"||output.Count(Attached)!=covers.Length)throw new IOException("320kbpsまたはアルバムアートの検証に失敗しました。");
+            var oldTags=Tags(before);var newTags=Tags(after);
+            foreach(string key in ImportantTags){
+                string oldValue,newValue;
+                if(oldTags.TryGetValue(key,out oldValue)&&!String.IsNullOrEmpty(oldValue)&&(!newTags.TryGetValue(key,out newValue)||oldValue!=newValue))throw new IOException("タグの引き継ぎを確認できません: "+key);
+            }
+            // Full decode validates the newly encoded audio without touching the source.
+            AudioNormalizer.RunTool(ffmpeg,new[]{"-v","error","-xerror","-nostdin","-i",tmp,"-map","0:a:0","-f","null","-"},CancellationToken.None);
+            original.Refresh();ExplorerFiles.RejectLink(path);
+            if(!original.Exists||original.Length!=size||original.LastWriteTimeUtc!=modified)throw new IOException("処理中に元ファイルが変更されました。");
+            File.Move(tmp,target); // Refuses an existing destination, even if created during conversion.
+            log(Path.GetFileName(path)+" → "+Path.GetFileName(target)+" / 320 kbps / アート "+covers.Length+"枚");return target;
+        }finally{if(File.Exists(tmp))try{File.Delete(tmp);}catch{}}
+    }
+    internal static int Run(IEnumerable<string> inputs,Action<string> log,Func<bool> stopped,Action<int,int> progress){
+        string ffmpeg=AudioNormalizer.FindTool("ffmpeg"),ffprobe=AudioNormalizer.FindTool("ffprobe");
+        var files=inputs.Select(x=>Path.GetFullPath(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        int done=0,failed=0;if(progress!=null)progress(0,files.Length);
+        foreach(string path in files){
+            if(stopped())break;
+            try{ConvertOne(path,ffmpeg,ffprobe,log);}catch(Exception e){failed++;log("変換失敗（元ファイル保持）: "+path+" / "+e.Message);}
+            if(progress!=null)progress(++done,files.Length);
+        }
+        return failed==0?0:1;
+    }
+}
