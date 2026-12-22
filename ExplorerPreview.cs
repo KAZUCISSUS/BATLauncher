@@ -240,6 +240,8 @@ internal sealed class AudioMiniPlayer:UserControl {
     readonly System.Windows.Forms.Timer tick=new System.Windows.Forms.Timer{Interval=300};
     readonly Label title=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,Text="音楽プレイヤー"};
     readonly TrackBar seek=new TrackBar{Dock=DockStyle.Fill,Minimum=0,Maximum=1000,TickStyle=TickStyle.None,Enabled=false,AutoSize=false};
+    readonly PictureBox artwork=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Margin=new Padding(3),BackColor=Color.Transparent,AccessibleName="アルバムアート"};
+    readonly ToolTip artTip=new ToolTip();
     string source,temp;
     bool ready,closed,repeat;
     int generation;
@@ -257,7 +259,14 @@ internal sealed class AudioMiniPlayer:UserControl {
         var repeatButton=Button("1回再生",delegate{});repeatButton.Click+=delegate{repeat=!repeat;repeatButton.Text=repeat?"リピート":"1回再生";repeatButton.BackColor=repeat?LauncherSkin.Palette.Accent:LauncherSkin.Palette.Panel;};bar.Controls.Add(repeatButton);
         var volume=new TrackBar{Minimum=0,Maximum=100,Value=65,Width=85,TickStyle=TickStyle.None,AutoSize=false,Height=30};
         volume.Scroll+=delegate{media.Volume=volume.Value/100.0;};media.Volume=.65;bar.Controls.Add(volume);
-        grid.Controls.Add(bar,0,2);Controls.Add(grid);
+        grid.Controls.Add(bar,0,2);
+        var frame=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0)};
+        frame.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,92));frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        frame.Controls.Add(artwork,0,0);frame.Controls.Add(grid,1,0);Controls.Add(frame);
+        artTip.SetToolTip(artwork,"クリックでアルバムアートをクリップボードへコピー");
+        artwork.Click+=delegate{CopyArtwork();};
+        var artMenu=new ContextMenuStrip();var copy=artMenu.Items.Add("アルバムアートをコピー",null,delegate{CopyArtwork();});artMenu.Opening+=delegate{copy.Enabled=artwork.Image!=null;};artwork.ContextMenuStrip=artMenu;
+        Disposed+=delegate{artMenu.Dispose();artTip.Dispose();};
         seek.Scroll+=delegate{if(ready&&media.NaturalDuration.HasTimeSpan)media.Position=TimeSpan.FromTicks(media.NaturalDuration.TimeSpan.Ticks*seek.Value/1000);};
         media.MediaOpened+=delegate{ready=true;seek.Enabled=media.NaturalDuration.HasTimeSpan;};
         media.MediaEnded+=delegate{try{if(repeat&&ready&&source!=null){media.Position=TimeSpan.Zero;media.Play();}else{media.Stop();seek.Value=0;}}catch{}};
@@ -266,8 +275,32 @@ internal sealed class AudioMiniPlayer:UserControl {
         tick.Start();Disposed+=delegate{closed=true;Stop();tick.Dispose();};
     }
     Button Button(string text,Action action){var b=new SkinButton{Text=text,AutoSize=true,Height=LauncherSkin.Height(31),Margin=new Padding(2),FlatStyle=FlatStyle.Flat,ForeColor=LauncherSkin.Palette.Text,BackColor=LauncherSkin.Palette.Panel};b.Click+=delegate{try{action();}catch(Exception ex){title.Text=ex.Message;}};return b;}
+    void CopyArtwork(){
+        if(artwork.Image==null)return;
+        try{using(var image=new Bitmap(artwork.Image))Clipboard.SetImage(image);}catch(Exception ex){title.Text="画像コピー失敗: "+ex.Message;}
+    }
+    void SetArtwork(Image image){var previous=artwork.Image;artwork.Image=image;artwork.Cursor=image==null?Cursors.Default:Cursors.Hand;if(previous!=null)previous.Dispose();}
+    internal static Image ReadArtwork(string path,System.Threading.CancellationToken token){
+        string tmp=Path.Combine(Path.GetTempPath(),"BATLauncher-cover-"+Guid.NewGuid().ToString("N")+".png");
+        try{
+            // Map only the attached image; ordinary video is not treated as artwork.
+            string meta=AudioNormalizer.RunTool(AudioNormalizer.FindTool("ffprobe"),new[]{"-v","error","-select_streams","v","-show_entries","stream=index:stream_disposition=attached_pic","-of","json",path},token);
+            var json=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,object>>(meta.Trim());
+            var streams=json["streams"] as System.Collections.IEnumerable;
+            if(streams==null)return null;string index=null;
+            foreach(var row in streams){
+                var stream=row as System.Collections.Generic.Dictionary<string,object>;object d,flag,i;
+                if(stream!=null&&stream.TryGetValue("disposition",out d)&&d is System.Collections.Generic.Dictionary<string,object>&&((System.Collections.Generic.Dictionary<string,object>)d).TryGetValue("attached_pic",out flag)&&Convert.ToString(flag)=="1"&&stream.TryGetValue("index",out i)){index=Convert.ToString(i);break;}
+            }
+            if(index==null)return null;
+            AudioNormalizer.RunTool(AudioNormalizer.FindTool("ffmpeg"),new[]{"-hide_banner","-loglevel","error","-nostdin","-n","-i",path,"-map","0:"+index,"-frames:v","1","-an",tmp},token);
+            if(!File.Exists(tmp))return null;
+            using(var img=Image.FromFile(tmp))return new Bitmap(img);
+        }catch(OperationCanceledException){throw;}catch{return null;}
+        finally{try{File.Delete(tmp);}catch{}}
+    }
     internal void Stop(){
-        generation++;if(pending!=null){pending.Cancel();pending=null;}
+        generation++;SetArtwork(null);if(pending!=null){pending.Cancel();pending=null;}
         ready=false;seek.Enabled=false;seek.Value=0;try{media.Stop();media.Close();}catch{}
         if(temp!=null){try{File.Delete(temp);}catch{}temp=null;}source=null;title.Text="音楽プレイヤー（停止）";
     }
@@ -288,6 +321,8 @@ internal sealed class AudioMiniPlayer:UserControl {
             if(closed||id!=generation)return;
             temp=decoded;decoded=null;
             media.Open(new Uri(temp??path));media.Play();title.Text=Path.GetFileName(path);
+            var art=await System.Threading.Tasks.Task.Run(()=>ReadArtwork(path,cts.Token));
+            if(closed||id!=generation){if(art!=null)art.Dispose();}else SetArtwork(art);
         }catch(OperationCanceledException){}catch(Exception ex){if(!closed&&id==generation)title.Text="再生不可: "+ex.Message;}
         finally{
             if(decoded!=null)try{File.Delete(decoded);}catch{}

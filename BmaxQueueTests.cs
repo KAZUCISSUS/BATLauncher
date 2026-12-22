@@ -213,31 +213,18 @@ exit 0
         settings=VrKeyboardSettings.Load(path);Check(settings.Gap==444&&settings.Mirror&&settings.SelectedSkin==1&&settings.Skins[1].Vowels.KeyOpacity==30&&settings.Phrases.Contains("試験"),"VR keyboard settings round-trip");
         settings.Gap=200;settings.Save(path);Check(VrKeyboardSettings.Load(path).Gap==200,"VR keyboard settings overwrite");
         using(var keyboard=new VrKeyboard(Path.Combine(root,"vrui")))
-        using(var vowel=new VrPanel(keyboard,true))
-        using(var consonant=new VrPanel(keyboard,false)){
-            vowel.Build(45);consonant.Build(45);
-            Check(vowel.NonActivating&&consonant.NonActivating,"VR panels retain foreground focus");
-            var letters=vowel.KeyLabels.Concat(consonant.KeyLabels).Where(x=>x.Length==1&&x[0]>='A'&&x[0]<='Z').OrderBy(x=>x);
-            Check(String.Concat(letters)=="ABCDEFGHIJKLMNOPQRSTUVWXYZ","VR complete alphabet without duplicates");
-            Check("()[]-+_:;".All(c=>consonant.KeyLabels.Contains(c.ToString())),"VR direct symbol keys");
-            Check(Enumerable.Range(1,12).All(i=>consonant.KeyLabels.Contains("F"+i)),"VR F1-F12");
-            int vowelHeight=vowel.Height,consonantHeight=consonant.Height;
-            int vowelWidth=vowel.Width,consonantWidth=consonant.Width;
-            keyboard.Numpad=true;vowel.Build(45);consonant.Build(45);
-            Check(vowel.KeyLabels.Contains("NumLock")&&consonant.KeyLabels.Contains("NumLock"),"VR keypad shown on both sides");
-            Check(vowel.Height==vowelHeight&&consonant.Height==consonantHeight,"VR keypads do not add height");
-            Check(vowel.Width==vowelWidth+188&&consonant.Width==consonantWidth+188,"VR keypads add width only");
-            Check(vowel.PadKeyBounds.Length==17&&consonant.PadKeyBounds.Length==17,"VR standard keypad complete on both sides");
-            Check(vowel.PadKeyBounds.Max(x=>x.Right)<vowel.MainKeyBounds.Min(x=>x.Left),"VR vowel keypad is to the left");
-            Check(consonant.PadKeyBounds.Min(x=>x.Left)>consonant.MainKeyBounds.Max(x=>x.Right),"VR consonant keypad is to the right");
-            keyboard.S.Mirror=true;vowel.Build(45);consonant.Build(45);
-            Check(vowel.PadKeyBounds.Min(x=>x.Left)>vowel.MainKeyBounds.Max(x=>x.Right)&&consonant.PadKeyBounds.Max(x=>x.Right)<consonant.MainKeyBounds.Min(x=>x.Left),"VR keypads stay on outside edges after mirroring");
-            keyboard.Numpad=false;vowel.Build(45);consonant.Build(45);
-            Check(vowel.PadKeyBounds.Length==0&&consonant.PadKeyBounds.Length==0&&vowel.Width==vowelWidth&&consonant.Width==consonantWidth,"VR keypads retract");
-            int fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),54,280,true,false);
-            Check(25*fitted+40+280<=1280,"VR fitted layout preserves middle gap on narrow screens");
-            keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;vowel.Build(45);Check(vowel.KeyLabels.Contains("test7"),"VR phrase pagination");
-            Check(vowel.MainKeyBoundsFor("test7").Bottom<vowel.MainKeyBoundsFor("1").Top&&vowel.MainKeyBoundsFor("test7").Bottom<vowel.MainKeyBoundsFor("A").Top,"VR phrase panel above number and vowel keys");
+        using(var panel=new VrPanel(keyboard)){
+            panel.Build(45);Check(panel.NonActivating,"VR keyboard retains foreground focus");
+            Check(String.Concat(panel.KeyLabels.Where(x=>x.Length==1&&x[0]>='A'&&x[0]<='Z').OrderBy(x=>x))=="ABCDEFGHIJKLMNOPQRSTUVWXYZ","Complete QWERTY alphabet");
+            Check("()[]-+_:;".All(c=>panel.KeyLabels.Contains(c.ToString())),"Curated direct symbols retained");
+            Check(Enumerable.Range(1,12).All(i=>panel.KeyLabels.Contains("F"+i)),"F1-F12 present");
+            Check(panel.PadKeyBounds.Length==17&&panel.PadKeyBounds.Min(x=>x.Left)>panel.KeyBounds("Page\nDown").Right,"Standard keypad at right");
+            Check(panel.KeyBounds("Q").Left<panel.KeyBounds("W").Left&&panel.KeyBounds("Q").Top<panel.KeyBounds("A").Top&&panel.KeyBounds("A").Top<panel.KeyBounds("Z").Top,"JIS row order");
+            Check(panel.KeyBounds("↑").Top<panel.KeyBounds("↓").Top&&panel.KeyBounds("←").Left<panel.KeyBounds("↓").Left,"Inverted T navigation");
+            Check(panel.KeyBounds("Space").Width>panel.KeyBounds("Q").Width*3,"Wide spacebar");
+            int fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),110,false);panel.Build(fitted);Check(panel.Width<=1280&&panel.Height<=720,"Fits display");
+            keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;panel.Build(45);Check(panel.KeyLabels.Contains("test7")&&panel.KeyBounds("test7").Top>panel.KeyBounds("Space").Bottom,"Phrase panel below keyboard");
+            using(var bitmap=new System.Drawing.Bitmap(panel.Width,panel.Height))panel.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,panel.Width,panel.Height));
         }
         Console.WriteLine("VR keyboard modifiers, native input format and settings: PASS");
     }
@@ -444,7 +431,8 @@ exit 0
         Check(PresetTargets.Visible(presets,new[]{folder}).SequenceEqual(new[]{f}),"Only map tools for folder");
         Check(PresetTargets.Visible(presets,new[]{mp3}).SequenceEqual(new[]{m,b}),"Only audio tools for MP3");
         Check(PresetTargets.Visible(presets,new[]{mp4}).SequenceEqual(new[]{v}),"Only video tools for MP4");
-        Check(PresetTargets.Visible(presets,new[]{wav}).SequenceEqual(new[]{w}),"Only WAV tools");
+        Check(PresetTargets.Visible(presets,new[]{wav}).SequenceEqual(new[]{w,b}),"WAV also BMAX");
+        Check(PresetTargets.Visible(presets,new[]{wav,mp3,Path.Combine(root,"track.m4a")}).SequenceEqual(new[]{b}),"Mixed BMAX audio formats");
         Check(PresetTargets.Visible(presets,new[]{mp3,mp4}).Length==0,"Mixed types have no common tool");
         Check(PresetTargets.Visible(presets,new string[0]).SequenceEqual(presets),"Empty list shows all for configuration");
         var multi=new Preset{Extensions="folder; .mp3"};
@@ -677,18 +665,21 @@ exit 0
             button("↻").PerformClick();
             WaitUntil(()=>oneRow(child)&&find.Text=="[27001] 06","parent filter restored: refresh");
             list.Items[0].Selected=true;button("開く").PerformClick();
-            WaitUntil(()=>list.Enabled&&list.Items.Count==2&&find.Text=="","open child without filter");
+            WaitUntil(()=>list.Enabled&&list.Items.Count==1&&find.Text=="Info","child filter restored");
             button("←").PerformClick();
             WaitUntil(()=>oneRow(child)&&find.Text=="[27001] 06","parent filter restored: back");
             button("別").PerformClick();WaitUntil(()=>oneRow(Path.Combine(dir,"27001 07"))&&find.Text=="27001 07","other tab filter");
             button("譜面").PerformClick();WaitUntil(()=>oneRow(child)&&find.Text=="[27001] 06","parent filter restored: tab switch");
             panel.SaveCurrentView();host.Close();
         }
+        tab.RememberName(dir,ExplorerFiles.Mp3Filter,"MP3 search");tab.RememberName(dir,ExplorerFiles.FolderFilter,"Folder search");
+        Check(tab.NameFor(dir,0)=="[27001] 06"&&tab.NameFor(dir,1)=="MP3 search"&&tab.NameFor(dir,4)=="Folder search","Independent name queries per type");
+        tab.RememberName(dir,1,"");Check(tab.NameFor(dir,1)==""&&tab.NameFor(dir,4)=="Folder search","Delete only current search");
         var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
         using(var stream=new MemoryStream()){
             serializer.Serialize(stream,config);stream.Position=0;
             var restored=(Settings)serializer.Deserialize(stream);
-            Check(restored.ExplorerLocations[0].NameFor(dir)=="[27001] 06"&&restored.ExplorerLocations[0].NameFor(child)=="","Parent and child name filter persistence");
+            Check(restored.ExplorerLocations[0].NameFor(dir)=="[27001] 06"&&restored.ExplorerLocations[0].NameFor(child)=="Info","Parent and child name filter persistence");
             Check(restored.ExplorerLocations[1].NameFor(dir)=="27001 07","Same folder different tab persistence");
         }
         Console.WriteLine("Folder name filters: ordered song numbers, descent clearing, up/back restoration, tab persistence: PASS");
@@ -703,6 +694,7 @@ exit 0
         Directory.CreateDirectory(Path.Combine(folder,"maps"));
         var entries=ExplorerFiles.Read(folder);
         Check(entries.Count(e=>ExplorerFiles.Matches(e,0,""))==8,"No filters means all files, including uncategorized");
+        Check(ExplorerFiles.FileType(new ExplorerEntry{Name="track.m4a"})==32&&ExplorerFiles.FileType(new ExplorerEntry{Name="track.wav"})==64,"Separate M4A/WAV filters");
         Check(ExplorerFiles.ToggleFilter(1,16)==16&&ExplorerFiles.ToggleFilter(16,16)==0,"Exclusive toggle switches and clears");
         var oldMulti=new ExplorerLocation{FilterMask=17};
         oldMulti.SortPreferences.Add(new ExplorerSortPreference{FilterMask=1,Column=2,Descending=true});
@@ -875,7 +867,14 @@ exit 0
         Check(meta.Contains("320000")&&meta.Contains("アルバム歌手")&&meta.Contains("歌詞")&&meta.Contains("⚠️ 確認"),"320 kbps with tags");
         byte[] saved=File.ReadAllBytes(target);bool rejected=false;try{M4aConverter.ConvertOne(path,ffmpeg,ffprobe,Console.WriteLine);}catch(IOException){rejected=true;}
         Check(rejected&&saved.SequenceEqual(File.ReadAllBytes(target)),"MP3 collision never overwrites");
-        Console.WriteLine("M4A 320kbps, Japanese tags, album art and collision protection: PASS");
+        using(var cover=AudioMiniPlayer.ReadArtwork(path,token))Check(cover!=null&&cover.Width==32&&cover.Height==32,"M4A embedded artwork read");
+        using(var cover=AudioMiniPlayer.ReadArtwork(target,token))Check(cover!=null&&cover.Width==32&&cover.Height==32,"MP3 embedded artwork read");
+        string wav=Path.Combine(folder,"wave.wav");AudioNormalizer.RunTool(ffmpeg,new[]{"-hide_banner","-i",path,"-map","0:a:0","-c:a","pcm_s16le",wav},token);
+        byte[] wave=File.ReadAllBytes(wav);
+        string queue=Path.Combine(folder,"queue");Directory.CreateDirectory(queue);
+        Check(BmaxClient.StageItems(new LauncherJob{Inputs=new[]{path,wav,target}},queue).Count==24,"BMAX mixed inputs eight attempts each");
+        Check(Directory.GetFiles(Path.Combine(queue,"sources"),"*.mp3",SearchOption.AllDirectories).Length==3&&File.ReadAllBytes(wav).SequenceEqual(wave)&&File.ReadAllBytes(path).SequenceEqual(original),"BMAX stages only MP3 and preserves source bytes");
+        Console.WriteLine("M4A 320kbps, Japanese tags, album art, BMAX staging and collision protection: PASS");
     }
 
     static IEnumerable<Control> Descendants(Control root){

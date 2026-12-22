@@ -15,6 +15,7 @@ public class ExplorerSortPreference {
 }
 public class ExplorerFolderNameFilter {
     public string Folder="",Text="";
+    public int FilterMask;
 }
 public class ExplorerLocation {
     public string Name="ホーム";
@@ -52,23 +53,27 @@ public class ExplorerLocation {
     }
     void MigrateNameFilters(){
         if(FolderNameFilters==null)FolderNameFilters=new List<ExplorerFolderNameFilter>();
-        if(NameFilterRevision!=0)return;
+        if(NameFilterRevision>=2)return;
+        int mask=LoadFilter();
+        if(NameFilterRevision==1){foreach(var item in FolderNameFilters.Where(x=>x!=null))item.FilterMask=mask;NameFilterRevision=2;return;}
         string oldFolder=FolderKey(String.IsNullOrWhiteSpace(CurrentFolder)?Path:CurrentFolder);
         if(oldFolder!=""&&!String.IsNullOrEmpty(NameFilter)&&!FolderNameFilters.Any(x=>x!=null&&String.Equals(FolderKey(x.Folder),oldFolder,StringComparison.OrdinalIgnoreCase)))
-            FolderNameFilters.Add(new ExplorerFolderNameFilter{Folder=oldFolder,Text=NameFilter});
-        NameFilterRevision=1;
+            FolderNameFilters.Add(new ExplorerFolderNameFilter{Folder=oldFolder,Text=NameFilter,FilterMask=mask});
+        NameFilterRevision=2;
     }
-    internal string NameFor(string folder){
+    internal string NameFor(string folder){return NameFor(folder,LoadFilter());}
+    internal string NameFor(string folder,int mask){
         MigrateNameFilters();string key=FolderKey(folder);
-        var match=FolderNameFilters.FirstOrDefault(x=>x!=null&&String.Equals(FolderKey(x.Folder),key,StringComparison.OrdinalIgnoreCase));
+        var match=FolderNameFilters.FirstOrDefault(x=>x!=null&&x.FilterMask==mask&&String.Equals(FolderKey(x.Folder),key,StringComparison.OrdinalIgnoreCase));
         return match==null?"":match.Text??"";
     }
-    internal void RememberName(string folder,string text){
+    internal void RememberName(string folder,string text){RememberName(folder,LoadFilter(),text);}
+    internal void RememberName(string folder,int mask,string text){
         MigrateNameFilters();string key=FolderKey(folder);
         NameFilter=text??"";
         if(key=="")return;
-        FolderNameFilters.RemoveAll(x=>x==null||String.Equals(FolderKey(x.Folder),key,StringComparison.OrdinalIgnoreCase));
-        if(NameFilter.Length>0)FolderNameFilters.Add(new ExplorerFolderNameFilter{Folder=key,Text=NameFilter});
+        FolderNameFilters.RemoveAll(x=>x==null||x.FilterMask==mask&&String.Equals(FolderKey(x.Folder),key,StringComparison.OrdinalIgnoreCase));
+        if(NameFilter.Length>0)FolderNameFilters.Add(new ExplorerFolderNameFilter{Folder=key,Text=NameFilter,FilterMask=mask});
     }
     internal void RemapNames(string oldPath,string newPath){
         MigrateNameFilters();
@@ -160,7 +165,7 @@ internal static class ExplorerFiles {
         return start;
     }
 
-    internal const int Mp3Filter=1,Mp4Filter=2,FolderFilter=4,TextFilter=8,ImageFilter=16,AllFilterBits=31;
+    internal const int Mp3Filter=1,Mp4Filter=2,FolderFilter=4,TextFilter=8,ImageFilter=16,M4aFilter=32,WavFilter=64,AllFilterBits=127;
     internal static int SingleFilter(int mask){
         mask&=AllFilterBits;
         return mask&-mask;
@@ -180,6 +185,8 @@ internal static class ExplorerFiles {
         string ext=Path.GetExtension(e.Name);
         if(ext.Equals(".mp3",StringComparison.OrdinalIgnoreCase))return Mp3Filter;
         if(ext.Equals(".mp4",StringComparison.OrdinalIgnoreCase))return Mp4Filter;
+        if(ext.Equals(".m4a",StringComparison.OrdinalIgnoreCase))return M4aFilter;
+        if(ext.Equals(".wav",StringComparison.OrdinalIgnoreCase))return WavFilter;
         if(IsText(e.Name))return TextFilter;
         if(IsImage(e.Name))return ImageFilter;
         return 0;
@@ -316,7 +323,7 @@ internal sealed class ExplorerPane:UserControl {
     readonly TextBox address=new TextBox(),search=new TextBox();
     readonly Label info=new Label();
     readonly FlowLayoutPanel tabs=new FlowLayoutPanel();
-    readonly Button[] filters=new Button[5];
+    readonly Button[] filters=new Button[7];
     readonly Button multi,paste;
     readonly Button mapAppearance;
     readonly ImageList icons=new ImageList();
@@ -405,7 +412,7 @@ internal sealed class ExplorerPane:UserControl {
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,38));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,114));
         content.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        content.RowStyles.Add(new RowStyle(SizeType.Absolute,43));
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute,70));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,27));
         var nav=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
         foreach(int n in new[]{44,44,44})nav.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,n));
@@ -415,7 +422,7 @@ internal sealed class ExplorerPane:UserControl {
         nav.Controls.Add(address,3,0);nav.Controls.Add(Make("移動",delegate{Navigate(address.Text);}),4,0);content.Controls.Add(nav,0,0);
         var find=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0)};
         find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,85));find.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,68));
-        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Name="NameFilter";search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{if(!applyingTab&&!loading){LocationTab.RememberName(current!=""?current:Destination(),search.Text);Render();ScheduleSave();}};find.Controls.Add(search,1,0);find.Controls.Add(Make("クリア",delegate{search.Clear();}),2,0);content.Controls.Add(find,0,1);
+        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Name="NameFilter";search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{if(!applyingTab&&!loading){LocationTab.RememberName(current!=""?current:Destination(),search.Text);Render();ScheduleSave();}};find.Controls.Add(search,1,0);var clearSearch=Make("クリア",delegate{search.Clear();LocationTab.RememberName(current,filter,"");save();});var clearMenu=new ContextMenuStrip();clearMenu.Items.Add("このタブの絞り込み履歴を全削除",null,delegate{if(loading||!Confirm("このタブに保存した名前絞り込みをすべて削除しますか？"))return;LocationTab.FolderNameFilters.Clear();LocationTab.NameFilter="";search.Clear();save();});clearSearch.ContextMenuStrip=clearMenu;find.Controls.Add(clearSearch,2,0);content.Controls.Add(find,0,1);
         var tools=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=3,Margin=new Padding(0)};
         for(int i=0;i<5;i++)tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
         for(int i=0;i<3;i++)tools.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));
@@ -458,9 +465,10 @@ internal sealed class ExplorerPane:UserControl {
             UpdateHeaders();Render();ScheduleSave();
         };
         content.Controls.Add(list,0,3);
-        var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};
-        string[] names={"MP3のみ","MP4のみ","フォルダのみ","テキストのみ","画像のみ"};
-        for(int i=0;i<5;i++){int n=i;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));filters[i]=Make(names[i],delegate{if(loading)return;filter=ExplorerFiles.ToggleFilter(filter,1<<n);LocationTab.FilterMask=filter;UpdateHeaders();Render();ScheduleSave();});row.Controls.Add(filters[i],i,0);}
+        var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=4,RowCount=2,Margin=new Padding(0)};
+        for(int i=0;i<4;i++)row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));row.RowStyles.Add(new RowStyle(SizeType.Percent,50));row.RowStyles.Add(new RowStyle(SizeType.Percent,50));
+        string[] names={"MP3のみ","MP4のみ","フォルダのみ","テキストのみ","画像のみ","M4Aのみ","WAVのみ"};
+        for(int i=0;i<names.Length;i++){int n=i;filters[i]=Make(names[i],delegate{if(loading)return;LocationTab.RememberName(current,filter,search.Text);filter=ExplorerFiles.ToggleFilter(filter,1<<n);LocationTab.FilterMask=filter;applyingTab=true;try{search.Text=LocationTab.NameFor(current,filter);}finally{applyingTab=false;}UpdateHeaders();Render();ScheduleSave();});row.Controls.Add(filters[i],i%4,i/4);}
         content.Controls.Add(row,0,4);info.Dock=DockStyle.Fill;info.TextAlign=ContentAlignment.MiddleLeft;info.AutoEllipsis=true;content.Controls.Add(info,0,5);
         var right=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(3,0,0,0)};
         right.RowStyles.Add(new RowStyle(SizeType.Percent,100));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
@@ -484,7 +492,7 @@ internal sealed class ExplorerPane:UserControl {
         foreach(Control c in tabs.Controls.Cast<Control>().ToArray())c.Dispose();tabs.Controls.Clear();
         for(int i=0;i<settings.ExplorerLocations.Count;i++){int n=i;var b=Make(settings.ExplorerLocations[i].Name,delegate{SwitchTab(n);});b.Dock=DockStyle.None;b.Width=76;b.Height=LauncherSkin.Height(54);b.Margin=new Padding(2);b.BackColor=i==selectedTab?Accent:PanelBg;tabs.Controls.Add(b);}
     }
-    async void LoadFolder(string path,bool clearName=false){
+    async void LoadFolder(string path){
         if(!loading&&current!="")LocationTab.RememberName(current,search.Text);
         RememberView();
         persistTimer.Stop();
@@ -496,7 +504,7 @@ internal sealed class ExplorerPane:UserControl {
             var result=await Task.Run(()=>ExplorerFiles.Read(p));
             if(id!=request||IsDisposed)return;
             current=p;paths[LocationTab]=p;address.Text=p;entries=result;loading=false;loadingTab=null;
-            var tab=LocationTab;string query=clearName?"":tab.NameFor(p);
+            var tab=LocationTab;string query=tab.NameFor(p,filter);
             applyingTab=true;try{search.Text=query;tab.RememberName(p,query);}finally{applyingTab=false;}
             search.Enabled=true;
             var view=SavedView(p);Render(false);RestoreView(view);list.Enabled=true;
@@ -508,13 +516,11 @@ internal sealed class ExplorerPane:UserControl {
     void Navigate(string path){
         if(loading)return;
         string dest;try{dest=Path.GetFullPath(path.Trim().Trim('"'));}catch(Exception ex){Fail(ex);return;}
-        bool child=false;
         if(current!=""&&!String.Equals(current.TrimEnd('\\','/'),dest.TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase)){
-            child=dest.StartsWith(current.TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
             if(!back.ContainsKey(LocationTab))back[LocationTab]=new Stack<string>();
             back[LocationTab].Push(current);
         }
-        LoadFolder(dest,child);
+        LoadFolder(dest);
     }
     void Back(){if(!loading&&back.ContainsKey(LocationTab)&&back[LocationTab].Count>0)LoadFolder(back[LocationTab].Pop());}
     void Up(){if(current!=""){var p=Directory.GetParent(current);if(p!=null)Navigate(p.FullName);}}
@@ -542,7 +548,7 @@ internal sealed class ExplorerPane:UserControl {
         var rows=ExplorerFiles.Sort(entries.Where(e=>ExplorerFiles.Matches(e,filter,search.Text)),sort.Column,sort.Descending);
         list.BeginUpdate();try{list.Items.Clear();foreach(var e in rows){
             string ext=Path.GetExtension(e.Name).ToLowerInvariant();
-            string icon=e.Folder?"folder":ext==".mp3"||ext==".wav"?"audio":ext==".mp4"?"video":ExplorerFiles.IsText(e.Name)?"text":ExplorerFiles.IsImage(e.Name)?"image":"file";
+            string icon=e.Folder?"folder":ext==".mp3"||ext==".wav"||ext==".m4a"?"audio":ext==".mp4"?"video":ExplorerFiles.IsText(e.Name)?"text":ExplorerFiles.IsImage(e.Name)?"image":"file";
             var item=new ListViewItem(e.Name,icon){Tag=e.Path};
             item.SubItems.Add(e.MapStatus==-2?"":Mp3MapStatus.Label(e.MapStatus));item.SubItems[1].ForeColor=MapStatusColor(e.MapStatus);item.UseItemStyleForSubItems=false;
             item.SubItems.Add(e.Modified.ToString("yyyy/MM/dd HH:mm"));item.SubItems.Add(e.Folder?"フォルダ":ext.TrimStart('.').ToUpperInvariant());item.SubItems.Add(e.Folder?"":(e.Bytes/1024.0).ToString("N0")+" KB");

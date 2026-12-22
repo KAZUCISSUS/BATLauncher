@@ -66,6 +66,7 @@ internal static class PresetTargets {
     internal static bool Matches(Preset p,string f){
         // The existing project BAT accepts PNG/JPEG as theme-registration
         // inputs. Do not change other presets or their saved extensions.
+        if(p.Bmax)return BmaxClient.IsSource(f);
         if(p.ArtworkKind!=0)return IsProjectImage(f)||(!Directory.Exists(f)&&Path.GetExtension(f).Equals(".mp3",StringComparison.OrdinalIgnoreCase));
         if(IsAviProject(p)&&IsProjectImage(f))return false;
         var ex=(p.Extensions??"*").Split(new[]{',',';',' '},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.ToLowerInvariant()).ToArray();
@@ -414,6 +415,7 @@ internal sealed class JobWindow:Form {
 internal static class BmaxClient {
     static readonly Encoding Utf8=new UTF8Encoding(false);
     internal const int PatternsPerSong=8;
+    internal static bool IsSource(string path){return !Directory.Exists(path)&&new[]{".mp3",".m4a",".wav"}.Contains(Path.GetExtension(path),StringComparer.OrdinalIgnoreCase);}
     internal static int PatternCount(int songs){return checked(songs*PatternsPerSong);}
     // One audio copy per song; each distinct attempt has its own claim/result/ZIP.
     internal static List<string> StageItems(LauncherJob job,string path){
@@ -426,7 +428,11 @@ internal static class BmaxClient {
             job.Progress=new WorkProgress(WorkPhase.Working,0,0,job.Status);
             string song=Path.Combine(sources,(i+1).ToString("D6"));
             Directory.CreateDirectory(song);
-            File.Copy(job.Inputs[i],Path.Combine(song,Path.GetFileName(job.Inputs[i])));
+            string input=job.Inputs[i];if(!IsSource(input)||!File.Exists(input))throw new IOException("MP3/M4A/WAV音源を指定してください。");
+            string output=Path.Combine(song,Path.GetFileNameWithoutExtension(input)+".mp3");
+            if(Path.GetExtension(input).Equals(".mp3",StringComparison.OrdinalIgnoreCase))File.Copy(input,output);
+            else AudioNormalizer.RunTool(AudioNormalizer.FindTool("ffmpeg"),new[]{"-hide_banner","-loglevel","error","-nostdin","-n","-i",input,"-map","0:a:0","-vn","-c:a","libmp3lame","-b:a","320k","-ar","44100","-ac","2",output},CancellationToken.None);
+            if(!File.Exists(output)||new FileInfo(output).Length==0)throw new IOException("BMAX送信用音源を生成できませんでした。");
             for(int n=0;n<PatternsPerSong;n++){
                 string item=Path.Combine(path,(items.Count+1).ToString("D6"));
                 Directory.CreateDirectory(item);

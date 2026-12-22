@@ -121,7 +121,7 @@ class Launcher : Form {
         LoadSettings();
         if(config.MenuRevision<2){UpgradePresets();config.MenuRevision=2;SaveSettings();}
         if(config.MenuRevision<3){
-            config.Presets.Add(new Preset{Name="BeatSage BMAX（8画面）",Extensions=".mp3",Bmax=true});
+            config.Presets.Add(new Preset{Name="BeatSage BMAX（8画面）",Extensions=".mp3,.m4a,.wav",Bmax=true});
             config.MenuRevision=3;SaveSettings();
         }
         try{
@@ -147,6 +147,7 @@ class Launcher : Form {
             if(!config.Presets.Any(p=>p.ArtworkKind==2))config.Presets.Add(new Preset{Name=CinemaProject.WideName,ArtworkKind=2,Extensions=".png,.jpg,.jpeg",Automatic=true});
             config.MenuRevision=6;SaveSettings();
         }
+        foreach(var bp in config.Presets.Where(x=>x.Bmax))if(bp.Extensions!=".mp3,.m4a,.wav"){bp.Extensions=".mp3,.m4a,.wav";SaveSettings();}
         if(!config.Presets.Any(x=>x.ConvertM4a)){
             config.Presets.Add(new Preset{Name="M4A → MP3 (320 kbps)",Extensions=".m4a",ConvertM4a=true,Automatic=true,PerFile=true});
             SaveSettings();
@@ -175,7 +176,7 @@ class Launcher : Form {
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,65));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
         root.RowStyles.Add(new RowStyle(SizeType.Percent,50));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute,113));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,140));
         normalHost=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Padding=new Padding(0),Margin=new Padding(0),BackColor=Bg};
         normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,Seam));
@@ -201,7 +202,7 @@ class Launcher : Form {
         vrKeyboard=new VrKeyboard(configDir);
         var vrKey=Make("VRキー",delegate{vrKeyboard.Toggle();},36);vrKey.AutoSize=false;vrKey.Dock=DockStyle.Fill;top.Controls.Add(vrKey,3,0);
         FormClosed+=delegate{vrKeyboard.Dispose();};
-        var drop=new SkinDropLabel{Text="ここへドラッグ＆ドロップ\nWAV / MP3 / ZIP / 動画 / フォルダ",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill,BackColor=Accent,Font=new Font(Font.FontFamily,12,FontStyle.Bold),Margin=new Padding(0,3,0,5)};
+        var drop=new SkinDropLabel{Text="ここへドラッグ＆ドロップ\nWAV / M4A / MP3 / ZIP / 動画 / フォルダ",TextAlign=ContentAlignment.MiddleCenter,Dock=DockStyle.Fill,BackColor=Accent,Font=new Font(Font.FontFamily,12,FontStyle.Bold),Margin=new Padding(0,3,0,5)};
         root.Controls.Add(drop,0,1);
         var fileBar=Bar();count.AutoSize=true;count.Margin=new Padding(0,7,8,0);fileBar.Controls.Add(count);
         addFiles=Make("＋ファイル",delegate{using(var d=new OpenFileDialog{Multiselect=true,Filter="すべてのファイル|*.*"})if(d.ShowDialog(this)==DialogResult.OK)Append(d.FileNames);},30);
@@ -349,7 +350,7 @@ class Launcher : Form {
         if(!PresetTargets.Visible(new[]{p},inputs).Contains(p))throw new RemoteFault(400,"対象拡張子または件数が処理に一致しません。");
         string wd=null,queue=null;
         if(p.Bmax){
-            if(String.IsNullOrWhiteSpace(config.BmaxQueue)||inputs.Any(x=>!File.Exists(x)))throw new RemoteFault(400,"BMAX共有キューまたはMP3を確認してください。");queue=config.BmaxQueue;
+            if(String.IsNullOrWhiteSpace(config.BmaxQueue)||inputs.Any(x=>!File.Exists(x)))throw new RemoteFault(400,"BMAX共有キューまたはMP3/M4A/WAVを確認してください。");queue=config.BmaxQueue;
         }else if(p.ConvertM4a){
             if(!inputs.All(x=>File.Exists(x)&&M4aConverter.IsM4a(x)))throw new RemoteFault(400,"M4Aファイルを指定してください。");
             try{AudioNormalizer.FindTool("ffmpeg");AudioNormalizer.FindTool("ffprobe");}catch{throw new RemoteFault(400,"ffmpeg/ffprobeを確認してください。");}
@@ -387,7 +388,7 @@ class Launcher : Form {
     void ApplyAppearance(){
         LauncherSkin.Apply(this,config.Appearance,true);
         if(!compact)MinimumSize=new Size(MinimumSize.Width,AppearanceMinHeight());
-        FixFileListHeight();jobCards.RefreshSkin();if(jobWindow!=null&&!jobWindow.IsDisposed)jobWindow.RefreshSkin();RefreshProgress();if(explorer!=null)explorer.RefreshSkinColors();
+        FixFileListHeight();jobCards.RefreshSkin();if(jobWindow!=null&&!jobWindow.IsDisposed)jobWindow.RefreshSkin();RefreshProgress();if(explorer!=null)explorer.RefreshSkinColors();if(vrKeyboard!=null)vrKeyboard.RefreshSkin();
         if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic&&!LauncherSkin.GlassActive)WriteLog("すりガラス背景効果が利用できないため、不透明な質感で表示します。");
     }
     int AppearanceMinHeight(){return Math.Min(Screen.FromControl(this).WorkingArea.Height,LauncherSkin.Height(normalMinimum.Height));}
@@ -727,7 +728,7 @@ class Launcher : Form {
     }
     void StartBmax(Preset p,string[] inputs){
         if(String.IsNullOrWhiteSpace(config.BmaxQueue)){ConfigureBmax();return;}
-        if(inputs.Any(f=>!File.Exists(f)||!Matches(p,f))){MessageBox.Show(this,"MP3ファイルのみ選択してください。");return;}
+        if(inputs.Any(f=>!File.Exists(f)||!Matches(p,f))){MessageBox.Show(this,"MP3/M4A/WAVファイルを選択してください。");return;}
         EnqueueJob(p,inputs,null,config.BmaxQueue);
     }
     async void RunQueuedJob(LauncherJob state){
