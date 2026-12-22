@@ -447,10 +447,13 @@ internal static class BmaxClient {
                     string status="完了 "+done+"/"+items.Count+" / 実行 "+running+" / 失敗 "+failed+" / 停止 "+canceled;
                     if(DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45))status+=" / BMAX未接続（Edge拡張機能を確認）";
                     if(cancelSent)status+=" / 停止要求済";
+                    string edgeStatus="";
+                    try{string stateFile=Path.Combine(queue,"edge-status.txt");if(File.Exists(stateFile)&&DateTime.UtcNow-File.GetLastWriteTimeUtc(stateFile)<TimeSpan.FromSeconds(45)){string info=File.ReadAllText(stateFile,Utf8);if(info.StartsWith("既存BeatSage")||info.StartsWith("要確認:"))edgeStatus=info;}}catch(IOException){}catch(UnauthorizedAccessException){}
+                    if(edgeStatus.Length>0)status+=" / "+edgeStatus;
                     job.Status=status;
                     bool disconnected=DateTime.UtcNow-heartbeat>TimeSpan.FromSeconds(45);
-                    var phase=disconnected||cancelSent?WorkPhase.Attention:failed>0?WorkPhase.Error:retry?WorkPhase.Attention:running==0&&done+failed+canceled<items.Count?WorkPhase.Waiting:WorkPhase.Working;
-                    job.Progress=new WorkProgress(phase,done,items.Count,disconnected?"BMAX未接続":cancelSent?"停止要求":failed>0?"失敗 "+failed:retry?"再試行中":running==0?"処理待ち":"生成中");
+                    var phase=disconnected||cancelSent||edgeStatus.StartsWith("要確認:")?WorkPhase.Attention:failed>0?WorkPhase.Error:retry?WorkPhase.Attention:(edgeStatus.Length>0||running==0&&done+failed+canceled<items.Count)?WorkPhase.Waiting:WorkPhase.Working;
+                    job.Progress=new WorkProgress(phase,done,items.Count,disconnected?"BMAX未接続":cancelSent?"停止要求":failed>0?"失敗 "+failed:edgeStatus.Length>0?edgeStatus:retry?"再試行中":running==0?"処理待ち":"生成中");
                     if(status!=last){log(status);last=status;}
                     lastContact=DateTime.UtcNow;
                     if(done+failed+canceled==items.Count){

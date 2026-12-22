@@ -233,6 +233,11 @@ async function tick(){
       if(s.phase==="submitted"){await observe(b,s);continue;}
       if(s.phase!=="complete"||!r.missing.includes(s.tab))continue;
       const age=Date.now()/1000-s.completed;
+      const restored=await page(s.tab,inspect,[b.filename]);
+      if(!restored.download&& !restored.modal && age>=60){
+        await state(b,s,"lost",{note:"完了リンク消失・未確認分だけ再試行"});
+        continue;
+      }
       if(!s.clicked){
         // Native auto-save gets the first opportunity. One normal retry click.
         await state(b,s,"clicked",{note:"未保存ZIP・完了リンクをクリック"});

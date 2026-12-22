@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BMAX BeatSage 8画面",
-  "version": "1.5.0",
+  "version": "1.5.15",
   "description": "BATLauncherから受け取ったMP3を既存BeatSage 8画面で生成・検証します。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmbWFI6FiOq1Uv/zxNIexDpiwVCl5T7Jb9xsxVHGjs3EF+DchC7SKbijZUl+3ECr8Mb7Q/HaNh3n2AQuq50GBYoIcaf7kcx4+TLW910raIi1WTDsQtfvwj72bN2QUQsyMis0jgeCQSWD2w2/Xps93GAyPZdQ8p7PfXxtudcWYjNLKevNDSP+kQgWEZXCZXh+/hwmYXg106XqGt+Lze+HbyClWs4qREgrRJw+avtTIG2nQdNxsIJbEDTjr9YCmgFZrNKYbSvAGtuMCl92DdWXuFLiSCTijnilSzAXWTYYVlbLLxP0hWfSqM++Dt3GUQNWlNs6qOf/R1jOb0TNg1dfvOwIDAQAB",
   "permissions": [

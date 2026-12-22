@@ -84,13 +84,11 @@ class Host:
                 batch=json.loads(journal.read_text(encoding="utf-8"))
                 if batch["version"]!=VERSION:
                     raise ValueError("旧版拡張機能の処理記録。中断結果を確認してください")
-                if set(tabs)!=set(s["tab"] for s in batch["slots"]):
-                    raise ValueError("実行途中の8画面IDが変わりました。旧ジョブを停止してから再登録してください")
             else:
-                if any((i/"claim").exists() or (i/agent.TERMINAL).exists() for i in items):
-                    raise ValueError("旧Agentの未確定ジョブがあります。停止要求後、新規ジョブを登録してください")
                 if len(tabs)!=8:
                     return None
+                if any((i/"claim").exists() or (i/agent.TERMINAL).exists() for i in items):
+                    raise ValueError("旧Agentの未確定ジョブがあります。停止要求後、新規ジョブを登録してください")
                 original=agent.audio_source(job,item)
                 batch={"version":VERSION,"job":job.name,"group":group,"filename":original.name,
                        "before":sorted(agent.native_baseline(self.directory)),
@@ -123,13 +121,39 @@ class Host:
         archives=agent.scan_native_archives(self.directory,set(self.batch["before"]),titles,self.cache)
         return agent.match_native_archives(slots,archives),titles
 
+    def rebind(self,tabs,matches):
+        # Browser tab IDs are session-local. Keep surviving tabs, and never
+        # discard a completed ZIP whose recorded Blob digest still matches.
+        old={s["tab"] for s in self.batch["slots"]}
+        new=iter(sorted(set(tabs)-old))
+        if any(s["tab"] not in tabs and i not in matches and (i/agent.TERMINAL).exists()
+               for s,i in zip(self.batch["slots"],self.items)):
+            raise ValueError("確定済み結果のZIPが見つかりません。既存書庫を確認してください")
+        changes=[]
+        for s,i in zip(self.batch["slots"],self.items):
+            if s["tab"] in tabs:
+                continue
+            tab=next(new)
+            if i not in matches:
+                attempts=s["attempts"]
+                item=s["item"]
+                s.clear()
+                s.update(tab=tab,item=item,phase="new",attempts=attempts,fresh=True,
+                         name="",sha="",title="",clicked=0)
+                changes.append((i,"Edge再接続: 未確認分だけ再試行（既存ZIP保持）"))
+            else:
+                s["tab"]=tab
+                changes.append((i,"Edge再接続: 検証済みZIP保持"))
+        self.save()
+        for i,note in changes:
+            agent.report(i,note)
+
     def poll(self,tabs):
         tabs=sorted(set(t for t in tabs if isinstance(t,int) and not isinstance(t,bool) and t>=0))
         if self.batch is None:
-            if len(tabs)!=8:
-                return {"status":"既存BeatSage 8画面待ち: "+str(len(tabs))}
+            # Even zero tabs must be able to process a pending cancellation.
             if self.pending(tabs) is None:
-                return {"status":"待機中"}
+                return {"status":"既存BeatSage 8画面待ち: "+str(len(tabs)) if len(tabs)!=8 else "待機中"}
         job=self.items[0].parent
         if (job/"cancel").exists():
             for i in self.items:
@@ -137,8 +161,6 @@ class Host:
                     agent.atomic_text(i/agent.TERMINAL,"CANCELED\nユーザー停止・書庫保持")
             self.reset()
             return {"status":"停止済み"}
-        if set(tabs)!=set(s["tab"] for s in self.batch["slots"]):
-            return {"status":"元の8画面待ち・画面を再作成しません"}
         matches,_=self.match()
         # Verify all slots first; retain the journal during interrupted extraction.
         if len(matches)==8:
@@ -152,6 +174,10 @@ class Host:
             shutil.rmtree(self.path.parent,ignore_errors=True)
             self.reset()
             return {"status":"8 ZIP・8フォルダ・32ファイル 検証完了"}
+        if len(tabs)!=8:
+            return {"status":"既存BeatSage 8画面待ち: "+str(len(tabs))}
+        if set(tabs)!=set(s["tab"] for s in self.batch["slots"]):
+            self.rebind(tabs,matches)
         now=time.time()
         missing=[]
         for s,i in zip(self.batch["slots"],self.items):
@@ -171,7 +197,7 @@ class Host:
     def state(self,msg):
         s,i=self.slot(msg)
         phase=msg.get("phase")
-        if phase not in ("new","submitted","complete","note","clicked"):
+        if phase not in ("new","submitted","complete","note","clicked","lost"):
             raise ValueError("invalid phase")
         if s["phase"]=="complete" and phase in ("new","submitted"):
             raise ValueError("完成画面の再生成を拒否")
@@ -188,6 +214,18 @@ class Host:
                 s.update(phase=phase,name=name,sha=sha,completed=time.time())
         elif phase=="clicked":
             s.update(clicked=s["clicked"]+1,click_time=time.time())
+        elif phase=="lost":
+            if s["phase"]!="complete":
+                raise ValueError("完了リンク消失の対象外")
+            matches,_=self.match()
+            if i in matches:
+                return {}
+            if (i/agent.TERMINAL).exists():
+                raise ValueError("確定済み結果のZIPを確認してください")
+            # The browser restored a fresh document, but the original Blob
+            # has vanished. Retry only this unverified slot.
+            s.update(phase="new",fresh=True,name="",sha="",title="",clicked=0)
+            s.pop("completed",None);s.pop("click_time",None)
         self.save()
         agent.report(i,str(msg.get("note",phase))[:800])
         return {}
@@ -233,7 +271,10 @@ class Host:
     def handle(self,msg):
         self.beat()
         op=msg.get("op")
-        if op=="poll": return self.poll(msg.get("tabs",[]))
+        if op=="poll":
+            result=self.poll(msg.get("tabs",[]))
+            agent.atomic_text(self.queue/"edge-status.txt",result["status"])
+            return result
         if op=="state": return self.state(msg)
         if op=="recover": return self.recover(msg)
         raise ValueError("未対応コマンド")
@@ -260,6 +301,8 @@ def main():
                     result=host.handle(msg)
                     write_message(out,{"id":msg.get("id"),"result":result})
                 except Exception as exc:
+                    try: agent.atomic_text(queue/"edge-status.txt","要確認: "+str(exc)[:500])
+                    except OSError: pass
                     write_message(out,{"id":msg.get("id"),"error":str(exc)[:1000]})
 
 if __name__=="__main__": main()
