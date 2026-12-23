@@ -209,8 +209,10 @@ exit 0
         int expected=IntPtr.Size==8?40:28;
         Check(System.Runtime.InteropServices.Marshal.SizeOf(typeof(VrInput.Input))==expected,"VR native INPUT structure size");
         var events=VrInput.TextEvents("A_日");Check(events.Length==6&&events[0].data.key.scan==65&&events[1].data.key.flags==6&&events[4].data.key.scan=='日',"VR Unicode text events");
-        string path=Path.Combine(root,"vr","keyboard.xml");var settings=VrKeyboardSettings.Defaults();settings.Gap=444;settings.Mirror=true;settings.Phrases.Add("試験");settings.Skins.Add(new VrSkin{Name="test"});settings.SelectedSkin=1;settings.Skins[1].Vowels.KeyOpacity=30;settings.Save(path);
+        string path=Path.Combine(root,"vr","keyboard.xml");var settings=VrKeyboardSettings.Defaults();settings.Gap=444;settings.Mirror=true;settings.Phrases.Add("試験");settings.ClickSound=false;settings.SoundPath="click.m4a";settings.Anchor=1;settings.Hotkeys.Add(new VrHotkey{Name="操作",Ctrl=true,Shift=true,Alt=true,Key=65});settings.Skins.Add(new VrSkin{Name="test"});settings.SelectedSkin=1;settings.Skins[1].Vowels.KeyOpacity=30;settings.Save(path);
         settings=VrKeyboardSettings.Load(path);Check(settings.Gap==444&&settings.Mirror&&settings.SelectedSkin==1&&settings.Skins[1].Vowels.KeyOpacity==30&&settings.Phrases.Contains("試験"),"VR keyboard settings round-trip");
+        Check(!settings.ClickSound&&settings.SoundPath=="click.m4a"&&settings.Anchor==1&&settings.Hotkeys.Count==1&&settings.Hotkeys[0].Valid&&settings.Hotkeys[0].Modifiers().State.SequenceEqual(new[]{1,1,1,0}),"VR sound, anchor and hotkey persistence");
+        Check(!new VrHotkey{Name="bad",Key=17}.Valid,"No modifier-only hotkey");
         settings.Gap=200;settings.Save(path);Check(VrKeyboardSettings.Load(path).Gap==200,"VR keyboard settings overwrite");
         using(var keyboard=new VrKeyboard(Path.Combine(root,"vrui")))
         using(var panel=new VrPanel(keyboard)){
@@ -223,9 +225,15 @@ exit 0
             Check(panel.KeyBounds("↑").Top<panel.KeyBounds("↓").Top&&panel.KeyBounds("←").Left<panel.KeyBounds("↓").Left,"Inverted T navigation");
             Check(panel.KeyBounds("Space").Width>panel.KeyBounds("Q").Width*3,"Wide spacebar");
             int fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),110,false);panel.Build(fitted);Check(panel.Width<=1280&&panel.Height<=720,"Fits display");
-            keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;panel.Build(45);Check(panel.KeyLabels.Contains("test7")&&panel.KeyBounds("test7").Top>panel.KeyBounds("Space").Bottom,"Phrase panel below keyboard");
+            keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;panel.Build(45);Check(panel.KeyLabels.Contains("test7")&&panel.KeyBounds("test7").Bottom<panel.KeyBounds("Space").Top,"Phrase panel above keyboard");
+            keyboard.S.Hotkeys.Add(new VrHotkey{Name="コピー",Ctrl=true,Key=67});panel.Build(45);
+            Check(panel.KeyBounds("コピー").Bottom<panel.KeyBounds("Q").Top&&panel.KeyLabels.Contains("中央・上")&&panel.KeyLabels.Contains("中央・中段")&&panel.KeyLabels.Contains("中央・下"),"Hotkey row and instant move buttons");
+            fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),110,true,true);panel.Build(fitted);Check(panel.Height<=720&&panel.Width<=1280,"Both button panels fit");
             using(var bitmap=new System.Drawing.Bitmap(panel.Width,panel.Height))panel.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,panel.Width,panel.Height));
         }
+        var windowSettings=new Settings{Width=580,Height=950,CompactWidth=440,CompactHeight=130,ExplorerWidth=880,ExplorerHover=true};
+        var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+        using(var stream=new MemoryStream()){serializer.Serialize(stream,windowSettings);stream.Position=0;var saved=(Settings)serializer.Deserialize(stream);Check(saved.Width==580&&saved.Height==950&&saved.CompactWidth==440&&saved.CompactHeight==130&&saved.ExplorerWidth==880&&saved.ExplorerHover,"Window sizes and explorer hover persisted");}
         Console.WriteLine("VR keyboard modifiers, native input format and settings: PASS");
     }
     static void Check(bool value,string name){if(!value)throw new Exception(name);}

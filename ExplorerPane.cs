@@ -358,8 +358,8 @@ internal sealed class ExplorerPane:UserControl {
         folders[current]=state;
         tab.CurrentFolder=current;tab.SelectedPaths=state.Selected;tab.TopPath=state.Top??"";tab.TopIndex=state.Index;
     }
-    internal void SaveCurrentView(){
-        persistTimer.Stop();if(!applyingTab&&!loading)LocationTab.RememberName(current!=""?current:Destination(),search.Text);RememberView();save();
+    internal void SaveCurrentView(bool persist=true){
+        persistTimer.Stop();if(!applyingTab&&!loading)LocationTab.RememberName(current!=""?current:Destination(),search.Text);RememberView();if(persist)save();
     }
     void ScheduleSave(){if(applyingTab)return;persistTimer.Stop();persistTimer.Start();}
     void UpdateHeaders(){

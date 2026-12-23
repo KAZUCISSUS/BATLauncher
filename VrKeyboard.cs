@@ -24,11 +24,23 @@ public class VrSkin {
     public string Name="標準";
     public VrSkinSide Vowels=new VrSkinSide(), Consonants=new VrSkinSide();
 }
+public class VrHotkey {
+    public string Name="";
+    public bool Ctrl,Shift,Alt;
+    public int Key=65;
+    internal static readonly int[] Allowed=Enumerable.Range(65,26).Concat(Enumerable.Range(48,10)).Concat(Enumerable.Range(112,24)).Concat(Enumerable.Range(96,16)).Concat(new[]{8,9,13,19,20,27,32,33,34,35,36,37,38,39,40,44,45,46,144,145,186,187,188,189,190,191,192,219,220,221,222,226}).ToArray();
+    internal bool Valid{get{return !String.IsNullOrWhiteSpace(Name)&&Allowed.Contains(Key);}}
+    internal VrModifiers Modifiers(){var m=new VrModifiers();m.State[0]=Shift?1:0;m.State[1]=Ctrl?1:0;m.State[2]=Alt?1:0;return m;}
+}
 public class VrKeyboardSettings {
     public int X=int.MinValue,Y=int.MinValue,Gap=280,KeySize=54,SelectedSkin=0;
     public bool Mirror=false, ShowNumpad=false, ShowPhrases=false;
     public List<VrSkin> Skins=new List<VrSkin>();
     public List<string> Phrases=new List<string>();
+    public List<VrHotkey> Hotkeys=new List<VrHotkey>();
+    public bool ClickSound=true;
+    public string SoundPath="";
+    public int Anchor=-1; // free drag position, 0 top, 1 middle, 2 bottom
     public static VrKeyboardSettings Defaults(){
         var s=new VrKeyboardSettings();s.Skins.Add(new VrSkin());s.Phrases.AddRange(new[]{"FOUR SEASONS","DARK TANGO","Dark Gothic TANGO","HLD"});return s;
     }
@@ -99,52 +111,106 @@ internal sealed class VrKeyboard:IDisposable {
     internal VrKeyboardSettings S;
     internal readonly VrModifiers Mods=new VrModifiers();
     VrPanel panel;
+    readonly VrClickSound clickSound=new VrClickSound();
+    internal int HotkeyPage;
     internal bool PhrasePanel;
     internal int PhrasePage;
     internal string Status="";
-    internal VrKeyboard(string configDir){path=Path.Combine(configDir,"vr-keyboard.xml");S=VrKeyboardSettings.Load(path);PhrasePanel=S.ShowPhrases;}
+    internal VrKeyboard(string configDir){path=Path.Combine(configDir,"vr-keyboard.xml");S=VrKeyboardSettings.Load(path);PhrasePanel=S.ShowPhrases;clickSound.Prepare(S.SoundPath);}
     internal void Toggle(){if(panel!=null&&panel.Visible)Hide();else{if(panel==null)panel=new VrPanel(this);Status="入力先をクリックしてから入力";RefreshLayout();panel.Show();}}
     internal void Hide(){if(panel!=null)panel.Hide();Mods.Clear();Save();}
     void Save(){try{S.Save(path);}catch(Exception e){Status="設定保存失敗: "+e.Message;RefreshSkin();}}
-    internal void RefreshSkin(){if(panel!=null)panel.Invalidate();}
+    internal void RefreshSkin(){if(panel!=null)panel.ResetSurfaces();}
+    internal void PlayClick(){if(S.ClickSound)clickSound.Play(S.SoundPath);}
+    internal void SendHotkey(VrHotkey hotkey){
+        IntPtr target=VrInput.GetForegroundWindow();if(panel==null||target==panel.Handle||!hotkey.Valid)return;
+        bool ok=VrInput.Send(target,hotkey.Key,null,hotkey.Modifiers(),false);
+        Mods.Consume();Status=ok?"":"ホットキーを送信できません";panel.InvalidateInput();
+    }
+    internal void PageHotkeys(int delta){int n=Math.Max(1,(S.Hotkeys.Count+5)/6);HotkeyPage=(HotkeyPage+delta+n)%n;RefreshLayout();}
     internal void Send(VrKey key){
         IntPtr target=VrInput.GetForegroundWindow();
         if(panel==null||target==panel.Handle)return;
         bool ok=VrInput.Send(target,key.Vk,key.Literal,Mods,false,key.PadEnter);
-        Mods.Consume();Status=ok?"":"入力できません（入力先・管理者権限を確認）";RefreshSkin();
+        Mods.Consume();Status=ok?"":"入力できません（入力先・管理者権限を確認）";panel.InvalidateInput();
     }
     internal void Insert(string value){
         IntPtr target=VrInput.GetForegroundWindow();if(panel==null||target==panel.Handle)return;
-        bool ok=VrInput.Send(target,0,value,Mods,true);Mods.Consume();Status=ok?"":"定型文を入力できません";RefreshSkin();
+        bool ok=VrInput.Send(target,0,value,Mods,true);Mods.Consume();Status=ok?"":"定型文を入力できません";panel.InvalidateInput();
     }
     internal void ChangeSize(int delta){S.KeySize=Math.Max(36,Math.Min(110,S.KeySize+delta));RefreshLayout();Save();}
     internal void TogglePhrases(){PhrasePanel=!PhrasePanel;S.ShowPhrases=PhrasePanel;PhrasePage=0;RefreshLayout();Save();}
     internal void PagePhrases(int delta){int n=Math.Max(1,(S.Phrases.Count+5)/6);PhrasePage=(PhrasePage+delta+n)%n;RefreshLayout();}
     Rectangle Area(){return S.X==int.MinValue?Screen.FromPoint(Cursor.Position).WorkingArea:Screen.FromPoint(new Point(S.X,S.Y)).WorkingArea;}
-    internal static int FitUnit(Size area,int size,bool phrases){
+    internal static int FitUnit(Size area,int size,bool phrases,bool hotkeys=false){
         int n=Math.Min(Math.Max(36,Math.Min(110,size)),(area.Width-16)/23);
-        return Math.Max(12,Math.Min(n,(area.Height-70)/(phrases?11:8)));
+        return Math.Max(12,Math.Min(n,(area.Height-70)/(8+(phrases?3:0)+(hotkeys?3:0))));
     }
     internal void RefreshLayout(){
-        if(panel==null)return;Rectangle a=Area();panel.Build(FitUnit(a.Size,S.KeySize,PhrasePanel));
-        if(S.X==int.MinValue){S.X=a.Left+(a.Width-panel.Width)/2;S.Y=a.Bottom-panel.Height-12;}Position(true);
+        if(panel==null)return;Rectangle a=Area();panel.Build(FitUnit(a.Size,S.KeySize,PhrasePanel,S.Hotkeys.Count>0));
+        if(S.X==int.MinValue){S.X=a.Left+(a.Width-panel.Width)/2;S.Y=a.Bottom-panel.Height-12;S.Anchor=2;}Position(true);
     }
     void Position(bool clamp){
         if(panel==null)return;
-        if(clamp){Rectangle a=Area();S.X=Math.Max(a.Left,Math.Min(a.Right-panel.Width,S.X));S.Y=Math.Max(a.Top,Math.Min(a.Bottom-panel.Height,S.Y));}
-        panel.Location=new Point(S.X,S.Y);
+        Rectangle a=Area();int x=S.X,y=S.Y;
+        if(S.Anchor>=0&&S.Anchor<=2){x=a.Left+(a.Width-panel.Width)/2;y=a.Top+(a.Height-panel.Height)*S.Anchor/2;}
+        if(clamp){x=Math.Max(a.Left,Math.Min(a.Right-panel.Width,x));y=Math.Max(a.Top,Math.Min(a.Bottom-panel.Height,y));}
+        panel.Location=new Point(x,y);
     }
-    internal void Drag(int dx,int dy){S.X+=dx;S.Y+=dy;Position(false);}
-    internal void DragDone(){Position(true);Save();}
+    internal void Jump(int anchor){S.Anchor=anchor;S.X=panel.Left;S.Y=panel.Top;Position(true);S.X=panel.Left;S.Y=panel.Top;Save();}
+    internal void Drag(int dx,int dy){S.Anchor=-1;S.X=panel.Left+dx;S.Y=panel.Top+dy;Position(false);}
+    internal void DragDone(){Position(true);S.X=panel.Left;S.Y=panel.Top;Save();}
     internal void Configure(){
-        using(var d=new VrKeyboardDialog(S)){if(d.ShowDialog()==DialogResult.OK){S.KeySize=d.KeySize;S.Phrases=d.Phrases;PhrasePage=0;RefreshLayout();Save();}}
+        using(var d=new VrKeyboardDialog(S)){if(d.ShowDialog()==DialogResult.OK){S.KeySize=d.KeySize;S.Phrases=d.Phrases;S.Hotkeys=d.Hotkeys;S.ClickSound=d.ClickSound;S.SoundPath=d.SoundPath;clickSound.Prepare(S.SoundPath);PhrasePage=0;HotkeyPage=0;RefreshLayout();Save();}}
         Status="入力先を再選択";RefreshSkin();
     }
-    public void Dispose(){Save();Mods.Clear();if(panel!=null)panel.Dispose();}
+    public void Dispose(){Save();Mods.Clear();clickSound.Dispose();if(panel!=null)panel.Dispose();}
+}
+internal sealed class VrClickSound:IDisposable {
+    System.Media.SoundPlayer standard;
+    MemoryStream wave;
+    System.Windows.Media.MediaPlayer custom;
+    string source="";
+    bool ready, pending, failed;
+    internal void Prepare(string path){
+        path=path??"";if(path==source&&(custom!=null||path==""))return;
+        if(custom!=null){custom.Close();custom=null;}source=path;ready=false;pending=false;failed=false;
+        if(path==""||!File.Exists(path))return;
+        try{custom=new System.Windows.Media.MediaPlayer();custom.Volume=.6;
+            custom.MediaOpened+=delegate{ready=true;if(pending){pending=false;custom.Position=TimeSpan.Zero;custom.Play();}};
+            custom.MediaFailed+=delegate{ready=false;failed=true;pending=false;};
+            custom.Open(new Uri(Path.GetFullPath(path)));
+        }catch{ready=false;failed=true;}
+    }
+    internal void Play(string path){
+        try{
+            Prepare(path);
+            if(custom!=null&&!failed){if(ready){custom.Position=TimeSpan.Zero;custom.Play();}else pending=true;return;}
+            if(standard==null){
+                // Original short synthetic click, no external assets or VD dependencies.
+                wave=new MemoryStream();using(var w=new BinaryWriter(wave,System.Text.Encoding.ASCII,true)){
+                    int count=1000;w.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));w.Write(36+count*2);w.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));w.Write(16);w.Write((short)1);w.Write((short)1);w.Write(22050);w.Write(44100);w.Write((short)2);w.Write((short)16);w.Write(System.Text.Encoding.ASCII.GetBytes("data"));w.Write(count*2);
+                    for(int i=0;i<count;i++)w.Write((short)(9000*Math.Exp(-i/135.0)*(Math.Sin(i*.58)+.35*Math.Sin(i*1.17))));
+                }wave.Position=0;standard=new System.Media.SoundPlayer(wave);standard.Load();
+            }
+            standard.Play();
+        }catch{}
+    }
+    public void Dispose(){if(custom!=null)custom.Close();if(standard!=null){standard.Stop();standard.Dispose();}if(wave!=null)wave.Dispose();}
 }
 internal sealed class VrPanel:Form {
     readonly VrKeyboard owner;readonly List<VrKey> keys=new List<VrKey>();
     int unit;Point dragStart;bool dragging;
+    float keyOffset;
+    readonly Dictionary<string,Bitmap> surfaces=new Dictionary<string,Bitmap>();
+    VrKey hover;
+    internal void InvalidateInput(){
+        foreach(var key in keys)if(key.Modifier>=0)Invalidate(key.Bounds);
+        Invalidate(new Rectangle(8+(int)(18.65f*unit),30+(int)(keyOffset*unit),Math.Max(1,4*unit),unit));
+        Invalidate(new Rectangle(0,Height-28,Width,28));
+    }
+    internal void ResetSurfaces(){foreach(var b in surfaces.Values)b.Dispose();surfaces.Clear();Invalidate();}
+    protected override void Dispose(bool disposing){if(disposing){foreach(var b in surfaces.Values)b.Dispose();surfaces.Clear();}base.Dispose(disposing);}
     VrKey down,lastModifier;int lastTick;
     internal VrPanel(VrKeyboard o){
         owner=o;Text="VR Keyboard";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
@@ -162,14 +228,27 @@ internal sealed class VrPanel:Form {
     internal Rectangle KeyBounds(string label){return keys.First(x=>x.Label==label).Bounds;}
     internal bool NonActivating{get{return ShowWithoutActivation&&(CreateParams.ExStyle&0x08000000)!=0;}}
     void Key(float x,float y,float w,float h,VrKey k,bool pad=false){
-        int l=8+(int)Math.Round(x*unit),t=30+(int)Math.Round(y*unit),r=8+(int)Math.Round((x+w)*unit),b=30+(int)Math.Round((y+h)*unit);
+        int l=8+(int)Math.Round(x*unit),t=30+(int)Math.Round((y+keyOffset)*unit),r=8+(int)Math.Round((x+w)*unit),b=30+(int)Math.Round((y+h+keyOffset)*unit);
         int gap=Math.Max(2,unit/13);k.Bounds=new Rectangle(l+gap/2,t+gap/2,Math.Max(1,r-l-gap),Math.Max(1,b-t-gap));k.IsPad=pad;keys.Add(k);
     }
     void Row(float y,VrKey[] row,float[] widths){float x=0;for(int i=0;i<row.Length;i++){Key(x,y,widths[i],1,row[i]);x+=widths[i];}}
     static VrKey[] Letters(string s){return s.Select(c=>K(c.ToString(),c)).ToArray();}
     static float[] Widths(int middle,float start,float end){return new[]{start}.Concat(Enumerable.Repeat(1f,middle)).Concat(new[]{end}).ToArray();}
     internal void Build(int u){
-        unit=u;keys.Clear();
+        unit=u;keys.Clear();hover=down=lastModifier=null;keyOffset=0;ResetSurfaces();
+        // Phrases and customizable hotkeys live above the physical key block.
+        if(owner.PhrasePanel){
+            var phrases=owner.S.Phrases.Skip(owner.PhrasePage*6).Take(6).ToArray();
+            for(int i=0;i<phrases.Length;i++){string value=phrases[i];Key((i%3)*7.55f,i/3,7.55f,1,A(value,()=>owner.Insert(value)));}
+            keyOffset=2;
+            if(owner.S.Phrases.Count>6){Key(0,0,3,.7f,A("前へ",()=>owner.PagePhrases(-1)));Key(3.1f,0,3,.7f,A("次へ",()=>owner.PagePhrases(1)));keyOffset+=.75f;}
+        }
+        if(owner.S.Hotkeys.Count>0){
+            var hotkeys=owner.S.Hotkeys.Skip(owner.HotkeyPage*6).Take(6).ToArray();
+            for(int i=0;i<hotkeys.Length;i++){var hotkey=hotkeys[i];Key((i%3)*7.55f,i/3,7.55f,1,A(hotkey.Name,()=>owner.SendHotkey(hotkey)));}
+            keyOffset+=2;
+            if(owner.S.Hotkeys.Count>6){Key(0,0,3,.7f,A("前のHK",()=>owner.PageHotkeys(-1)));Key(3.1f,0,3,.7f,A("次のHK",()=>owner.PageHotkeys(1)));keyOffset+=.75f;}
+        }
         // Full-size JIS, standard main block, 3-column navigation block and 4-column keypad.
         Key(0,0,1,.8f,K("Esc",27));
         for(int i=0;i<12;i++)Key(2+i+(i/4)*.5f,0,1,.8f,K("F"+(i+1),112+i));
@@ -192,60 +271,96 @@ internal sealed class VrPanel:Form {
         // Preserve the curated literal symbols rather than depending on the OS layout.
         var symbols="()[]-+_:;".Select(c=>L(c.ToString())).ToArray();for(int i=0;i<symbols.Length;i++)Key(i*1.15f,6.12f,1.15f,.85f,symbols[i]);
         Key(10.5f,6.12f,2.4f,.85f,A("定型文",owner.TogglePhrases));Key(13,6.12f,2.2f,.85f,A("キー−",()=>owner.ChangeSize(-5)));Key(15.25f,6.12f,2.2f,.85f,A("キー＋",()=>owner.ChangeSize(5)));Key(17.5f,6.12f,2.5f,.85f,A("設定",owner.Configure));Key(20.05f,6.12f,2.6f,.85f,A("閉じる",owner.Hide));
-        float h=7.1f;
-        if(owner.PhrasePanel){
-            var phrases=owner.S.Phrases.Skip(owner.PhrasePage*6).Take(6).ToArray();
-            for(int i=0;i<phrases.Length;i++){string value=phrases[i];Key((i%3)*7.55f,h+i/3,7.55f,1,A(value,()=>owner.Insert(value)));}
-            h+=2;
-            if(owner.S.Phrases.Count>6){Key(0,h,3,0.7f,A("前へ",()=>owner.PagePhrases(-1)));Key(3.1f,h,3,0.7f,A("次へ",()=>owner.PagePhrases(1)));h+=.75f;}
-        }
+        Key(0,7.05f,3.5f,.72f,A("中央・上",()=>owner.Jump(0)));
+        Key(3.6f,7.05f,3.5f,.72f,A("中央・中段",()=>owner.Jump(1)));
+        Key(7.2f,7.05f,3.5f,.72f,A("中央・下",()=>owner.Jump(2)));
+        float h=7.9f+keyOffset;
         ClientSize=new Size((int)Math.Ceiling(22.65f*u)+16,(int)Math.Ceiling(h*u)+58);Invalidate();
     }
     protected override void OnPaint(PaintEventArgs e){
-        var g=e.Graphics;var p=LauncherSkin.Palette;var a=LauncherSkin.Current;g.Clear(p.Background);g.SmoothingMode=SmoothingMode.AntiAlias;
+        var g=e.Graphics;var p=LauncherSkin.Palette;var a=LauncherSkin.Current;using(var bg=new SolidBrush(p.Background))g.FillRectangle(bg,e.ClipRectangle);g.SmoothingMode=SmoothingMode.AntiAlias;
         using(var titleFont=new Font(Font.FontFamily,12,FontStyle.Bold,GraphicsUnit.Pixel))
         using(var keyFont=new Font(LauncherSkin.FontFor(10,FontStyle.Regular).FontFamily,Math.Max(10,unit*.32f),FontStyle.Regular,GraphicsUnit.Pixel))
         using(var smallFont=new Font(keyFont.FontFamily,Math.Max(8,unit*.23f),FontStyle.Regular,GraphicsUnit.Pixel)){
             TextRenderer.DrawText(g,"VR キーボード  /  JIS　（ドラッグで移動）",titleFont,new Rectangle(8,0,Width-16,28),p.Text,TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-            var surfaces=new Dictionary<string,Bitmap>();
-            try{foreach(var k in keys){
+            foreach(var k in keys){
+                if(!e.ClipRectangle.IntersectsWith(k.Bounds))continue;
                 int state=k.Modifier<0?0:owner.Mods.State[k.Modifier];Color fill=state>0?p.Accent:p.Panel;
-                if(k==down)fill=LauncherSkin.Mix(fill,Color.Black,.2f);
+                if(k==hover)fill=LauncherSkin.Mix(p.Accent,Color.FromArgb(10,30,70),.45f);
+                if(k==down)fill=LauncherSkin.Mix(fill,Color.Black,.28f);
                 var r=k.Bounds;string id=r.Width+"x"+r.Height+":"+fill.ToArgb();Bitmap surface;
                 if(!surfaces.TryGetValue(id,out surface)){surface=new Bitmap(r.Width,r.Height);surfaces.Add(id,surface);using(var sg=Graphics.FromImage(surface))SkinButton.PaintSurface(sg,new Rectangle(0,0,r.Width,r.Height),fill,a,false,false,true,p.Background);}
                 g.DrawImageUnscaled(surface,r.Location);
                 TextRenderer.DrawText(g,k.Label+(state==2?" ●":state==1?" ↑":""),k.Label.Length>3?smallFont:keyFont,r,LauncherSkin.Ink(fill,p.Text),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
-            }}finally{foreach(var surface in surfaces.Values)surface.Dispose();}
+            }
             string[] indicator={"Num","Caps","Scroll"};Keys[] locks={Keys.NumLock,Keys.CapsLock,Keys.Scroll};
             for(int i=0;i<3;i++){
-                int x=8+(int)((18.7+i*1.25)*unit),y=33,diam=Math.Max(4,unit/8);bool on=Control.IsKeyLocked(locks[i]);
+                int x=8+(int)((18.7+i*1.25)*unit),y=33+(int)Math.Round(keyOffset*unit),diam=Math.Max(4,unit/8);bool on=Control.IsKeyLocked(locks[i]);
                 using(var b=new SolidBrush(on?p.Green:p.Muted))g.FillEllipse(b,x,y,diam,diam);
                 TextRenderer.DrawText(g,indicator[i],smallFont,new Rectangle(x,y+diam,(int)(unit*1.2),Math.Max(10,unit/2)),p.Text,TextFormatFlags.NoPrefix);
             }
             TextRenderer.DrawText(g,owner.Status,smallFont,new Rectangle(8,Height-27,Width-16,24),p.Text,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
         }
     }
-    protected override void OnMouseDown(MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;if(e.Y<28){dragging=true;dragStart=Cursor.Position;Capture=true;return;}down=keys.FirstOrDefault(k=>k.Bounds.Contains(e.Location));if(down!=null){Capture=true;Invalidate();}}
-    protected override void OnMouseMove(MouseEventArgs e){if(dragging){Point p=Cursor.Position;owner.Drag(p.X-dragStart.X,p.Y-dragStart.Y);dragStart=p;}}
+    protected override void OnMouseDown(MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;if(e.Y<28){dragging=true;dragStart=Cursor.Position;Capture=true;return;}down=keys.FirstOrDefault(k=>k.Bounds.Contains(e.Location));if(down!=null){Capture=true;Invalidate(down.Bounds);}}
+    protected override void OnMouseMove(MouseEventArgs e){if(dragging){Point p=Cursor.Position;owner.Drag(p.X-dragStart.X,p.Y-dragStart.Y);dragStart=p;return;}
+        var next=keys.FirstOrDefault(k=>k.Bounds.Contains(e.Location));
+        if(next!=hover){var previous=hover;hover=next;if(previous!=null)Invalidate(previous.Bounds);if(hover!=null)Invalidate(hover.Bounds);}
+    }
+    protected override void OnMouseLeave(EventArgs e){var previous=hover;hover=null;if(previous!=null)Invalidate(previous.Bounds);base.OnMouseLeave(e);}
     protected override void OnMouseUp(MouseEventArgs e){
         if(e.Button!=MouseButtons.Left)return;if(dragging){dragging=false;Capture=false;owner.DragDone();return;}
-        var k=down;down=null;Capture=false;Invalidate();if(k==null||!k.Bounds.Contains(e.Location))return;
-        if(k.Modifier>=0){int now=Environment.TickCount;bool twice=lastModifier==k&&unchecked((uint)(now-lastTick))<=(uint)SystemInformation.DoubleClickTime;owner.Mods.Click(k.Modifier,twice);lastModifier=twice?null:k;lastTick=now;Invalidate();}
+        var k=down;down=null;Capture=false;if(k!=null)Invalidate(k.Bounds);if(k==null||!k.Bounds.Contains(e.Location))return;owner.PlayClick();
+        if(k.Modifier>=0){int now=Environment.TickCount;bool twice=lastModifier==k&&unchecked((uint)(now-lastTick))<=(uint)SystemInformation.DoubleClickTime;owner.Mods.Click(k.Modifier,twice);lastModifier=twice?null:k;lastTick=now;InvalidateInput();}
         else{lastModifier=null;if(k.Action!=null)k.Action();else owner.Send(k);}
     }
 }
 internal sealed class VrKeyboardDialog:Form {
     readonly NumericUpDown size=new NumericUpDown{Minimum=36,Maximum=110,Increment=2,Dock=DockStyle.Top};
     readonly TextBox phrases=new TextBox{Multiline=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,AcceptsReturn=true};
+    readonly DataGridView hotkeys=new DataGridView{Dock=DockStyle.Fill,AllowUserToAddRows=true,AllowUserToDeleteRows=true,RowHeadersVisible=true,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill};
+    readonly CheckBox sound=new CheckBox{Text="クリック音を鳴らす",AutoSize=true};
+    readonly TextBox soundPath=new TextBox{Dock=DockStyle.Fill};
+    readonly VrClickSound preview=new VrClickSound();
     internal int KeySize{get{return (int)size.Value;}}
     internal List<string> Phrases{get{return phrases.Lines.Where(s=>!String.IsNullOrWhiteSpace(s)).Select(s=>s.Trim()).ToList();}}
+    internal bool ClickSound{get{return sound.Checked;}}
+    internal string SoundPath{get{return soundPath.Text.Trim();}}
+    internal List<VrHotkey> Hotkeys{get;private set;}
     internal VrKeyboardDialog(VrKeyboardSettings settings){
-        Text="VR キーボード設定";TopMost=true;StartPosition=FormStartPosition.CenterScreen;Size=new Size(550,440);
-        size.Value=Math.Max(36,Math.Min(110,settings.KeySize));phrases.Lines=settings.Phrases.ToArray();
+        Text="VR キーボード設定";TopMost=true;StartPosition=FormStartPosition.CenterScreen;Size=new Size(710,530);MinimumSize=new Size(540,380);
+        size.Value=Math.Max(36,Math.Min(110,settings.KeySize));phrases.Lines=settings.Phrases.ToArray();sound.Checked=settings.ClickSound;soundPath.Text=settings.SoundPath;
         var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Padding=new Padding(12)};
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,28));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,32));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,28));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,28));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,32));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,86));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         layout.Controls.Add(new Label{Text="キーサイズ (px) — スキンはLauncher本体と共通",Dock=DockStyle.Fill},0,0);layout.Controls.Add(size,0,1);
-        layout.Controls.Add(new Label{Text="定型文（1行につき1件）",Dock=DockStyle.Fill},0,2);layout.Controls.Add(phrases,0,3);
-        var bar=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};var ok=new SkinButton{Text="保存",DialogResult=DialogResult.OK,AutoSize=true};var cancel=new SkinButton{Text="キャンセル",DialogResult=DialogResult.Cancel,AutoSize=true};bar.Controls.Add(ok);bar.Controls.Add(cancel);layout.Controls.Add(bar,0,4);Controls.Add(layout);AcceptButton=ok;CancelButton=cancel;
+        var tabs=new TabControl{Dock=DockStyle.Fill};
+        var phraseTab=new TabPage("定型文（1行に1件）");phraseTab.Controls.Add(phrases);tabs.TabPages.Add(phraseTab);
+        var hkTab=new TabPage("ホットキー");var hkLayout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2};hkLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,30));hkLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        var hkBar=new FlowLayoutPanel{Dock=DockStyle.Fill};hkBar.Controls.Add(new Label{Text="名称・修飾キー・主キーを指定",AutoSize=true,Margin=new Padding(3,7,10,0)});
+        var add=new Button{Text="追加",AutoSize=true};add.Click+=delegate{hotkeys.Rows.Add("",false,false,false,65);};hkBar.Controls.Add(add);
+        var remove=new Button{Text="選択行を削除",AutoSize=true};remove.Click+=delegate{if(hotkeys.CurrentRow!=null&&!hotkeys.CurrentRow.IsNewRow)hotkeys.Rows.Remove(hotkeys.CurrentRow);};hkBar.Controls.Add(remove);
+        hotkeys.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="ボタン名称",FillWeight=200});
+        foreach(string name in new[]{"CTRL","SHIFT","ALT"})hotkeys.Columns.Add(new DataGridViewCheckBoxColumn{HeaderText=name,FillWeight=58});
+        var keyCol=new DataGridViewComboBoxColumn{HeaderText="主キー",FillWeight=110,DisplayStyle=DataGridViewComboBoxDisplayStyle.ComboBox,ValueType=typeof(int)};
+        keyCol.DataSource=VrHotkey.Allowed.Select(k=>new KeyOption{Code=k,Name=((Keys)k).ToString()}).ToList();keyCol.DisplayMember="Name";keyCol.ValueMember="Code";hotkeys.Columns.Add(keyCol);
+        foreach(var k in settings.Hotkeys.Where(k=>k.Valid))hotkeys.Rows.Add(k.Name,k.Ctrl,k.Shift,k.Alt,k.Key);
+        hkLayout.Controls.Add(hkBar,0,0);hkLayout.Controls.Add(hotkeys,0,1);hkTab.Controls.Add(hkLayout);tabs.TabPages.Add(hkTab);layout.Controls.Add(tabs,0,2);
+        var audioLayout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=4,RowCount=2};
+        audioLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));for(int i=0;i<3;i++)audioLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,72));
+        audioLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,32));audioLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,36));
+        audioLayout.Controls.Add(sound,0,0);audioLayout.SetColumnSpan(sound,4);
+        audioLayout.Controls.Add(soundPath,0,1);var browse=new Button{Text="参照",Dock=DockStyle.Fill};browse.Click+=delegate{using(var d=new OpenFileDialog{Filter="効果音 (MP3/M4A/WAV)|*.mp3;*.m4a;*.wav"})if(d.ShowDialog(this)==DialogResult.OK){soundPath.Text=d.FileName;preview.Prepare(SoundPath);}};audioLayout.Controls.Add(browse,1,1);
+        var reset=new Button{Text="標準音",Dock=DockStyle.Fill};reset.Click+=delegate{soundPath.Clear();preview.Prepare("");};audioLayout.Controls.Add(reset,2,1);
+        var play=new Button{Text="試聴",Dock=DockStyle.Fill};play.Click+=delegate{preview.Play(SoundPath);};audioLayout.Controls.Add(play,3,1);layout.Controls.Add(audioLayout,0,3);
+        var bar=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};var ok=new SkinButton{Text="保存",AutoSize=true};var cancel=new SkinButton{Text="キャンセル",DialogResult=DialogResult.Cancel,AutoSize=true};bar.Controls.Add(ok);bar.Controls.Add(cancel);layout.Controls.Add(bar,0,4);Controls.Add(layout);AcceptButton=ok;CancelButton=cancel;
+        ok.Click+=delegate{
+            hotkeys.EndEdit();var items=new List<VrHotkey>();
+            foreach(DataGridViewRow row in hotkeys.Rows){if(row.IsNewRow)continue;var k=new VrHotkey{Name=Convert.ToString(row.Cells[0].Value).Trim(),Ctrl=Object.Equals(row.Cells[1].Value,true),Shift=Object.Equals(row.Cells[2].Value,true),Alt=Object.Equals(row.Cells[3].Value,true),Key=row.Cells[4].Value is int?(int)row.Cells[4].Value:0};
+                if(!k.Valid){MessageBox.Show(this,"ホットキーの名称と主キーを指定してください。");tabs.SelectedTab=hkTab;return;}items.Add(k);}
+            if(SoundPath!=""&&(!File.Exists(SoundPath)||!new[]{".mp3",".m4a",".wav"}.Contains(Path.GetExtension(SoundPath).ToLowerInvariant()))){MessageBox.Show(this,"存在する MP3 / M4A / WAV を選択してください。");return;}
+            Hotkeys=items;DialogResult=DialogResult.OK;Close();
+        };
+        FormClosed+=delegate{preview.Dispose();};
     }
+    public class KeyOption {public int Code{get;set;}public string Name{get;set;}}
 }

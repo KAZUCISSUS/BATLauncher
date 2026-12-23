@@ -42,7 +42,8 @@ public class Settings {
     public List<RenameRule> ExplorerRenameHistory=new List<RenameRule>();
     public LauncherAppearance Appearance=new LauncherAppearance();
     public int ExplorerTab=0,ExplorerWidth=760;
-    public bool ExplorerExpanded=false;
+    public bool ExplorerExpanded=false, ExplorerHover=false;
+    public int CompactWidth=0,CompactHeight=0;
     public string ExplorerTextApp="";
     public List<MapColorPreset> MapColorPresets;
     public int MapPaletteRevision;
@@ -98,6 +99,9 @@ class Launcher : Form {
     TableLayoutPanel root, compactRoot,normalHost;
     ExplorerPane explorer;
     Button explorerFold;
+    CheckBox explorerHover;
+    readonly System.Windows.Forms.Timer explorerHoverTimer=new System.Windows.Forms.Timer{Interval=100};
+    int hoverTicks; bool hoverBlocked;
     bool explorerExpanded,explorerBusy,adjustingLayout;
     int leftWidth;
     const int Seam=36;
@@ -183,7 +187,14 @@ class Launcher : Form {
         normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,0));
         normalHost.Controls.Add(root,0,0);
         root.Margin=new Padding(0);
-        explorerFold=Make("»\n展\n開",delegate{SetExplorer(!explorerExpanded);},48);explorerFold.AutoSize=false;explorerFold.Dock=DockStyle.Fill;explorerFold.Margin=new Padding(0,4,0,4);normalHost.Controls.Add(explorerFold,1,0);
+        explorerFold=Make("»\n展\n開",delegate{hoverBlocked=true;hoverTicks=0;SetExplorer(!explorerExpanded);},48);explorerFold.AutoSize=false;explorerFold.Dock=DockStyle.Fill;explorerFold.Margin=new Padding(0,4,0,4);var seam=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new Padding(0)};
+        seam.RowStyles.Add(new RowStyle(SizeType.Absolute,42));seam.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        explorerHover=new CheckBox{Text="自動",Checked=config.ExplorerHover,Dock=DockStyle.Fill,CheckAlign=ContentAlignment.TopCenter,TextAlign=ContentAlignment.BottomCenter,AccessibleName="カーソルで自動開閉"};
+        var hoverTip=new ToolTip();hoverTip.SetToolTip(explorerHover,"チェック：カーソルでエクスプローラーを自動開閉");
+        seam.Controls.Add(explorerHover,0,0);seam.Controls.Add(explorerFold,0,1);normalHost.Controls.Add(seam,1,0);
+        explorerHover.CheckedChanged+=delegate{config.ExplorerHover=explorerHover.Checked;hoverTicks=0;hoverBlocked=true;SaveSettings();};
+        explorerHoverTimer.Tick+=delegate{CheckExplorerHover();};explorerHoverTimer.Start();
+        FormClosed+=delegate{explorerHoverTimer.Dispose();hoverTip.Dispose();};
         Controls.Add(normalHost);
         var top=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=new Padding(0),BackColor=Bg};
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -251,11 +262,11 @@ class Launcher : Form {
         var miniPlayer=new AudioMiniPlayer();root.Controls.Add(miniPlayer,0,9);
         explorer=new ExplorerPane(config,SaveSettings,Append,ApproveExplorerChange,ApproveMapStatusChange,SetExplorerBusy,ExplorerChanged,miniPlayer);
         explorer.Visible=false;normalHost.Controls.Add(explorer,2,0);
-        ResizeEnd+=delegate{if(!compact&&!adjustingLayout&&WindowState==FormWindowState.Normal)RememberExplorerSize();};
+        ResizeEnd+=delegate{if(!adjustingLayout&&WindowState==FormWindowState.Normal){RememberWindowSize();SaveSettings();}};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
         HandleCreated+=delegate{if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic)LauncherSkin.GlassBackdrop.Apply(this,true);};
-        Shown+=delegate{ApplyAppearance();if(config.ExplorerExpanded)SetExplorer(true);CheckUpdate(false);};
-        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberExplorerSize();config.Width=leftWidth+Width-ClientSize.Width;config.Height=compact?fullSize.Height:Height;}explorer.SaveCurrentView();};
+        Shown+=delegate{ApplyAppearance();if(config.ExplorerExpanded&&!config.ExplorerHover)SetExplorer(true);CheckUpdate(false);};
+        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberWindowSize();}explorer.SaveCurrentView();};
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
         foreach(string warning in LauncherSkin.SkinWarnings)WriteLog("スキン: "+warning);
         RefreshFiles();Append(args.Where(p=>File.Exists(p)||Directory.Exists(p)));
@@ -403,14 +414,14 @@ class Launcher : Form {
             if(value){
                 restoreMaximized=WindowState==FormWindowState.Maximized;
                 if(restoreMaximized)WindowState=FormWindowState.Normal;
-                RememberExplorerSize();explorer.SaveCurrentView();fullSize=Size;
-                compact=true;TopMost=true;config.Topmost=true;UpdatePin();
+                RememberWindowSize();explorer.SaveCurrentView();fullSize=Size;
+                compact=true;TopMost=true;UpdatePin();
                 normalHost.Visible=false;compactRoot.Visible=true;compactRoot.BringToFront();
-                MinimumSize=System.Drawing.Size.Empty;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
-                Size=new Size(leftWidth+Seam+Width-ClientSize.Width,52+Height-ClientSize.Height);
+                MinimumSize=new Size(260,90);MaximizeBox=false;FormBorderStyle=FormBorderStyle.Sizable;
+                Size=new Size(config.CompactWidth>0?config.CompactWidth:leftWidth+Seam+Width-ClientSize.Width,config.CompactHeight>0?config.CompactHeight:52+Height-ClientSize.Height);
                 UpdateCompactText();SaveSettings();
             }else{
-                compact=false;compactRoot.Visible=false;
+                RememberWindowSize();compact=false;TopMost=config.Topmost;UpdatePin();compactRoot.Visible=false;
                 FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;MinimumSize=new Size(normalMinimum.Width+Seam+(explorerExpanded?420:0),AppearanceMinHeight());
                 Size=fullSize;normalHost.Visible=true;normalHost.BringToFront();FixFileListHeight();
                 if(restoreMaximized)WindowState=FormWindowState.Maximized;
@@ -418,17 +429,35 @@ class Launcher : Form {
             }
         }finally{ResumeLayout(true);}
         if(!compact&&explorerExpanded)explorer.OpenCurrent();
+        SaveSettings();
+    }
+    void RememberWindowSize(){
+        if(adjustingLayout||WindowState!=FormWindowState.Normal)return;
+        if(compact){config.CompactWidth=Width;config.CompactHeight=Height;return;}
+        RememberExplorerSize();config.Width=leftWidth+Width-ClientSize.Width;config.Height=Height;
+    }
+    void CheckExplorerHover(){
+        if(!config.ExplorerHover||compact||adjustingLayout||explorerBusy||!Visible||WindowState!=FormWindowState.Normal||Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal)||Control.MouseButtons!=MouseButtons.None){hoverTicks=0;return;}
+        if(explorerFold==null||!explorerFold.Visible)return;
+        var cursor=Cursor.Position;bool seam=explorerFold.RectangleToScreen(explorerFold.ClientRectangle).Contains(cursor)||explorerHover.RectangleToScreen(explorerHover.ClientRectangle).Contains(cursor);
+        bool inside=seam||(explorerExpanded&&explorer.RectangleToScreen(explorer.ClientRectangle).Contains(cursor));
+        if(hoverBlocked){if(!seam)hoverBlocked=false;hoverTicks=0;return;}
+        bool change=explorerExpanded?!inside:seam;
+        if(!change){hoverTicks=0;return;}
+        if(++hoverTicks<(explorerExpanded?5:2))return;
+        hoverTicks=0;SetExplorer(!explorerExpanded,true);
+        if(!explorerExpanded)hoverBlocked=true;
     }
     void RememberExplorerSize(){
         if(compact||adjustingLayout)return;
-        if(explorerExpanded)config.ExplorerWidth=Math.Max(420,explorer.Width);
+        if(explorerExpanded){config.ExplorerWidth=Math.Max(420,explorer.Width);leftWidth=Math.Max(315,root.Width);}
         else leftWidth=Math.Max(315,ClientSize.Width-Seam);
-        config.ExplorerExpanded=explorerExpanded;
+        if(!config.ExplorerHover)config.ExplorerExpanded=explorerExpanded;
     }
-    void SetExplorer(bool expanded){
+    void SetExplorer(bool expanded,bool hover=false){
         if(compact||expanded==explorerExpanded)return;
         if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
-        RememberExplorerSize();if(!expanded){explorer.SaveCurrentView();}adjustingLayout=true;
+        RememberWindowSize();if(!expanded){explorer.SaveCurrentView(!hover);}adjustingLayout=true;
         SuspendLayout();normalHost.SuspendLayout();
         try{
             var area=Screen.FromControl(this).WorkingArea;
@@ -451,7 +480,7 @@ class Launcher : Form {
                 Width=leftWidth+Seam+border;
             }
             Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Width)),Top);
-            config.ExplorerExpanded=expanded;config.Width=leftWidth+border;SaveSettings();
+            if(!hover)config.ExplorerExpanded=expanded;config.Width=leftWidth+border;if(!hover)SaveSettings();
         }finally{normalHost.ResumeLayout(true);ResumeLayout(true);adjustingLayout=false;}
         if(expanded)explorer.OpenCurrent();
     }
