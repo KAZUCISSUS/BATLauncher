@@ -63,6 +63,7 @@ internal static class AudioNormalizer {
         ExplorerFiles.RejectLink(path);
         var fi=new FileInfo(path);long originalSize=fi.Length;DateTime originalTime=fi.LastWriteTimeUtc;
         string ext=Path.GetExtension(path);
+        string number=String.Equals(ext,".mp3",StringComparison.OrdinalIgnoreCase)?M4aConverter.ReadNumber(ffprobe,path):null;
         string probe=RunTool(ffprobe,new[]{"-v","error","-select_streams","a","-show_entries","stream=sample_rate","-of","csv=p=0",path},CancellationToken.None);
         var rates=probe.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
         int sampleRate;
@@ -86,6 +87,8 @@ internal static class AudioNormalizer {
             string verified=RunTool(ffmpeg,new[]{"-hide_banner","-nostdin","-i",tmp,"-map","0:a:0","-af",filter+":print_format=json","-f","null","-"},CancellationToken.None);
             double actual=Double.Parse(Field(verified,"input_i"),CultureInfo.InvariantCulture);
             if(Double.IsNaN(actual)||Math.Abs(actual+13)>1.0)throw new IOException("目標音量から1 LU以上外れたため元ファイルを保持します: "+actual.ToString("F2",CultureInfo.InvariantCulture)+" LUFS");
+            if(!String.IsNullOrEmpty(number)&&!String.Equals(M4aConverter.ReadNumber(ffprobe,tmp),number,StringComparison.Ordinal))
+                throw new IOException("NUMBERタグの引き継ぎを確認できないため元ファイルを保持します。");
             fi.Refresh();ExplorerFiles.RejectLink(path);
             if(!fi.Exists||fi.Length!=originalSize||fi.LastWriteTimeUtc!=originalTime)throw new IOException("処理中に音源が変更されたため上書きしません。");
             File.Replace(tmp,path,null,true);
@@ -117,7 +120,7 @@ internal static class AudioNormalizer {
 
 // M4A to CBR MP3. A new file is published only after verification; source is never deleted.
 internal static class M4aConverter {
-    static readonly string[] ImportantTags={"title","artist","album","album_artist","composer","genre","track","disc","date","comment","lyrics","copyright"};
+    static readonly string[] ImportantTags={"title","artist","album","album_artist","composer","genre","track","disc","date","comment","lyrics","copyright","number"};
     static System.Collections.Generic.Dictionary<string,object> Dict(object v){return v as System.Collections.Generic.Dictionary<string,object>??new System.Collections.Generic.Dictionary<string,object>();}
     static object Get(System.Collections.Generic.Dictionary<string,object> d,string k){object v;return d.TryGetValue(k,out v)?v:null;}
     static string Val(System.Collections.Generic.Dictionary<string,object> d,string k){return Convert.ToString(Get(d,k),CultureInfo.InvariantCulture);}
@@ -134,6 +137,9 @@ internal static class M4aConverter {
         var result=new System.Collections.Generic.Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         foreach(var kv in Dict(Get(Dict(Get(p,"format")),"tags")))result[kv.Key]=Convert.ToString(kv.Value,CultureInfo.InvariantCulture);
         return result;
+    }
+    internal static string ReadNumber(string ffprobe,string path){
+        string number;return Tags(Probe(ffprobe,path)).TryGetValue("number",out number)?number:null;
     }
     internal static bool IsM4a(string path){return String.Equals(Path.GetExtension(path),".m4a",StringComparison.OrdinalIgnoreCase)&&!Directory.Exists(path);}
     internal static string ConvertOne(string path,string ffmpeg,string ffprobe,Action<string> log){

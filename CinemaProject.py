@@ -40,17 +40,29 @@ def tag_compat(source):
     )
     if not all(h in source for h in headers):
         return source
+    # The managed BAT writes standard ID3 text frames and also a trailing
+    # APEv2 tag. NUMBER is a user-defined ID3 text frame, not a four-letter
+    # frame ID; keep the internal series/group fields unchanged.
+    writer_loop = "    for key, raw in original:\n        if key in fields or key == \"APIC\":"
+    writer_frames = "    new = [frame(k, make_text(v, k == 'TRCK'), version) for k, v in fields.items()]"
+    verifier = "    if seen != fields or covers != ([] if picture is None else [picture]):"
+    ape_items = "    items = []\n    for key, value in entries.items():"
+    if not all(anchor in source for anchor in (writer_loop, writer_frames, verifier, ape_items)):
+        raise ValueError("MP3タグ処理の互換形式を確認できません。元ファイルを保持します")
     # Keep the older two-digit genre internally for scene index calculations.
-    # Only the emitted title (also the filename) and embedded genre change.
     old_title = " + ([genre] if genre else [])"
     source = source.replace(old_title, " + ([genre.lstrip('0')] if genre else [])")
     helper = r"""
+def _launcher_number(fields):
+    code = fields.get('TPE2', '')
+    if re.fullmatch(r'\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\]', code):
+        return code
+    raise ValueError("管理番号を特定できません")
+
 def _launcher_embedded_fields(fields):
     result = dict(fields)
-    code = result.get('TPE2', '')
-    if re.fullmatch(r'\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\]', code):
-        result['TALB'] = result['TALB'] + ' ' + code
-        result['TPE2'] = result['TCOM']
+    _launcher_number(fields)
+    result['TPE2'] = result['TCOM']
     genre = result.get('TCON', '')
     if re.fullmatch(r'0?[1-4]-(?:SPRING|SUMMER|AUTUMN|WINTER)', genre):
         result['TCON'] = genre.lstrip('0')
@@ -58,10 +70,25 @@ def _launcher_embedded_fields(fields):
             result['TIT2'] = result['TIT2'][:-len(genre)] + result['TCON']
     return result
 
+def _launcher_number_frame(raw):
+    if raw[:4] != b'TXXX':
+        return None
+    if raw[8:10] != b'\0\0':
+        raise ValueError("特殊なユーザー定義ID3フレームを検出しました")
+    desc, value = take_string(raw[11:], raw[10])
+    return decode_text(value, raw[10]) if desc.casefold() == 'number' else None
+
 """
     source = source.replace(headers[0], helper + headers[0], 1)
     for header in headers:
-        source = source.replace(header, header + "\n    fields = _launcher_embedded_fields(fields)", 1)
+        source = source.replace(header, header + "\n    number = _launcher_number(fields)\n    fields = _launcher_embedded_fields(fields)", 1)
+    source = source.replace(writer_loop, "    for key, raw in original:\n        if _launcher_number_frame(raw) is not None:\n            continue\n        if key in fields or key == \"APIC\":", 1)
+    source = source.replace(writer_frames, writer_frames + r"""
+    new.append(frame('TXXX', b'\0NUMBER\0' + number.encode('ascii'), version))""", 1)
+    source = source.replace(verifier, """    if [v for v in (_launcher_number_frame(raw) for _, raw in frames) if v is not None] != [number]:
+        raise ValueError("NUMBERタグの検証に失敗しました")
+""" + verifier, 1)
+    source = source.replace(ape_items, "    entries['NUMBER'] = number\n" + ape_items, 1)
     # Preserve account-based artist overrides; add the known winter variant
     # when the legacy configuration has only the Christmas variant.
     source = source.replace('"Lo-Fi JAZZ CHRISTMAS": "冬",', '"Lo-Fi JAZZ CHRISTMAS": "冬",\n    "Lo-Fi JAZZ NEWYEAR": "冬",') if '"Lo-Fi JAZZ NEWYEAR"' not in source else source

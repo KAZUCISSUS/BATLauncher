@@ -906,6 +906,11 @@ exit 0
         AudioNormalizer.NormalizeOne(ogg,ffmpeg,ffprobe,Console.WriteLine);
         string meta=AudioNormalizer.RunTool(ffprobe,new[]{"-v","error","-show_entries","stream_tags=comment","-of","csv=p=0",ogg},token);
         Check(meta.Contains("keepme"),"Ogg comment preserved");
+        string numbered=Path.Combine(folder,"Numbered [2701] 01.mp3");
+        AudioNormalizer.RunTool(ffmpeg,new[]{"-hide_banner","-i",wav,"-af","volume=0.25","-c:a","libmp3lame","-metadata","NUMBER=[2701]",numbered},token);
+        AudioNormalizer.NormalizeOne(numbered,ffmpeg,ffprobe,Console.WriteLine);
+        Check(M4aConverter.ReadNumber(ffprobe,numbered)=="[2701]","MP3 normalization preserves NUMBER");
+
         bool rejected=false;try{AudioNormalizer.NormalizeOne(bad,ffmpeg,ffprobe,Console.WriteLine);}catch(IOException){rejected=true;}
         Check(rejected&&File.ReadAllText(bad)=="invalid","Invalid audio is not overwritten");
     }
@@ -930,6 +935,11 @@ exit 0
         string queue=Path.Combine(folder,"queue");Directory.CreateDirectory(queue);
         Check(BmaxClient.StageItems(new LauncherJob{Inputs=new[]{path,wav,target}},queue).Count==24,"BMAX mixed inputs eight attempts each");
         Check(Directory.GetFiles(Path.Combine(queue,"sources"),"*.mp3",SearchOption.AllDirectories).Length==3&&File.ReadAllBytes(wav).SequenceEqual(wave)&&File.ReadAllBytes(path).SequenceEqual(original),"BMAX stages only MP3 and preserves source bytes");
+        string custom=Path.Combine(folder,"Numbered [2702] 01.m4a");
+        AudioNormalizer.RunTool(ffmpeg,new[]{"-hide_banner","-f","lavfi","-i","sine=frequency=440:duration=2","-c:a","aac","-movflags","use_metadata_tags","-metadata","NUMBER=[2702]",custom},token);
+        Check(M4aConverter.ReadNumber(ffprobe,custom)=="[2702]","M4A custom NUMBER source");
+        string converted=M4aConverter.ConvertOne(custom,ffmpeg,ffprobe,Console.WriteLine);
+        Check(M4aConverter.ReadNumber(ffprobe,converted)=="[2702]","M4A conversion preserves NUMBER");
         Console.WriteLine("M4A 320kbps, Japanese tags, album art, BMAX staging and collision protection: PASS");
     }
 

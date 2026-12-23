@@ -40,37 +40,71 @@ class SeriesCompatibility(unittest.TestCase):
 
 class EmbeddedTags(unittest.TestCase):
     def test_boundary_keeps_grouping_and_new_tags(self):
-        source = """
+        source = r"""
 import re
 def profile(genre):
     title = " ".join(["FOUR SEASONS", "[2702]", "01"] + ([genre] if genre else []))
     return dict(TALB="FOUR SEASONS",TPE2="[2702]",TCOM="春夏秋冬",TPE1="春夏秋冬 BAND [春]",TRCK="01",TIT2=title,TCON=genre)
+def frame(key, data, version):
+    return key.encode("ascii") + bytes(6) + data
+def make_text(value, ascii_only=False):
+    return b'\x03' + value.encode('utf-8')
+def decode_text(data, enc):
+    return data.decode(('latin1','utf-16','utf-16be','utf-8')[enc]).rstrip('\0')
+def take_string(data, enc):
+    first, value = data.split(b'\0',1)
+    return decode_text(first,enc), value
+def split_id3(tag):
+    return 4, [(raw[:4].decode("ascii"),raw) for raw in tag]
 def update_tag(old, fields, source, output, item=None):
-    return fields
+    version, original = split_id3(old)
+    kept = []
+    for key, raw in original:
+        if key in fields or key == "APIC":
+            continue
+        kept.append(raw)
+    new = [frame(k, make_text(v, k == 'TRCK'), version) for k, v in fields.items()]
+    return new + kept
 def verify_id3(tag, fields, picture):
-    return fields
+    _, frames = split_id3(tag)
+    seen = {key:decode_text(raw[11:],raw[10]) for key,raw in frames if key in fields}
+    covers = []
+    if seen != fields or covers != ([] if picture is None else [picture]):
+        raise ValueError("bad tag")
 def trailing_tags(tag, fields, picture):
-    return fields
+    entries = dict(fields)
+    items = []
+    for key, value in entries.items():
+        items.append((key,value))
+    return dict(items)
 """
         ns={}
         patched=c.tag_compat(source)
         self.assertEqual(c.tag_compat(patched),patched)
         exec(patched,ns)
+        other=ns["frame"]("TXXX",b"\0OTHER\0keep",4)
+        obsolete=ns["frame"]("TXXX",b"\0number\0[2700]",4)
         for i,season in enumerate(("SPRING","SUMMER","AUTUMN","WINTER"),1):
             f=ns["profile"](f"0{i}-{season}")
             self.assertEqual(f["TIT2"],f"FOUR SEASONS [2702] 01 {i}-{season}")
-            expected=dict(f,TALB="FOUR SEASONS [2702]",TPE2="春夏秋冬",TCON=f"{i}-{season}")
-            self.assertEqual(ns["update_tag"](None,f,None,None),expected)
-            self.assertEqual(ns["verify_id3"](None,f,None),expected)
-            self.assertEqual(ns["trailing_tags"](None,f,None),expected)
+            expected=dict(f,TALB="FOUR SEASONS",TPE2="春夏秋冬",TCON=f"{i}-{season}")
+            tag=ns["update_tag"]([other,obsolete],f,None,None)
+            self.assertEqual(ns["_launcher_embedded_fields"](f),expected)
+            ns["verify_id3"](tag,f,None)
+            self.assertIn(other,tag)
+            self.assertNotIn(obsolete,tag)
+            self.assertEqual([n for n in map(ns["_launcher_number_frame"],tag) if n is not None],["[2702]"])
+            self.assertEqual(ns["trailing_tags"](tag,f,None),dict(expected,NUMBER="[2702]"))
+            with self.assertRaises(ValueError):
+                ns["verify_id3"]([raw for raw in tag if ns["_launcher_number_frame"](raw) is None],f,None)
             self.assertEqual(f["TPE2"],"[2702]")
             self.assertEqual(f["TALB"],"FOUR SEASONS")
             self.assertEqual(f["TCON"],f"0{i}-{season}")
         for code in ("2702","27002","20270102"):
             f=dict(TALB="Lo-Fi JAZZ",TPE2=f"[{code}]",TCOM="春夏秋冬",TIT2=f"Lo-Fi JAZZ [{code}] 01",TRCK="01",COMM="⚠️")
-            actual=ns["update_tag"](None,f,None,None)
-            self.assertEqual(actual,dict(f,TALB=f"Lo-Fi JAZZ [{code}]",TPE2="春夏秋冬"))
-            self.assertEqual(ns["verify_id3"](None,actual,None),actual)
+            tag=ns["update_tag"]([],f,None,None)
+            ns["verify_id3"](tag,f,None)
+            self.assertEqual(ns["trailing_tags"](tag,f,None),dict(f,TPE2="春夏秋冬",NUMBER=f"[{code}]"))
 
 class CinemaExistingMovie(unittest.TestCase):
     def test_preserves_video_and_reuses_project(self):
