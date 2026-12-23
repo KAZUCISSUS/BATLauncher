@@ -18,7 +18,7 @@ def audio_effects(track):
 
 class SeriesCompatibility(unittest.TestCase):
     def test_exact_widths(self):
-        for code in ("2701","27001","20270101"):
+        for code in ("2701","27001","20270101","27'00","27'001","27’00"):
             self.assertEqual(c.normalize_theme("Dark Tango ["+code+"] 01"),"Dark Tango")
             self.assertEqual(c.normalize_theme("Dark Tango ["+code+"]"),"Dark Tango")
         self.assertEqual(c.normalize_theme("Dark Tango [270] 01"),"Dark Tango [270] 01")
@@ -29,9 +29,10 @@ class SeriesCompatibility(unittest.TestCase):
             source='@echo off\nrem = r"""\nexit /b\n"""\nimport re,sys\nNUMBER = r"(?:[0-9]{8}|[0-9]{5})"\ndef project_profile(p): return re.fullmatch(NUMBER,p)\ndef project_bytes(*args): pass\nif __name__=="__main__":\n    assert sys.argv[1]=="2701" and project_profile(sys.argv[1])\n    print(__file__)\n'
             bat.write_text(source,encoding="utf-8")
             ns=c.load_base(bat)
-            for code in ("2701","27001","20270101"):
+            for code in ("2701","27001","20270101","27'00","27'001","27’00"):
                 self.assertTrue(ns["project_profile"](code))
             self.assertFalse(ns["project_profile"]("270"))
+            self.assertFalse(ns["project_profile"]("27'0000"))
             output=subprocess.check_output([sys.executable,str(Path(c.__file__).absolute()),"--run-legacy",str(bat),"2701"],encoding="utf-8")
             self.assertIn(str(bat),output)
             self.assertEqual(bat.read_text(encoding="utf-8"),source)

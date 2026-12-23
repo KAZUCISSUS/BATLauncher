@@ -13,12 +13,18 @@ from pathlib import Path, PureWindowsPath
 WIDTH, HEIGHT, FPS = 2560, 1440, 60
 LEAD, TAIL = 2 * FPS, 3 * FPS
 
+# Numeric IDs are opaque strings: accept the existing compact forms and YY'NN / YY'NNN.
+SERIES_NUMBER = r"(?:[0-9]{8}|[0-9]{5}|[0-9]{4}|[0-9]{2}[\x27\u2019][0-9]{2,3})"
+
 def series_compat(source):
-    # Adapt only the known filename grammar, never alter IDs or stored files.
-    return (source.replace("(?:[0-9]{8}|[0-9]{5})", "(?:[0-9]{8}|[0-9]{5}|[0-9]{4})")
-                  .replace("(?:[0-9]{5}|[0-9]{8})", "(?:[0-9]{5}|[0-9]{8}|[0-9]{4})")
-                  .replace(r"(\d{5}|\d{8})", r"(\d{5}|\d{8}|\d{4})")
-                  .replace(r"(\d{8}|\d{5})", r"(\d{8}|\d{5}|\d{4})"))
+    # Adapt only known regex literals; no original file, title, or stored ID is rewritten.
+    plain = ("[0-9]{8}|[0-9]{5}", "[0-9]{5}|[0-9]{8}",
+             "[0-9]{8}|[0-9]{5}|[0-9]{4}", "[0-9]{4}|[0-9]{5}|[0-9]{8}", "[0-9]{5}|[0-9]{8}|[0-9]{4}")
+    digits = (r"\d{5}|\d{8}", r"\d{8}|\d{5}", r"\d{5}|\d{8}|\d{4}", r"\d{8}|\d{5}|\d{4}", r"\d{4}|\d{5}|\d{8}")
+    for grammar in plain + digits:
+        source = source.replace("(?:" + grammar + ")", SERIES_NUMBER)
+        source = source.replace("(" + grammar + ")", "(" + SERIES_NUMBER + ")")
+    return source
 
 def load_base(bat):
     source = bat.read_text(encoding="utf-8-sig")
@@ -72,11 +78,11 @@ def is_wide(ns, image):
 def normalize_theme(name):
     # Older project BATs don't expose theme_key. Keep the matching rule here.
     stem = " ".join(unicodedata.normalize("NFKC", name).split())
-    stem = re.sub(r" *\[ *(\d{4}|\d{5}|\d{8}) *\] *", r" [\1] ", stem).strip()
-    match = re.fullmatch(r"(.+?) +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\] +[0-9]{1,2}", stem)
+    stem = re.sub(r" *\[ *(\d{4}|\d{5}|\d{8}|\d{2}[\x27\u2019]\d{2,3}) *\] *", r" [\1] ", stem).strip()
+    match = re.fullmatch(r"(.+?) +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8}|[0-9]{2}[\x27\u2019][0-9]{2,3})\] +[0-9]{1,2}", stem)
     if match:
         return match[1].strip()
-    return re.sub(r" +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\]$", "", stem).strip()
+    return re.sub(r" +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8}|[0-9]{2}[\x27\u2019][0-9]{2,3})\]$", "", stem).strip()
 
 def artwork_key(ns, name):
     key = normalize_theme(name)

@@ -195,15 +195,15 @@ internal static class ExplorerFiles {
         if(filter!=0&&(FileType(e)&filter)==0)return false;
         text=(text??"").Trim();
         if(text.Length==0)return true;
-        if(Regex.IsMatch(text,@"^[0-9]+[xX]+$"))return Regex.IsMatch(e.Name,@"(?<![0-9])"+Regex.Replace(text,"[xX]","[0-9]")+@"(?![0-9])",RegexOptions.CultureInvariant);
+        if(Regex.IsMatch(text,@"^(?:[0-9]+|[0-9]{2}['’][0-9]*)[xX]+$"))return Regex.IsMatch(e.Name,@"(?<![0-9])"+Regex.Replace(text,"[xX]","[0-9]")+@"(?![0-9])",RegexOptions.CultureInvariant);
         // A bare series ID is exact, never a prefix of another width.
-        var bare=Regex.Match(text,@"^(?:\[(?<id>[0-9]{4}|[0-9]{5}|[0-9]{8})\]|(?<id>[0-9]{4}|[0-9]{5}|[0-9]{8}))$");
-        if(bare.Success)return Regex.IsMatch(e.Name,@"(?<![0-9])"+bare.Groups["id"].Value+@"(?![0-9])",RegexOptions.CultureInvariant);
+        var bare=Regex.Match(text,@"^(?:\[(?<id>[0-9]{4}|[0-9]{5}|[0-9]{8}|[0-9]{2}['’][0-9]{2,3})\]|(?<id>[0-9]{4}|[0-9]{5}|[0-9]{8}|[0-9]{2}['’][0-9]{2,3}))$");
+        if(bare.Success)return Regex.IsMatch(e.Name,@"(?<![0-9])"+Regex.Escape(bare.Groups["id"].Value)+@"(?![0-9])",RegexOptions.CultureInvariant);
         // A series ID plus track number is an ordered numeric search. Brackets,
         // spaces and intervening title text are optional; longer numbers are not.
-        var song=Regex.Match(text,@"^(?:\[(?<series>[0-9]{4}|[0-9]{5}|[0-9]{8})\]|(?<series>[0-9]{4}|[0-9]{5}|[0-9]{8}))\s+(?<track>[0-9]{1,2})$",RegexOptions.CultureInvariant);
+        var song=Regex.Match(text,@"^(?:\[(?<series>[0-9]{4}|[0-9]{5}|[0-9]{8}|[0-9]{2}['’][0-9]{2,3})\]|(?<series>[0-9]{4}|[0-9]{5}|[0-9]{8}|[0-9]{2}['’][0-9]{2,3}))\s+(?<track>[0-9]{1,2})$",RegexOptions.CultureInvariant);
         if(song.Success){
-            string series=song.Groups["series"].Value,track=song.Groups["track"].Value;
+            string series=Regex.Escape(song.Groups["series"].Value),track=song.Groups["track"].Value;
             return Regex.IsMatch(e.Name,@"(?<![0-9])"+series+"(?:"+track+@"|[^0-9].*?(?<![0-9])"+track+@")(?![0-9])",RegexOptions.CultureInvariant);
         }
         if(text.IndexOfAny(new[]{'*','?'})<0)return e.Name.IndexOf(text,StringComparison.OrdinalIgnoreCase)>=0;

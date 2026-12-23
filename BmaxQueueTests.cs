@@ -658,14 +658,16 @@ exit 0
             foreach(string n in new[]{"[27002] 06","[27001] 07","127001 06","270010 06","27001 106","27001 060","06 [27001]"})
                 Check(!ExplorerFiles.Matches(new ExplorerEntry{Name=n},0,query),"No wrong song number match: "+n);
         }
-        foreach(string id in new[]{"2701","27001","20270101"}){
-            foreach(string other in new[]{"2701","27001","20270101"}){
+        foreach(string id in new[]{"2701","27001","20270101","27'00","27'001","27’00"}){
+            foreach(string other in new[]{"2701","27001","20270101","27'00","27'001","27’00"}){
                 var entry=new ExplorerEntry{Name="Dark Tango ["+other+"] 06.mp3"};
                 Check(ExplorerFiles.Matches(entry,0,id)==(id==other),"Exact bare series "+id+" vs "+other);
                 Check(ExplorerFiles.Matches(entry,0,"["+id+"] 06")==(id==other),"Exact series and track "+id+" vs "+other);
             }
         }
         Check(ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [2701] 06"},0,"270x"),"Four-digit wildcard");
+        Check(ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [27'00] 06"},0,"27'0x"),"Separated four-digit wildcard");
+        Check(!ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [27'000] 06"},0,"27'0x"),"Separated wildcard excludes five digits");
         Check(!ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [27001] 06"},0,"270x"),"Four-digit wildcard excludes five digits");
         string dir=Path.Combine(root,"folder-search");Directory.CreateDirectory(dir);
         string child=Path.Combine(dir,"Beat Sage [27001] song 06");
