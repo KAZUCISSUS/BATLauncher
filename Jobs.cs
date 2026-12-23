@@ -553,3 +553,70 @@ internal sealed class LocalBatLease:IDisposable {
         try{if(File.Exists(path)&&File.ReadAllBytes(path).SequenceEqual(payload))File.Delete(path);}catch{}
     }
 }
+
+// Only the recognized Python-based wrappers can bypass cmd.exe. Arbitrary
+// user BATs keep their existing semantics and are labelled local snapshots.
+internal sealed class DirectPythonBatch:IDisposable {
+    internal const string UploadCode="import os,sys,importlib.util,pathlib; p=pathlib.Path('upload_youtube.py').resolve(); s=importlib.util.spec_from_file_location('yt_upload',p); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); a=os.environ['YT_UPLOAD_ACCOUNT']; m.TOKEN_PATH=m.BASE_DIR/('token.json' if a=='A' else 'token_'+a+'.json'); m.PLAYLIST_RULES_PATH=m.BASE_DIR/('playlist_rules.json' if a=='A' else 'playlist_rules_'+a+'.json'); sys.exit(m.main())";
+    internal System.Diagnostics.ProcessStartInfo Start;
+    string temp;
+    internal static string Kind(string raw){
+        if(String.IsNullOrEmpty(raw))return "";
+        raw=raw.TrimStart('\uFEFF').Replace("\r\n","\n");
+        if(raw.StartsWith("@echo off\nrem = r\"\"\"\n",StringComparison.OrdinalIgnoreCase)
+           &&raw.Contains("py -3 -u -x \"%~f0\" %*")&&raw.Contains("python.exe -u -x \"%~f0\" %*")
+           &&raw.Contains("def project_profile(")&&raw.Contains("def project_bytes(")&&raw.Contains("def run_logged(")){
+            int end=raw.IndexOf("\nrem \"\"\"",StringComparison.Ordinal);
+            if(end>0){
+                var header=raw.Substring(0,end).Split('\n').Select(x=>x.Trim()).ToArray();
+                if(header.Where(x=>x.StartsWith("set ",StringComparison.OrdinalIgnoreCase))
+                    .All(x=>x=="set \"ERRORLEVEL=\""||x=="set \"MP3_START_LOG=%~dp0MP3_start.log\""||x=="set \"MP3_RC=%errorlevel%\""))return "mp3";
+            }
+        }
+        // Match the exact known three-account upload wrapper; no general BAT interpreter.
+        string[] lines=raw.Split('\n').Select(x=>x.Trim()).Where(x=>x.Length>0&&!x.StartsWith("REM ",StringComparison.OrdinalIgnoreCase)).ToArray();
+        var account=lines.Select(x=>System.Text.RegularExpressions.Regex.Match(x,@"^set ""YT_UPLOAD_ACCOUNT=([ABC])""?$")).FirstOrDefault(x=>x.Success);
+        if(account==null)return "";
+        string a=account.Groups[1].Value;
+        string[] expected={
+            "@echo off","setlocal","cd /d \"%~dp0\"",account.Value,"if \"%~1\"==\"\" (","echo Drag one or more video files onto this BAT.","pause","exit /b 1",")",
+            "where py >nul 2>nul","if not errorlevel 1 (","set \"PYTHON_CMD=py -3\"","goto run",")","where python >nul 2>nul","if not errorlevel 1 (","set \"PYTHON_CMD=python\"","goto run",")",
+            "echo Python was not found.","pause","exit /b 1",":run","echo ==========================================","echo YouTube Upload - Account "+a,"echo ==========================================",
+            "%PYTHON_CMD% -c \""+UploadCode+"\" %*","set \"UPLOAD_RC=%ERRORLEVEL%\"","echo.","if \"%UPLOAD_RC%\"==\"0\" (","echo Upload complete - Account "+a,") else (","echo Upload finished with errors.","echo Exit code: %UPLOAD_RC%",")","pause","exit /b %UPLOAD_RC%"};
+        return lines.SequenceEqual(expected)?"youtube:"+a:"";
+    }
+    internal static string StoredKind(Preset p){
+        if(!LocalBatLease.HasCopy(p))return "";
+        try{
+            var bytes=Convert.FromBase64String(p.BatPayload);
+            try{return Kind(new UTF8Encoding(false,true).GetString(bytes));}
+            catch(DecoderFallbackException){string k=Kind(Encoding.GetEncoding(932).GetString(bytes));return k.StartsWith("youtube:",StringComparison.Ordinal)?k:"";}
+        }catch{return "";}
+    }
+    internal static DirectPythonBatch Prepare(Preset p,string workingDirectory,string[] argv){
+        string kind=StoredKind(p);
+        if(kind=="")return null;
+        // The local snapshot was verified by LocalBatLease; don't execute a different source.
+        var d=new DirectPythonBatch();
+        try{
+            var args=new List<string>();string python;
+            try{python=AudioNormalizer.FindTool("py");args.Add("-3");}catch(FileNotFoundException){python=AudioNormalizer.FindTool("python");}
+            args.AddRange(new[]{"-X","utf8","-u"});
+            if(kind=="mp3"){
+                d.temp=CinemaProject.ExtractRunner();
+                args.AddRange(new[]{d.temp,"--run-legacy",Path.GetFullPath(p.Bat)});
+            }else{
+                workingDirectory=Path.GetDirectoryName(Path.GetFullPath(p.Bat));
+                if(!File.Exists(Path.Combine(workingDirectory,"upload_youtube.py")))throw new IOException("upload_youtube.py が見つかりません。");
+                args.AddRange(new[]{"-c",UploadCode});
+            }
+            args.AddRange(argv);
+            d.Start=new System.Diagnostics.ProcessStartInfo{FileName=python,Arguments=String.Join(" ",args.Select(AudioNormalizer.Quote)),WorkingDirectory=workingDirectory,UseShellExecute=false,CreateNoWindow=p.Automatic,RedirectStandardInput=p.Automatic,RedirectStandardOutput=p.Automatic,RedirectStandardError=p.Automatic};
+            d.Start.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";
+            if(kind=="mp3")d.Start.EnvironmentVariables["MP3_START_LOG"]=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(p.Bat)),"MP3_start.log");
+            else d.Start.EnvironmentVariables["YT_UPLOAD_ACCOUNT"]=kind.Substring("youtube:".Length);
+            return d;
+        }catch{d.Dispose();throw;}
+    }
+    public void Dispose(){if(temp!=null)try{File.Delete(temp);}catch{}}
+}

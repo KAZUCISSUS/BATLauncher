@@ -540,7 +540,7 @@ class Launcher : Form {
             buttons.Controls.Clear();
             foreach(var p in DisplayPresets(visible)){
                 Preset item=p;
-                string title=item.Name+((LocalBatLease.HasCopy(item))?"  [内蔵]":"")+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):(item.Cinema||item.ArtworkKind!=0)?CinemaBase()==null:!item.NativeInitial&&!item.ConvertM4a&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
+                string title=item.Name+((LocalBatLease.HasCopy(item))?(item.NativeExpert||DirectPythonBatch.StoredKind(item)!=""?"  [内蔵]":"  [BAT保存]"):"")+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):(item.Cinema||item.ArtworkKind!=0)?CinemaBase()==null:!item.NativeInitial&&!item.ConvertM4a&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
                 var b=new OperationButton{Text=title,Height=LauncherSkin.Height(43),FlatStyle=FlatStyle.Flat,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand,AutoEllipsis=true};
                 b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;
                 b.Click+=delegate{if(PresetTargets.Visible(config.Presets,TargetInputs()).Contains(item)){active=item;UpdateState();}else ShowJobs();};
@@ -787,13 +787,19 @@ class Launcher : Form {
     }
     async System.Threading.Tasks.Task<int> Execute(LauncherJob state,Preset p,string wd,string[] job){
         var argv=Lines(p.Before).Concat(job).Concat(Lines(p.After)).ToArray();
+        using(var direct=DirectPythonBatch.Prepare(p,wd,argv)){
+        ProcessStartInfo start;
+        if(direct!=null){start=direct.Start;JobLog(state,"内蔵Python実行（BAT起動なし）");}
+        else{
         // cmd expands each environment placeholder once. Quoted paths preserve spaces and shell metacharacters.
-        var start=new ProcessStartInfo{FileName=Environment.GetEnvironmentVariable("ComSpec")??"cmd.exe",WorkingDirectory=wd,UseShellExecute=false,CreateNoWindow=p.Automatic,RedirectStandardInput=p.Automatic,RedirectStandardOutput=p.Automatic,RedirectStandardError=p.Automatic};
+        start=new ProcessStartInfo{FileName=Environment.GetEnvironmentVariable("ComSpec")??"cmd.exe",WorkingDirectory=wd,UseShellExecute=false,CreateNoWindow=p.Automatic,RedirectStandardInput=p.Automatic,RedirectStandardOutput=p.Automatic,RedirectStandardError=p.Automatic};
         start.EnvironmentVariables["BL_BATCH"]=p.Bat;
         var parts=new List<string>(); for(int i=0;i<argv.Length;i++){string key="BL_ARG_"+i;start.EnvironmentVariables[key]=argv[i];parts.Add("\"%"+key+"%\"");}
         start.Arguments="/d /v:off /s /c \"\"%BL_BATCH%\" "+String.Join(" ",parts)+"\"";
         if(start.Arguments.Length>7900)throw new InvalidOperationException("コマンド長上限に達しました。");
         if(p.Automatic){var enc=Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);start.StandardOutputEncoding=enc;start.StandardErrorEncoding=enc;}
+        }
+        if(p.Automatic&&direct!=null){start.StandardOutputEncoding=Encoding.UTF8;start.StandardErrorEncoding=Encoding.UTF8;}
         using(var process=new Process{StartInfo=start}){
             if(p.Automatic){process.OutputDataReceived+=delegate(object s,DataReceivedEventArgs e){if(e.Data!=null)JobLog(state,e.Data);};process.ErrorDataReceived+=delegate(object s,DataReceivedEventArgs e){if(e.Data!=null)JobLog(state,"stderr: "+e.Data);};}
             process.Start();state.Process=process;
@@ -807,6 +813,7 @@ class Launcher : Form {
                 state.Console=null;state.Process=null;UpdateState();
             }
         }
+        }
     }
 }
 class PresetDialog:Form{
@@ -818,6 +825,7 @@ class PresetDialog:Form{
         var body=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(12)};Controls.Add(body);
         name=Field(body,"ボタン名",p.Name,false,panel,fg);
         bat=Field(body,"BAT/CMDの絶対パス",p.Bat,false,panel,fg);
+        body.Controls.Add(new Label{Text="対応するPython BATは直接実行。それ以外はBAT保存（従来実行）。",AutoSize=true,MaximumSize=new Size(450,0)});
         var browse=new Button{Text="BATを参照…",AutoSize=true,Height=34};browse.Click+=delegate{using(var d=new OpenFileDialog{Filter="BAT / CMD|*.bat;*.cmd"})if(d.ShowDialog(this)==DialogResult.OK)bat.Text=d.FileName;};body.Controls.Add(browse);
         ext=Field(body,"対象拡張子（例 .wav,.mp3 / folder / *）",p.Extensions,false,panel,fg);
         dir=Field(body,"作業フォルダ（空欄＝BATのフォルダ）",p.WorkingDirectory,false,panel,fg);

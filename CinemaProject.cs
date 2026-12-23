@@ -10,13 +10,18 @@ internal static class CinemaProject {
         if(kind!=1&&kind!=2)throw new ArgumentException("不明な画像更新工程");
         var args=new List<string>{kind==1?"--portrait":"--wide"};args.AddRange(inputs);RunScript(bat,args,log);
     }
+    internal static string ExtractRunner(){
+        string script=Path.Combine(Path.GetTempPath(),"BATLauncher-cinema-"+Guid.NewGuid().ToString("N")+".py");
+        try{using(var source=Assembly.GetExecutingAssembly().GetManifestResourceStream("CinemaProject.py"))
+            using(var target=new FileStream(script,FileMode.CreateNew)){if(source==null)throw new IOException("Cinema生成スクリプトがありません。");source.CopyTo(target);}
+            return script;
+        }catch{try{File.Delete(script);}catch{}throw;}
+    }
     static void RunScript(string bat,IEnumerable<string> inputs,Action<string> log){
         string python;bool launcher=true;
         try{python=AudioNormalizer.FindTool("py");}catch{python=AudioNormalizer.FindTool("python");launcher=false;}
-        string script=Path.Combine(Path.GetTempPath(),"BATLauncher-cinema-"+Guid.NewGuid().ToString("N")+".py");
+        string script=ExtractRunner();
         try{
-            using(var source=Assembly.GetExecutingAssembly().GetManifestResourceStream("CinemaProject.py"))
-            using(var target=new FileStream(script,FileMode.CreateNew)){if(source==null)throw new IOException("Cinema生成スクリプトがありません。");source.CopyTo(target);}
             var args=new List<string>();if(launcher)args.Add("-3");args.AddRange(new[]{"-X","utf8","-u",script,bat});args.AddRange(inputs);
             log(AudioNormalizer.RunTool(python,args,CancellationToken.None).Trim());
         }finally{if(File.Exists(script))try{File.Delete(script);}catch{}}

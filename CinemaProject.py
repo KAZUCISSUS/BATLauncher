@@ -13,6 +13,13 @@ from pathlib import Path, PureWindowsPath
 WIDTH, HEIGHT, FPS = 2560, 1440, 60
 LEAD, TAIL = 2 * FPS, 3 * FPS
 
+def series_compat(source):
+    # Adapt only the known filename grammar, never alter IDs or stored files.
+    return (source.replace("(?:[0-9]{8}|[0-9]{5})", "(?:[0-9]{8}|[0-9]{5}|[0-9]{4})")
+                  .replace("(?:[0-9]{5}|[0-9]{8})", "(?:[0-9]{5}|[0-9]{8}|[0-9]{4})")
+                  .replace(r"(\d{5}|\d{8})", r"(\d{5}|\d{8}|\d{4})")
+                  .replace(r"(\d{8}|\d{5})", r"(\d{8}|\d{5}|\d{4})"))
+
 def load_base(bat):
     source = bat.read_text(encoding="utf-8-sig")
     if not source.startswith("@echo off") or "def project_profile(" not in source or "def project_bytes(" not in source:
@@ -20,7 +27,7 @@ def load_base(bat):
     # Same user-configured executable BAT as the existing project preset;
     # load Python definitions without invoking its guarded main or render queue.
     ns = {"__name__": "cinema_settings", "__file__": str(bat)}
-    exec(compile(source.split("\n", 1)[1], str(bat), "exec"), ns)
+    exec(compile(series_compat(source).split("\n", 1)[1], str(bat), "exec"), ns)
     return ns
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg")
@@ -65,11 +72,11 @@ def is_wide(ns, image):
 def normalize_theme(name):
     # Older project BATs don't expose theme_key. Keep the matching rule here.
     stem = " ".join(unicodedata.normalize("NFKC", name).split())
-    stem = re.sub(r" *\[ *(\d{5}|\d{8}) *\] *", r" [\1] ", stem).strip()
-    match = re.fullmatch(r"(.+?) +\[(?:[0-9]{5}|[0-9]{8})\] +[0-9]{1,2}", stem)
+    stem = re.sub(r" *\[ *(\d{4}|\d{5}|\d{8}) *\] *", r" [\1] ", stem).strip()
+    match = re.fullmatch(r"(.+?) +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\] +[0-9]{1,2}", stem)
     if match:
         return match[1].strip()
-    return re.sub(r" +\[(?:[0-9]{5}|[0-9]{8})\]$", "", stem).strip()
+    return re.sub(r" +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\]$", "", stem).strip()
 
 def artwork_key(ns, name):
     key = normalize_theme(name)
@@ -345,6 +352,16 @@ def generate(ns, track):
     return project
 
 def main():
+    if len(sys.argv)>3 and sys.argv[1]=="--run-legacy":
+        bat=Path(sys.argv[2]).absolute()
+        source=bat.read_text(encoding="utf-8-sig")
+        if not source.startswith("@echo off") or "def project_profile(" not in source or "def project_bytes(" not in source:
+            raise ValueError("内蔵実行に対応しないBAT")
+        sys.argv=sys.argv[2:]
+        sys.path.insert(0,str(bat.parent))
+        ns={"__name__":"__main__","__file__":str(bat)}
+        exec(compile(series_compat(source).split("\n",1)[1],str(bat),"exec"),ns)
+        return
     if len(sys.argv)>3 and sys.argv[2] in ("--portrait", "--wide"):
         ns=load_base(Path(sys.argv[1]).absolute())
         update_artwork(ns, sys.argv[2][2:], [Path(p).absolute() for p in sys.argv[3:]])

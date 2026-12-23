@@ -293,6 +293,16 @@ exit 0
         Check(LocalBatLease.Capture(p),"Explicit local recapture accepted");
         var m4a=new LauncherJob{Preset=new Preset{ConvertM4a=true},Inputs=new[]{Path.Combine(folder,"sample.m4a")},Running=true};
         Check(m4a.CanSafeStop&&JobScheduling.LockedPaths(m4a).Contains(Path.Combine(folder,"sample.mp3")),"M4A stop and output lock");
+        string hybrid="@echo off\nrem = r\"\"\"\npy -3 -u -x \"%~f0\" %*\npython.exe -u -x \"%~f0\" %*\nrem \"\"\"\ndef project_profile(x): pass\ndef project_bytes(x): pass\ndef run_logged(): pass\n";
+        Check(DirectPythonBatch.Kind(hybrid)=="mp3"&&DirectPythonBatch.Kind("@echo off\necho Test")=="","Recognized hybrid vs arbitrary BAT");
+        foreach(string account in new[]{"A","B","C"}){
+            string[] wrapper={"@echo off","setlocal","cd /d \"%~dp0\"","set \"YT_UPLOAD_ACCOUNT="+account+"\"","if \"%~1\"==\"\" (","echo Drag one or more video files onto this BAT.","pause","exit /b 1",")",
+                "where py >nul 2>nul","if not errorlevel 1 (","set \"PYTHON_CMD=py -3\"","goto run",")","where python >nul 2>nul","if not errorlevel 1 (","set \"PYTHON_CMD=python\"","goto run",")","echo Python was not found.","pause","exit /b 1",
+                ":run","echo ==========================================","echo YouTube Upload - Account "+account,"echo ==========================================","%PYTHON_CMD% -c \""+DirectPythonBatch.UploadCode+"\" %*","set \"UPLOAD_RC=%ERRORLEVEL%\"","echo.","if \"%UPLOAD_RC%\"==\"0\" (","echo Upload complete - Account "+account,") else (","echo Upload finished with errors.","echo Exit code: %UPLOAD_RC%",")","pause","exit /b %UPLOAD_RC%"};
+            string raw=String.Join("\r\n",wrapper);
+            Check(DirectPythonBatch.Kind(raw)=="youtube:"+account,"Upload account preserved "+account);
+            Check(DirectPythonBatch.Kind(raw+"\r\necho custom")=="","Unknown wrapper kept as BAT");
+        }
         Console.WriteLine("Local BAT snapshot / original path / source change protection / M4A output lock: PASS");
     }
 
@@ -640,6 +650,15 @@ exit 0
             foreach(string n in new[]{"[27002] 06","[27001] 07","127001 06","270010 06","27001 106","27001 060","06 [27001]"})
                 Check(!ExplorerFiles.Matches(new ExplorerEntry{Name=n},0,query),"No wrong song number match: "+n);
         }
+        foreach(string id in new[]{"2701","27001","20270101"}){
+            foreach(string other in new[]{"2701","27001","20270101"}){
+                var entry=new ExplorerEntry{Name="Dark Tango ["+other+"] 06.mp3"};
+                Check(ExplorerFiles.Matches(entry,0,id)==(id==other),"Exact bare series "+id+" vs "+other);
+                Check(ExplorerFiles.Matches(entry,0,"["+id+"] 06")==(id==other),"Exact series and track "+id+" vs "+other);
+            }
+        }
+        Check(ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [2701] 06"},0,"270x"),"Four-digit wildcard");
+        Check(!ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [27001] 06"},0,"270x"),"Four-digit wildcard excludes five digits");
         string dir=Path.Combine(root,"folder-search");Directory.CreateDirectory(dir);
         string child=Path.Combine(dir,"Beat Sage [27001] song 06");
         Directory.CreateDirectory(child);Directory.CreateDirectory(Path.Combine(dir,"27001 07"));

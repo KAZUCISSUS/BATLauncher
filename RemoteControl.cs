@@ -84,7 +84,7 @@ internal static class RemoteGuard {
         foreach(string child in Directory.EnumerateFileSystemEntries(path)){
             if(++scanned>50000)throw new RemoteFault(400,"フォルダが大き過ぎます。PCで分割してください。");
             string name=Path.GetFileName(child);
-            if(query.Length>0&&name.IndexOf(query,StringComparison.OrdinalIgnoreCase)<0)continue;
+            if(query.Length>0&&!ExplorerFiles.Matches(new ExplorerEntry{Name=name},0,query))continue;
             try{
                 var attr=File.GetAttributes(child);
                 if((attr&FileAttributes.ReparsePoint)!=0)continue;
