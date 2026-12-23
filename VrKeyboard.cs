@@ -74,30 +74,65 @@ internal static class VrInput {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern short VkKeyScanEx(char c,IntPtr layout);
-    static readonly int[] ModKeys={0x10,0x11,0x12,0x5B};
+    [DllImport("user32.dll")] static extern uint MapVirtualKeyEx(uint code,uint mapType,IntPtr layout);
+    // Explicit left keys, not the generic modifier virtual keys. Use the real
+    // make/break scan codes so remote desktop and raw-input consumers see them.
+    static readonly int[] ModKeys={0xA0,0xA2,0xA4,0x5B};
+    static readonly int[] ModScans={0x2A,0x1D,0x38,0xE05B};
+    static readonly int[] GenericMods={0x10,0x11,0x12,0x5B};
+    internal static Input PhysicalEvent(int vk,uint scan,bool up,bool extraExtended=false){
+        // E1 (Pause) and IME virtual keys are better handled by VK injection.
+        if(scan==0||(scan&0xFF00)==0xE100||vk==0x13||vk==0x15||vk==0x1C||vk==0x1D||vk==0xF3)
+            return Event(vk,0,(Extended(vk)||extraExtended?1u:0u)|(up?2u:0u));
+        return Event(0,(int)(scan&255),8u|((scan&0xFF00)==0xE000||extraExtended?1u:0u)|(up?2u:0u));
+    }
+    internal static Input[] ChordEvents(int vk,uint scan,VrModifiers mods,int required,int physicallyHeld,bool keypadEnter=false){
+        var list=new List<Input>();var pressed=new List<int>();
+        for(int i=0;i<4;i++){
+            if((mods.State[i]!=0||(required&(1<<i))!=0)&&(physicallyHeld&(1<<i))==0){
+                pressed.Add(i);list.Add(PhysicalEvent(ModKeys[i],(uint)ModScans[i],false));
+            }
+        }
+        list.Add(PhysicalEvent(vk,scan,false,keypadEnter));
+        list.Add(PhysicalEvent(vk,scan,true,keypadEnter));
+        for(int i=pressed.Count-1;i>=0;i--){int k=pressed[i];list.Add(PhysicalEvent(ModKeys[k],(uint)ModScans[k],true));}
+        return list.ToArray();
+    }
     static bool Extended(int key){return key==0x21||key==0x22||key==0x23||key==0x24||(key>=0x25&&key<=0x28)||key==0x2C||key==0x2D||key==0x2E||key==0x6F||key==0x5B||key==0x5D;}
     internal static Input Event(int vk,int scan,uint flags){return new Input{type=1,data=new InputUnion{key=new Keyboard{vk=(ushort)vk,scan=(ushort)scan,flags=flags}}};}
     static void Pair(List<Input> list,int vk,int scan,uint flags){list.Add(Event(vk,scan,flags));list.Add(Event(vk,scan,flags|2));}
     internal static Input[] TextEvents(string s){var list=new List<Input>();foreach(char c in s)Pair(list,0,c,4);return list.ToArray();}
     internal static bool Send(IntPtr target,int vk,string literal,VrModifiers mods,bool phrase,bool keypadEnter=false){
         if(target==IntPtr.Zero||target!=GetForegroundWindow())return false;
-        var list=new List<Input>();var pressed=new List<int>();int required=0;
-        // Dedicated symbols are literal, but Ctrl/Alt combinations use the active layout.
-        if(!phrase&&literal!=null&&literal.Length==1&&(mods.State[1]!=0||mods.State[2]!=0)){
-            uint pid;short m=VkKeyScanEx(literal[0],GetKeyboardLayout(GetWindowThreadProcessId(target,out pid)));
-            if(m!=-1){vk=m&255;required=(m>>8)&7;literal=null;}
+        int required=0;uint pid;
+        IntPtr layout=GetKeyboardLayout(GetWindowThreadProcessId(target,out pid));
+        // Literal symbols alone are Unicode text. With a modifier selected they
+        // become layout-specific physical keys rather than swallowing the chord.
+        if(!phrase&&literal!=null&&literal.Length==1&&mods.State.Any(x=>x!=0)){
+            short m=VkKeyScanEx(literal[0],layout);
+            if(m==-1)return false;
+            vk=m&255;required=(m>>8)&7;literal=null;
         }
+        int held=0;
+        for(int i=0;i<4;i++)if((GetAsyncKeyState(GenericMods[i])&0x8000)!=0)held|=1<<i;
+        Input[] arr;
         if(!phrase&&literal==null){
-            for(int i=0;i<4;i++)if((mods.State[i]!=0||(required&(1<<i))!=0)&&(GetAsyncKeyState(ModKeys[i])&0x8000)==0){pressed.Add(ModKeys[i]);list.Add(Event(ModKeys[i],0,Extended(ModKeys[i])?1u:0u));}
-            Pair(list,vk,0,Extended(vk)||keypadEnter?1u:0u);
-            for(int i=pressed.Count-1;i>=0;i--)list.Add(Event(pressed[i],0,Extended(pressed[i])?3u:2u));
-        }else list.AddRange(TextEvents(literal??""));
-        if(list.Count==0)return true;
+            uint scan=keypadEnter?0xE01Cu:MapVirtualKeyEx((uint)vk,4,layout);
+            arr=ChordEvents(vk,scan,mods,required,held,keypadEnter);
+        }else arr=TextEvents(literal??"");
+        if(arr.Length==0)return true;
         if(target!=GetForegroundWindow())return false;
-        var arr=list.ToArray();uint sent=SendInput((uint)arr.Length,arr,Marshal.SizeOf(typeof(Input)));
+        uint sent=SendInput((uint)arr.Length,arr,Marshal.SizeOf(typeof(Input)));
         if(sent!=(uint)arr.Length&&sent>0){
-            // Do not leave injected modifiers down after an interrupted batch.
-            var release=pressed.Select(k=>Event(k,0,Extended(k)?3u:2u)).ToArray();
+            // Release only key-downs actually injected by the partial batch.
+            var pending=new List<Input>();
+            for(int i=0;i<(int)sent;i++){
+                var ev=arr[i];var key=ev.data.key;
+                if((key.flags&2)==0)pending.Add(ev);
+                else{int which=pending.FindLastIndex(x=>x.data.key.vk==key.vk&&x.data.key.scan==key.scan&&(x.data.key.flags&~2u)==(key.flags&~2u));if(which>=0)pending.RemoveAt(which);}
+            }
+            pending.Reverse();
+            var release=pending.Select(x=>Event(x.data.key.vk,x.data.key.scan,x.data.key.flags|2)).ToArray();
             if(release.Length>0)SendInput((uint)release.Length,release,Marshal.SizeOf(typeof(Input)));
         }
         return sent==(uint)arr.Length;
@@ -125,18 +160,18 @@ internal sealed class VrKeyboard:IDisposable {
     internal void SendHotkey(VrHotkey hotkey){
         IntPtr target=VrInput.GetForegroundWindow();if(panel==null||target==panel.Handle||!hotkey.Valid)return;
         bool ok=VrInput.Send(target,hotkey.Key,null,hotkey.Modifiers(),false);
-        Mods.Consume();Status=ok?"":"ホットキーを送信できません";panel.InvalidateInput();
+        if(ok)Mods.Consume();Status=ok?"":"ホットキーを送信できません";panel.InvalidateInput();
     }
     internal void PageHotkeys(int delta){int n=Math.Max(1,(S.Hotkeys.Count+5)/6);HotkeyPage=(HotkeyPage+delta+n)%n;RefreshLayout();}
     internal void Send(VrKey key){
         IntPtr target=VrInput.GetForegroundWindow();
         if(panel==null||target==panel.Handle)return;
         bool ok=VrInput.Send(target,key.Vk,key.Literal,Mods,false,key.PadEnter);
-        Mods.Consume();Status=ok?"":"入力できません（入力先・管理者権限を確認）";panel.InvalidateInput();
+        if(ok)Mods.Consume();Status=ok?"":"入力できません（入力先・管理者権限を確認）";panel.InvalidateInput();
     }
     internal void Insert(string value){
         IntPtr target=VrInput.GetForegroundWindow();if(panel==null||target==panel.Handle)return;
-        bool ok=VrInput.Send(target,0,value,Mods,true);Mods.Consume();Status=ok?"":"定型文を入力できません";panel.InvalidateInput();
+        bool ok=VrInput.Send(target,0,value,Mods,true);if(ok)Mods.Consume();Status=ok?"":"定型文を入力できません";panel.InvalidateInput();
     }
     internal void ChangeSize(int delta){S.KeySize=Math.Max(36,Math.Min(110,S.KeySize+delta));RefreshLayout();Save();}
     internal void TogglePhrases(){PhrasePanel=!PhrasePanel;S.ShowPhrases=PhrasePanel;PhrasePage=0;RefreshLayout();Save();}
@@ -223,6 +258,8 @@ internal sealed class VrPanel:Form {
     static VrKey L(string label){return new VrKey{Label=label,Literal=label};}
     static VrKey A(string label,Action a){return new VrKey{Label=label,Action=a};}
     static VrKey M(string label,int i){return new VrKey{Label=label,Modifier=i};}
+    internal VrKey[] InputKeys{get{return keys.Where(x=>x.Action==null).ToArray();}}
+    internal Rectangle[] AllKeyBounds{get{return keys.Select(x=>x.Bounds).ToArray();}}
     internal string[] KeyLabels{get{return keys.Select(x=>x.Label).ToArray();}}
     internal Rectangle[] PadKeyBounds{get{return keys.Where(x=>x.IsPad).Select(x=>x.Bounds).ToArray();}}
     internal Rectangle KeyBounds(string label){return keys.First(x=>x.Label==label).Bounds;}
@@ -311,7 +348,7 @@ internal sealed class VrPanel:Form {
     protected override void OnMouseUp(MouseEventArgs e){
         if(e.Button!=MouseButtons.Left)return;if(dragging){dragging=false;Capture=false;owner.DragDone();return;}
         var k=down;down=null;Capture=false;if(k!=null)Invalidate(k.Bounds);if(k==null||!k.Bounds.Contains(e.Location))return;owner.PlayClick();
-        if(k.Modifier>=0){int now=Environment.TickCount;bool twice=lastModifier==k&&unchecked((uint)(now-lastTick))<=(uint)SystemInformation.DoubleClickTime;owner.Mods.Click(k.Modifier,twice);lastModifier=twice?null:k;lastTick=now;InvalidateInput();}
+        if(k.Modifier>=0){int now=Environment.TickCount;bool twice=lastModifier==k&&unchecked((uint)(now-lastTick))<=(uint)SystemInformation.DoubleClickTime;owner.Mods.Click(k.Modifier,twice);lastModifier=twice?null:k;lastTick=now;owner.Status=String.Join(" + ",new[]{"Shift","Ctrl","Alt","Win"}.Where((name,i)=>owner.Mods.State[i]!=0).ToArray());InvalidateInput();}
         else{lastModifier=null;if(k.Action!=null)k.Action();else owner.Send(k);}
     }
 }

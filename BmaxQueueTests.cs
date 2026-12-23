@@ -209,6 +209,21 @@ exit 0
         int expected=IntPtr.Size==8?40:28;
         Check(System.Runtime.InteropServices.Marshal.SizeOf(typeof(VrInput.Input))==expected,"VR native INPUT structure size");
         var events=VrInput.TextEvents("A_日");Check(events.Length==6&&events[0].data.key.scan==65&&events[1].data.key.flags==6&&events[4].data.key.scan=='日',"VR Unicode text events");
+        // Scan-code sequence is tested without injecting global shortcuts into CI.
+        var combo=new VrModifiers();combo.State[0]=combo.State[1]=combo.State[2]=1;
+        var chord=VrInput.ChordEvents(65,0x1E,combo,0,0);
+        Check(chord.Select(e=>(int)e.data.key.scan).SequenceEqual(new[]{0x2A,0x1D,0x38,0x1E,0x1E,0x38,0x1D,0x2A}),"Physical Shift/Ctrl/Alt chord order");
+        Check(chord.Take(4).All(e=>e.data.key.vk==0&&e.data.key.flags==8)&&chord.Skip(4).All(e=>e.data.key.flags==10),"Physical make and break flags");
+        foreach(int i in Enumerable.Range(0,4)){
+            var modifier=new VrModifiers();modifier.State[i]=1;
+            var keys=VrInput.ChordEvents(67,0x2E,modifier,0,0);
+            Check(keys.Length==4&&keys[0].data.key.scan==new[]{0x2A,0x1D,0x38,0x5B}[i]&&keys[3].data.key.scan==keys[0].data.key.scan,"Single modifier chord "+i);
+            Check(VrInput.ChordEvents(67,0x2E,modifier,0,1<<i).Length==2,"Already-held modifier not released "+i);
+        }
+        Check(VrInput.ChordEvents(13,0x1C,new VrModifiers(),0,0,true)[0].data.key.flags==9,"Numpad Enter extended");
+        Check(VrInput.PhysicalEvent(37,0xE04B,false).data.key.flags==9,"Navigation extended");
+        Check(VrInput.PhysicalEvent(0x1C,0x79,false).data.key.vk==0x1C,"IME preserves virtual key");
+        Check(VrInput.PhysicalEvent(19,0xE11D,false).data.key.vk==19,"Pause preserves virtual key");
         string path=Path.Combine(root,"vr","keyboard.xml");var settings=VrKeyboardSettings.Defaults();settings.Gap=444;settings.Mirror=true;settings.Phrases.Add("試験");settings.ClickSound=false;settings.SoundPath="click.m4a";settings.Anchor=1;settings.Hotkeys.Add(new VrHotkey{Name="操作",Ctrl=true,Shift=true,Alt=true,Key=65});settings.Skins.Add(new VrSkin{Name="test"});settings.SelectedSkin=1;settings.Skins[1].Vowels.KeyOpacity=30;settings.Save(path);
         settings=VrKeyboardSettings.Load(path);Check(settings.Gap==444&&settings.Mirror&&settings.SelectedSkin==1&&settings.Skins[1].Vowels.KeyOpacity==30&&settings.Phrases.Contains("試験"),"VR keyboard settings round-trip");
         Check(!settings.ClickSound&&settings.SoundPath=="click.m4a"&&settings.Anchor==1&&settings.Hotkeys.Count==1&&settings.Hotkeys[0].Valid&&settings.Hotkeys[0].Modifiers().State.SequenceEqual(new[]{1,1,1,0}),"VR sound, anchor and hotkey persistence");
@@ -217,6 +232,20 @@ exit 0
         using(var keyboard=new VrKeyboard(Path.Combine(root,"vrui")))
         using(var panel=new VrPanel(keyboard)){
             panel.Build(45);Check(panel.NonActivating,"VR keyboard retains foreground focus");
+            foreach(var key in panel.InputKeys){
+                if(key.Modifier>=0){Check(key.Modifier<4,"Valid modifier "+key.Label);continue;}
+                if(key.Literal!=null){Check(VrInput.TextEvents(key.Literal).Length==2*key.Literal.Length,"Literal key "+key.Label);continue;}
+                Check(key.Vk>0&&key.Vk<=255,"Mapped virtual key "+key.Label);
+                foreach(int mask in Enumerable.Range(0,8)){
+                    var modifiers=new VrModifiers();for(int bit=0;bit<3;bit++)modifiers.State[bit]=(mask>>bit)&1;
+                    var batch=VrInput.ChordEvents(key.Vk,0,modifiers,0,0,key.PadEnter);
+                    Check(batch.Length==2+2*modifiers.State.Sum(),"All key chord generation "+key.Label);
+                    Check(batch.Take(batch.Length/2).All(e=>(e.data.key.flags&2)==0)&&batch.Skip(batch.Length/2).All(e=>(e.data.key.flags&2)!=0),"All key release balance "+key.Label);
+                }
+            }
+            var bounds=panel.AllKeyBounds;
+            for(int i=0;i<bounds.Length;i++)for(int j=i+1;j<bounds.Length;j++)Check(!bounds[i].IntersectsWith(bounds[j]),"No overlapping key hitboxes");
+
             Check(String.Concat(panel.KeyLabels.Where(x=>x.Length==1&&x[0]>='A'&&x[0]<='Z').OrderBy(x=>x))=="ABCDEFGHIJKLMNOPQRSTUVWXYZ","Complete QWERTY alphabet");
             Check("()[]-+_:;".All(c=>panel.KeyLabels.Contains(c.ToString())),"Curated direct symbols retained");
             Check(Enumerable.Range(1,12).All(i=>panel.KeyLabels.Contains("F"+i)),"F1-F12 present");
@@ -658,16 +687,14 @@ exit 0
             foreach(string n in new[]{"[27002] 06","[27001] 07","127001 06","270010 06","27001 106","27001 060","06 [27001]"})
                 Check(!ExplorerFiles.Matches(new ExplorerEntry{Name=n},0,query),"No wrong song number match: "+n);
         }
-        foreach(string id in new[]{"2701","27001","20270101","27'00","27'001","27’00"}){
-            foreach(string other in new[]{"2701","27001","20270101","27'00","27'001","27’00"}){
+        foreach(string id in new[]{"2701","27001","20270101"}){
+            foreach(string other in new[]{"2701","27001","20270101"}){
                 var entry=new ExplorerEntry{Name="Dark Tango ["+other+"] 06.mp3"};
                 Check(ExplorerFiles.Matches(entry,0,id)==(id==other),"Exact bare series "+id+" vs "+other);
                 Check(ExplorerFiles.Matches(entry,0,"["+id+"] 06")==(id==other),"Exact series and track "+id+" vs "+other);
             }
         }
         Check(ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [2701] 06"},0,"270x"),"Four-digit wildcard");
-        Check(ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [27'00] 06"},0,"27'0x"),"Separated four-digit wildcard");
-        Check(!ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [27'000] 06"},0,"27'0x"),"Separated wildcard excludes five digits");
         Check(!ExplorerFiles.Matches(new ExplorerEntry{Name="Dark Tango [27001] 06"},0,"270x"),"Four-digit wildcard excludes five digits");
         string dir=Path.Combine(root,"folder-search");Directory.CreateDirectory(dir);
         string child=Path.Combine(dir,"Beat Sage [27001] song 06");

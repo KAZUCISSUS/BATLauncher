@@ -18,7 +18,7 @@ def audio_effects(track):
 
 class SeriesCompatibility(unittest.TestCase):
     def test_exact_widths(self):
-        for code in ("2701","27001","20270101","27'00","27'001","27’00"):
+        for code in ("2701","27001","20270101"):
             self.assertEqual(c.normalize_theme("Dark Tango ["+code+"] 01"),"Dark Tango")
             self.assertEqual(c.normalize_theme("Dark Tango ["+code+"]"),"Dark Tango")
         self.assertEqual(c.normalize_theme("Dark Tango [270] 01"),"Dark Tango [270] 01")
@@ -29,14 +29,48 @@ class SeriesCompatibility(unittest.TestCase):
             source='@echo off\nrem = r"""\nexit /b\n"""\nimport re,sys\nNUMBER = r"(?:[0-9]{8}|[0-9]{5})"\ndef project_profile(p): return re.fullmatch(NUMBER,p)\ndef project_bytes(*args): pass\nif __name__=="__main__":\n    assert sys.argv[1]=="2701" and project_profile(sys.argv[1])\n    print(__file__)\n'
             bat.write_text(source,encoding="utf-8")
             ns=c.load_base(bat)
-            for code in ("2701","27001","20270101","27'00","27'001","27’00"):
+            for code in ("2701","27001","20270101"):
                 self.assertTrue(ns["project_profile"](code))
             self.assertFalse(ns["project_profile"]("270"))
-            self.assertFalse(ns["project_profile"]("27'0000"))
+            self.assertFalse(ns["project_profile"]("27'00"))
             output=subprocess.check_output([sys.executable,str(Path(c.__file__).absolute()),"--run-legacy",str(bat),"2701"],encoding="utf-8")
             self.assertIn(str(bat),output)
             self.assertEqual(bat.read_text(encoding="utf-8"),source)
             self.assertEqual(c.series_compat(c.series_compat(source)),c.series_compat(source))
+
+class EmbeddedTags(unittest.TestCase):
+    def test_boundary_keeps_grouping_and_new_tags(self):
+        source = """
+import re
+def profile(genre):
+    title = " ".join(["FOUR SEASONS", "[2702]", "01"] + ([genre] if genre else []))
+    return dict(TALB="FOUR SEASONS",TPE2="[2702]",TCOM="春夏秋冬",TPE1="春夏秋冬 BAND [春]",TRCK="01",TIT2=title,TCON=genre)
+def update_tag(old, fields, source, output, item=None):
+    return fields
+def verify_id3(tag, fields, picture):
+    return fields
+def trailing_tags(tag, fields, picture):
+    return fields
+"""
+        ns={}
+        patched=c.tag_compat(source)
+        self.assertEqual(c.tag_compat(patched),patched)
+        exec(patched,ns)
+        for i,season in enumerate(("SPRING","SUMMER","AUTUMN","WINTER"),1):
+            f=ns["profile"](f"0{i}-{season}")
+            self.assertEqual(f["TIT2"],f"FOUR SEASONS [2702] 01 {i}-{season}")
+            expected=dict(f,TALB="FOUR SEASONS [2702]",TPE2="春夏秋冬",TCON=f"{i}-{season}")
+            self.assertEqual(ns["update_tag"](None,f,None,None),expected)
+            self.assertEqual(ns["verify_id3"](None,f,None),expected)
+            self.assertEqual(ns["trailing_tags"](None,f,None),expected)
+            self.assertEqual(f["TPE2"],"[2702]")
+            self.assertEqual(f["TALB"],"FOUR SEASONS")
+            self.assertEqual(f["TCON"],f"0{i}-{season}")
+        for code in ("2702","27002","20270102"):
+            f=dict(TALB="Lo-Fi JAZZ",TPE2=f"[{code}]",TCOM="春夏秋冬",TIT2=f"Lo-Fi JAZZ [{code}] 01",TRCK="01",COMM="⚠️")
+            actual=ns["update_tag"](None,f,None,None)
+            self.assertEqual(actual,dict(f,TALB=f"Lo-Fi JAZZ [{code}]",TPE2="春夏秋冬"))
+            self.assertEqual(ns["verify_id3"](None,actual,None),actual)
 
 class CinemaExistingMovie(unittest.TestCase):
     def test_preserves_video_and_reuses_project(self):

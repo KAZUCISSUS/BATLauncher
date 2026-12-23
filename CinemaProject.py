@@ -13,8 +13,8 @@ from pathlib import Path, PureWindowsPath
 WIDTH, HEIGHT, FPS = 2560, 1440, 60
 LEAD, TAIL = 2 * FPS, 3 * FPS
 
-# Numeric IDs are opaque strings: accept the existing compact forms and YY'NN / YY'NNN.
-SERIES_NUMBER = r"(?:[0-9]{8}|[0-9]{5}|[0-9]{4}|[0-9]{2}[\x27\u2019][0-9]{2,3})"
+# Numeric IDs are opaque strings: accept the existing digit-only compact forms.
+SERIES_NUMBER = r"(?:[0-9]{8}|[0-9]{5}|[0-9]{4})"
 
 def series_compat(source):
     # Adapt only known regex literals; no original file, title, or stored ID is rewritten.
@@ -24,7 +24,51 @@ def series_compat(source):
     for grammar in plain + digits:
         source = source.replace("(?:" + grammar + ")", SERIES_NUMBER)
         source = source.replace("(" + grammar + ")", "(" + SERIES_NUMBER + ")")
+    # Normalize bracketed ID regexes used by older project parsers as well.
+    source = source.replace(r"(\d{5}|\d{8})", "(" + SERIES_NUMBER + ")")
     return source
+
+def tag_compat(source):
+    """Keep internal grouping keys separate from the actual embedded metadata."""
+    marker = "def _launcher_embedded_fields("
+    if marker in source:
+        return source
+    headers = (
+        "def update_tag(old, fields, source, output, item=None):",
+        "def verify_id3(tag, fields, picture):",
+        "def trailing_tags(tag, fields, picture):",
+    )
+    if not all(h in source for h in headers):
+        return source
+    # Keep the older two-digit genre internally for scene index calculations.
+    # Only the emitted title (also the filename) and embedded genre change.
+    old_title = " + ([genre] if genre else [])"
+    source = source.replace(old_title, " + ([genre.lstrip('0')] if genre else [])")
+    helper = r"""
+def _launcher_embedded_fields(fields):
+    result = dict(fields)
+    code = result.get('TPE2', '')
+    if re.fullmatch(r'\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\]', code):
+        result['TALB'] = result['TALB'] + ' ' + code
+        result['TPE2'] = result['TCOM']
+    genre = result.get('TCON', '')
+    if re.fullmatch(r'0?[1-4]-(?:SPRING|SUMMER|AUTUMN|WINTER)', genre):
+        result['TCON'] = genre.lstrip('0')
+        if result.get('TIT2', '').endswith(' ' + genre):
+            result['TIT2'] = result['TIT2'][:-len(genre)] + result['TCON']
+    return result
+
+"""
+    source = source.replace(headers[0], helper + headers[0], 1)
+    for header in headers:
+        source = source.replace(header, header + "\n    fields = _launcher_embedded_fields(fields)", 1)
+    # Preserve account-based artist overrides; add the known winter variant
+    # when the legacy configuration has only the Christmas variant.
+    source = source.replace('"Lo-Fi JAZZ CHRISTMAS": "冬",', '"Lo-Fi JAZZ CHRISTMAS": "冬",\n    "Lo-Fi JAZZ NEWYEAR": "冬",') if '"Lo-Fi JAZZ NEWYEAR"' not in source else source
+    return source
+
+def compatible_source(source):
+    return tag_compat(series_compat(source))
 
 def load_base(bat):
     source = bat.read_text(encoding="utf-8-sig")
@@ -33,7 +77,7 @@ def load_base(bat):
     # Same user-configured executable BAT as the existing project preset;
     # load Python definitions without invoking its guarded main or render queue.
     ns = {"__name__": "cinema_settings", "__file__": str(bat)}
-    exec(compile(series_compat(source).split("\n", 1)[1], str(bat), "exec"), ns)
+    exec(compile(compatible_source(source).split("\n", 1)[1], str(bat), "exec"), ns)
     return ns
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg")
@@ -78,11 +122,11 @@ def is_wide(ns, image):
 def normalize_theme(name):
     # Older project BATs don't expose theme_key. Keep the matching rule here.
     stem = " ".join(unicodedata.normalize("NFKC", name).split())
-    stem = re.sub(r" *\[ *(\d{4}|\d{5}|\d{8}|\d{2}[\x27\u2019]\d{2,3}) *\] *", r" [\1] ", stem).strip()
-    match = re.fullmatch(r"(.+?) +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8}|[0-9]{2}[\x27\u2019][0-9]{2,3})\] +[0-9]{1,2}", stem)
+    stem = re.sub(r" *\[ *(\d{4}|\d{5}|\d{8}) *\] *", r" [\1] ", stem).strip()
+    match = re.fullmatch(r"(.+?) +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\] +[0-9]{1,2}", stem)
     if match:
         return match[1].strip()
-    return re.sub(r" +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8}|[0-9]{2}[\x27\u2019][0-9]{2,3})\]$", "", stem).strip()
+    return re.sub(r" +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\]$", "", stem).strip()
 
 def artwork_key(ns, name):
     key = normalize_theme(name)
@@ -366,7 +410,7 @@ def main():
         sys.argv=sys.argv[2:]
         sys.path.insert(0,str(bat.parent))
         ns={"__name__":"__main__","__file__":str(bat)}
-        exec(compile(series_compat(source).split("\n",1)[1],str(bat),"exec"),ns)
+        exec(compile(compatible_source(source).split("\n",1)[1],str(bat),"exec"),ns)
         return
     if len(sys.argv)>3 and sys.argv[2] in ("--portrait", "--wide"):
         ns=load_base(Path(sys.argv[1]).absolute())
