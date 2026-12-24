@@ -118,8 +118,19 @@ def _launcher_original_profile(path):"""
 def compatible_source(source):
     return numbered_wav_guard(tag_compat(series_compat(source)))
 
+def read_batch_source(bat):
+    data = bat.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        source = data.decode("utf-16")
+    else:
+        try:
+            source = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            source = data.decode("cp932")
+    return source.replace("\r\n", "\n").replace("\r", "\n")
+
 def load_base(bat):
-    source = bat.read_text(encoding="utf-8-sig")
+    source = read_batch_source(bat)
     if not source.lower().startswith("@echo off") or "def project_profile(" not in source or "def project_bytes(" not in source:
         raise ValueError("既存のMP3化/AviUtl2プロジェクト生成BATを設定してください")
     # Same user-configured executable BAT as the existing project preset;
@@ -452,7 +463,7 @@ def generate(ns, track):
 def main():
     if len(sys.argv)>3 and sys.argv[1]=="--run-legacy":
         bat=Path(sys.argv[2]).absolute()
-        source=bat.read_text(encoding="utf-8-sig")
+        source=read_batch_source(bat)
         if not source.lower().startswith("@echo off") or "def project_profile(" not in source or "def project_bytes(" not in source:
             raise ValueError("内蔵実行に対応しないBAT")
         sys.argv=sys.argv[2:]

@@ -560,6 +560,30 @@ internal sealed class DirectPythonBatch:IDisposable {
     internal const string UploadCode="import os,sys,importlib.util,pathlib; p=pathlib.Path('upload_youtube.py').resolve(); s=importlib.util.spec_from_file_location('yt_upload',p); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); a=os.environ['YT_UPLOAD_ACCOUNT']; m.TOKEN_PATH=m.BASE_DIR/('token.json' if a=='A' else 'token_'+a+'.json'); m.PLAYLIST_RULES_PATH=m.BASE_DIR/('playlist_rules.json' if a=='A' else 'playlist_rules_'+a+'.json'); sys.exit(m.main())";
     internal System.Diagnostics.ProcessStartInfo Start;
     string temp;
+    internal static bool ManagedPayload(string raw){
+        if(String.IsNullOrEmpty(raw))return false;
+        raw=raw.TrimStart('\uFEFF').Replace("\r\n","\n").Replace('\r','\n');
+        var lines=raw.Split('\n');
+        if(lines.Length<3||!lines[0].Trim().Equals("@echo off",StringComparison.OrdinalIgnoreCase)||lines[1].Trim()!="rem = r\"\"\"")return false;
+        int end=raw.IndexOf("\nrem \"\"\"",StringComparison.Ordinal);
+        if(end<0)return false;
+        string code=raw.Substring(end);
+        return new[]{"def profile(path):","def project_profile(","def project_bytes(","def convert(","def update_tag(old, fields, source, output, item=None):","def verify_id3(tag, fields, picture):","def trailing_tags(tag, fields, picture):","def main("}.All(x=>code.Contains(x));
+    }
+    internal static bool IsManagedWav(Preset p){
+        return !p.Bmax&&!p.ConvertM4a&&!p.NormalizeAudio&&!p.Cinema&&p.ArtworkKind==0&&!p.NativeInitial&&!p.NativeExpert&&
+            (String.Equals(p.Name,"WAV → MP3変換",StringComparison.OrdinalIgnoreCase)||(Path.GetFileNameWithoutExtension(p.Bat)??"").StartsWith("MP3化",StringComparison.OrdinalIgnoreCase));
+    }
+    internal static string ReadSource(Preset p){
+        byte[] bytes;
+        if(LocalBatLease.HasCopy(p))bytes=Convert.FromBase64String(p.BatPayload);
+        else if(File.Exists(p.Bat)&&new FileInfo(p.Bat).Length<=16*1024*1024)bytes=File.ReadAllBytes(p.Bat);
+        else return "";
+        if(bytes.Length>=2&&bytes[0]==255&&bytes[1]==254)return Encoding.Unicode.GetString(bytes).TrimStart('\uFEFF');
+        if(bytes.Length>=2&&bytes[0]==254&&bytes[1]==255)return Encoding.BigEndianUnicode.GetString(bytes).TrimStart('\uFEFF');
+        try{return new UTF8Encoding(false,true).GetString(bytes);}
+        catch(DecoderFallbackException){return Encoding.GetEncoding(932,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback).GetString(bytes);}
+    }
     internal static string Kind(string raw){
         if(String.IsNullOrEmpty(raw))return "";
         raw=raw.TrimStart('\uFEFF').Replace("\r\n","\n");
@@ -591,22 +615,31 @@ internal sealed class DirectPythonBatch:IDisposable {
     }
     internal static string StoredKind(Preset p){
         try{
-            byte[] bytes;
-            if(LocalBatLease.HasCopy(p))bytes=Convert.FromBase64String(p.BatPayload);
-            else if(File.Exists(p.Bat)&&new FileInfo(p.Bat).Length<=16*1024*1024)bytes=File.ReadAllBytes(p.Bat);
-            else return "";
-            try{return Kind(new UTF8Encoding(false,true).GetString(bytes));}
-            catch(DecoderFallbackException){string k=Kind(Encoding.GetEncoding(932).GetString(bytes));return k.StartsWith("youtube:",StringComparison.Ordinal)?k:"";}
+            string raw=ReadSource(p),kind=Kind(raw);
+            // Known full MP3/AviUtl2 payload: the shell wrapper is only a
+            // bootstrap. For the requested managed preset, use verified Python
+            // instead of rejecting due to wrapper spelling or text encoding.
+            if(kind==""&&(IsManagedWav(p)||PresetTargets.IsAviProject(p))&&ManagedPayload(raw))return "mp3";
+            return kind;
         }catch{return "";}
+    }
+    internal static Preset SharedWavSource(Preset p,IEnumerable<Preset> presets){
+        if(!IsManagedWav(p)||PresetTargets.IsAviProject(p)||StoredKind(p)=="mp3")return null;
+        // Only a previously registered AviUtl2 source with the complete
+        // WAV tag writer is eligible; don't infer or run arbitrary BATs.
+        var candidates=new List<Preset>();
+        foreach(var candidate in presets.Where(x=>x!=p&&PresetTargets.IsAviProject(x)&&LocalBatLease.Available(x))){
+            try{if(StoredKind(candidate)=="mp3"&&ManagedPayload(ReadSource(candidate)))candidates.Add(candidate);}catch{}
+        }
+        var unique=candidates.GroupBy(x=>Path.GetFullPath(x.Bat),StringComparer.OrdinalIgnoreCase).ToArray();
+        return unique.Length==1?unique[0].First():null;
     }
     internal static DirectPythonBatch Prepare(Preset p,string workingDirectory,string[] argv){
         string kind=StoredKind(p);
         if(kind==""){
             // Never silently run a stale MP3 converter for a numbered Suno WAV.
             // An ordinary custom BAT remains untouched.
-            string name=Path.GetFileNameWithoutExtension(p.Bat)??"";
-            bool managed=name.StartsWith("MP3化",StringComparison.OrdinalIgnoreCase)||String.Equals(p.Name,"WAV → MP3変換",StringComparison.OrdinalIgnoreCase);
-            if(managed&&argv.Any(x=>String.Equals(Path.GetExtension(x),".wav",StringComparison.OrdinalIgnoreCase)||Directory.Exists(x)))
+            if(IsManagedWav(p)&&argv.Any(x=>String.Equals(Path.GetExtension(x),".wav",StringComparison.OrdinalIgnoreCase)||Directory.Exists(x)))
                 throw new IOException("MP3化の互換処理を確認できません。タグなし変換を防ぐため停止しました。登録BATの設定を確認してください。");
             return null;
         }

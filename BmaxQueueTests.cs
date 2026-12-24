@@ -340,6 +340,21 @@ exit 0
         File.WriteAllText(mp3bat,"@echo off\necho unrecognized");bool blocked=false;
         try{using(DirectPythonBatch.Prepare(unsnap,folder,new[]{Path.Combine(folder,"2708 Dark Gothic TANGO (9).wav")})){} }catch(IOException){blocked=true;}
         Check(blocked,"Prevent silent stale managed converter fallback");
+        string full=hybrid.Replace("py -3 -u -x \"%~f0\" %*","rem alternate bootstrap").Replace("python.exe -u -x \"%~f0\" %*","rem alternate fallback")
+            +"def profile(path): pass\ndef convert(source,fields,output,test_mode): pass\ndef update_tag(old, fields, source, output, item=None): pass\ndef verify_id3(tag, fields, picture): pass\ndef trailing_tags(tag, fields, picture): pass\ndef main(): pass\n# 日本語\n";
+        Check(DirectPythonBatch.ManagedPayload(full),"Managed payload independent of bootstrap spelling");
+        string sharedPath=Path.Combine(folder,"common.bat");
+        File.WriteAllText(sharedPath,full,System.Text.Encoding.GetEncoding(932));
+        var shared=new Preset{Name="AviUtl2 プロジェクト生成",Bat=sharedPath,Extensions=".mp3"};
+        Check(DirectPythonBatch.StoredKind(shared)=="mp3","CP932 managed payload recognized");
+        Check(DirectPythonBatch.SharedWavSource(unsnap,new[]{unsnap,shared})==shared,"Reuse existing registered compatible AviUtl2 source");
+        Check(DirectPythonBatch.SharedWavSource(unsnap,new[]{unsnap})==null,"No unrelated fallback");
+        string secondPath=Path.Combine(folder,"other.bat");File.WriteAllText(secondPath,full);
+        var second=new Preset{Name="AviUtl2 プロジェクト生成 2",Bat=secondPath};
+        Check(DirectPythonBatch.SharedWavSource(unsnap,new[]{unsnap,shared,second})==null,"Ambiguous compatible sources not chosen");
+        File.WriteAllText(mp3bat,full,System.Text.Encoding.Unicode);
+        Check(DirectPythonBatch.StoredKind(unsnap)=="mp3"&&DirectPythonBatch.SharedWavSource(unsnap,new[]{unsnap,shared})==null,"Own UTF16 source takes priority");
+
 
         foreach(string account in new[]{"A","B","C"}){
             string[] wrapper={"@echo off","setlocal","cd /d \"%~dp0\"","set \"YT_UPLOAD_ACCOUNT="+account+"\"","if \"%~1\"==\"\" (","echo Drag one or more video files onto this BAT.","pause","exit /b 1",")",

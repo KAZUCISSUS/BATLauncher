@@ -569,7 +569,8 @@ class Launcher : Form {
             buttons.Controls.Clear();
             foreach(var p in DisplayPresets(visible)){
                 Preset item=p;
-                string title=item.Name+((LocalBatLease.HasCopy(item))?(item.NativeExpert||DirectPythonBatch.StoredKind(item)!=""?"  [内蔵]":"  [BAT保存]"):"")+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):(item.Cinema||item.ArtworkKind!=0)?CinemaBase()==null:!item.NativeInitial&&!item.ConvertM4a&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
+                bool shared=DirectPythonBatch.SharedWavSource(item,config.Presets)!=null;
+                string title=item.Name+(shared?"  [共通BAT内蔵]":(LocalBatLease.HasCopy(item))?(item.NativeExpert||DirectPythonBatch.StoredKind(item)!=""?"  [内蔵]":"  [BAT保存]"):"")+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):(item.Cinema||item.ArtworkKind!=0)?CinemaBase()==null:!item.NativeInitial&&!item.ConvertM4a&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
                 var b=new OperationButton{Text=title,Height=LauncherSkin.Height(43),FlatStyle=FlatStyle.Flat,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand,AutoEllipsis=true};
                 b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;
                 b.Click+=delegate{if(PresetTargets.Visible(config.Presets,TargetInputs()).Contains(item)){active=item;UpdateState();}else ShowJobs();};
@@ -623,8 +624,19 @@ class Launcher : Form {
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
     int EnqueueJob(Preset p,string[] inputs,string wd,string queue,Preset owner=null){
-        var j=new LauncherJob{Id=nextJobId++,Preset=p.Snapshot(),OwnerPreset=owner??active??p,Inputs=(string[])inputs.Clone(),Status="順番待ち",Waiting=true,WorkingDirectory=wd,BmaxQueue=queue};
+        Preset actual=p;string sharedLog=null;
+        if(inputs.Length>0&&inputs.All(x=>String.Equals(Path.GetExtension(x),".wav",StringComparison.OrdinalIgnoreCase)||Directory.Exists(x))){
+            var shared=DirectPythonBatch.SharedWavSource(p,config.Presets);
+            if(shared!=null){
+                actual=p.Snapshot();
+                LocalBatLease.UseSource(actual,shared);
+                wd=String.IsNullOrWhiteSpace(shared.WorkingDirectory)?Path.GetDirectoryName(shared.Bat):shared.WorkingDirectory;
+                sharedLog="WAV変換専用の共通Python処理を使用: "+Path.GetFileName(shared.Bat);
+            }
+        }
+        var j=new LauncherJob{Id=nextJobId++,Preset=actual.Snapshot(),OwnerPreset=owner??active??p,Inputs=(string[])inputs.Clone(),Status="順番待ち",Waiting=true,WorkingDirectory=wd,BmaxQueue=queue};
         waiting.Add(j);history.Add(j);
+        if(sharedLog!=null)JobLog(j,sharedLog);
         string reason=JobScheduling.WaitingReason(j,waiting,running);
         if(reason!=null){j.Status="順番待ち: "+reason;JobLog(j,j.Status+" / "+inputs.Length+"件");}
         PumpJobs();return j.Id;

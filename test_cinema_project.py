@@ -55,6 +55,17 @@ class SeriesCompatibility(unittest.TestCase):
         self.assertIsNone(ns["profile"](Path("ordinary.wav")))
         self.assertIsNone(ns["profile"](Path("2708 Dark Gothic TANGO (9).mp3")))
 
+    def test_batch_source_encodings(self):
+        source='@echo off\nrem = r"""\nexit /b\n"""\n# 日本語\ndef project_profile(p): return p\ndef project_bytes(*args): pass\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            bat=Path(tmp)/"MP3化.bat"
+            for encoding in ("utf-8-sig","cp932","utf-16"):
+                original=source.replace("\n","\r\n").encode(encoding)
+                bat.write_bytes(original)
+                self.assertEqual(c.read_batch_source(bat),source)
+                self.assertEqual(c.load_base(bat)["project_profile"]("2703"),"2703")
+                self.assertEqual(bat.read_bytes(),original)
+
 class EmbeddedTags(unittest.TestCase):
     def test_boundary_keeps_grouping_and_new_tags(self):
         source = r"""
