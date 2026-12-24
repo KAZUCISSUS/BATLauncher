@@ -31,6 +31,7 @@ internal static class BmaxQueueTests {
             TestBasInitialParity(root);
             TestBasExpert(root);
             TestVrKeyboard(root);
+            TestCompactWindow(root);
             TestOperationProgress();
             TestJobCards();
             TestLocalBatLease(root);
@@ -227,8 +228,28 @@ exit 0
         Check(VrInput.PhysicalEvent(19,0xE11D,false).data.key.vk==19,"Pause preserves virtual key");
         string path=Path.Combine(root,"vr","keyboard.xml");var settings=VrKeyboardSettings.Defaults();settings.Gap=444;settings.Mirror=true;settings.Phrases.Add("試験");settings.ClickSound=false;settings.SoundPath="click.m4a";settings.Anchor=1;settings.Hotkeys.Add(new VrHotkey{Name="操作",Ctrl=true,Shift=true,Alt=true,Key=65});settings.Skins.Add(new VrSkin{Name="test"});settings.SelectedSkin=1;settings.Skins[1].Vowels.KeyOpacity=30;settings.Save(path);
         settings=VrKeyboardSettings.Load(path);Check(settings.Gap==444&&settings.Mirror&&settings.SelectedSkin==1&&settings.Skins[1].Vowels.KeyOpacity==30&&settings.Phrases.Contains("試験"),"VR keyboard settings round-trip");
-        Check(!settings.ClickSound&&settings.SoundPath=="click.m4a"&&settings.Anchor==1&&settings.Hotkeys.Count==1&&settings.Hotkeys[0].Valid&&settings.Hotkeys[0].Modifiers().State.SequenceEqual(new[]{1,1,1,0}),"VR sound, anchor and hotkey persistence");
+        Check(!settings.ClickSound&&settings.SoundPath=="click.m4a"&&settings.Anchor==1&&settings.Hotkeys.Count==7&&settings.Hotkeys[6].Valid&&settings.Hotkeys[6].Modifiers().State.SequenceEqual(new[]{1,1,1,0}),"VR sound, anchor and hotkey persistence");
         Check(!new VrHotkey{Name="bad",Key=17}.Valid,"No modifier-only hotkey");
+        Check(settings.Hotkeys[0].Name=="保存"&&settings.Hotkeys[0].ShortcutText=="Ctrl+S","Default save hotkey");
+        var saveChord=VrInput.ChordEvents(83,0x1F,settings.Hotkeys[0].Modifiers(),0,0);
+        Check(saveChord.Select(x=>(int)x.data.key.scan).SequenceEqual(new[]{0x1D,0x1F,0x1F,0x1D})&&saveChord.Select(x=>x.data.key.flags).SequenceEqual(new uint[]{8,8,10,10}),"One click Ctrl+S make and break");
+        var legacy=new VrKeyboardSettings();legacy.UpgradeHotkeys();Check(legacy.Hotkeys.Count==6,"Legacy gets shortcut defaults");
+        legacy.Hotkeys.Clear();legacy.UpgradeHotkeys();Check(legacy.Hotkeys.Count==0,"Deliberately deleted shortcuts stay deleted");
+        var arrows=new[]{37,38,39,40};var scans=new[]{0x4B,0x48,0x4D,0x50};
+        for(int i=0;i<4;i++){
+            var arrow=VrInput.PhysicalEvent(arrows[i],(uint)scans[i],false);
+            Check(arrow.data.key.scan==scans[i]&&arrow.data.key.flags==9,"Arrow cannot be numeric keypad "+arrows[i]);
+        }
+        var padOff=new[]{45,35,40,34,37,12,39,36,38,33};
+        for(int i=0;i<10;i++){
+            Check(VrInput.PadNavigation(96+i,true)==96+i,"NumLock on "+i);
+            Check(VrInput.PadNavigation(96+i,false)==padOff[i],"NumLock off "+i);
+            var pad=VrInput.PhysicalEvent(96+i,0,false);
+            Check(pad.data.key.flags==8&&pad.data.key.scan>0,"Numeric pad scan without E0 "+i);
+        }
+        Check(VrInput.PadNavigation(110,false)==46&&VrInput.PadNavigation(110,true)==110,"Keypad decimal / Delete");
+        Check(VrInput.PhysicalEvent(144,0,false).data.key.flags==9,"NumLock extended");
+        Check(VrInput.PhysicalEvent(12,0x4c,false).data.key.vk==12,"Keypad 5 navigation Clear");
         settings.Gap=200;settings.Save(path);Check(VrKeyboardSettings.Load(path).Gap==200,"VR keyboard settings overwrite");
         using(var keyboard=new VrKeyboard(Path.Combine(root,"vrui")))
         using(var panel=new VrPanel(keyboard)){
@@ -256,15 +277,43 @@ exit 0
             Check(panel.KeyBounds("Space").Width>panel.KeyBounds("Q").Width*3,"Wide spacebar");
             int fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),110,false);panel.Build(fitted);Check(panel.Width<=1280&&panel.Height<=720,"Fits display");
             keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;panel.Build(45);Check(panel.KeyLabels.Contains("test7")&&panel.KeyBounds("test7").Bottom<panel.KeyBounds("Space").Top,"Phrase panel above keyboard");
-            keyboard.S.Hotkeys.Add(new VrHotkey{Name="コピー",Ctrl=true,Key=67});panel.Build(45);
-            Check(panel.KeyBounds("コピー").Bottom<panel.KeyBounds("Q").Top&&panel.KeyLabels.Contains("中央・上")&&panel.KeyLabels.Contains("中央・中段")&&panel.KeyLabels.Contains("中央・下"),"Hotkey row and instant move buttons");
+            keyboard.S.Hotkeys.Add(new VrHotkey{Name="保存2",Ctrl=true,Key=83});panel.Build(45);
+            Check(panel.KeyBounds("コピー").Bottom<panel.KeyBounds("test7").Top&&panel.KeyBounds("コピー").Bottom<panel.KeyBounds("Q").Top&&panel.KeyLabels.Contains("中央・上")&&panel.KeyLabels.Contains("中央・中段")&&panel.KeyLabels.Contains("中央・下"),"Hotkey row and instant move buttons");
             fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),110,true,true);panel.Build(fitted);Check(panel.Height<=720&&panel.Width<=1280,"Both button panels fit");
+            keyboard.HotkeyPage=1;panel.Build(45);Check(panel.KeyLabels.Contains("保存2")&&!panel.KeyLabels.Contains("保存"),"Additional hotkey page");
+            using(var dialog=new VrSingleHotkeyDialog(keyboard.S.Hotkeys[0])){Check(dialog.Result==null,"Editor does not modify before save");}
             using(var bitmap=new System.Drawing.Bitmap(panel.Width,panel.Height))panel.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,panel.Width,panel.Height));
         }
         var windowSettings=new Settings{Width=580,Height=950,CompactWidth=440,CompactHeight=130,ExplorerWidth=880,ExplorerHover=true};
         var serializer=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
         using(var stream=new MemoryStream()){serializer.Serialize(stream,windowSettings);stream.Position=0;var saved=(Settings)serializer.Deserialize(stream);Check(saved.Width==580&&saved.Height==950&&saved.CompactWidth==440&&saved.CompactHeight==130&&saved.ExplorerWidth==880&&saved.ExplorerHover,"Window sizes and explorer hover persisted");}
         Console.WriteLine("VR keyboard modifiers, native input format and settings: PASS");
+    }
+    static void TestCompactWindow(string root){
+        string folder=Path.Combine(root,"layout");Directory.CreateDirectory(folder);
+        var settings=new Settings{Width=540,Height=770,ExplorerWidth=480,ExplorerHover=false};
+        settings.ExplorerLocations.Add(new ExplorerLocation{Name="test",Path=root});
+        using(var f=File.Create(Path.Combine(folder,"settings.xml")))new System.Xml.Serialization.XmlSerializer(typeof(Settings)).Serialize(f,settings);
+        using(var launcher=new Launcher(new string[0],folder,true)){
+            launcher.Show();Application.DoEvents();
+            System.Drawing.Size lastFolded=System.Drawing.Size.Empty;
+            for(int expanded=0;expanded<2;expanded++){
+                launcher.SetExplorer(expanded!=0);Application.DoEvents();
+                var normal=launcher.Size;
+                for(int i=0;i<3;i++){
+                    launcher.SetCompact(true);Application.DoEvents();
+                    if(!lastFolded.IsEmpty)Check(launcher.Size==lastFolded,"Compact resize remembered");
+                    launcher.Size=new System.Drawing.Size(420+i*20,110+i*10);
+                    var folded=launcher.Size;lastFolded=folded;
+                    var delay=Stopwatch.StartNew();while(delay.ElapsedMilliseconds<650){Application.DoEvents();System.Threading.Thread.Sleep(20);}
+                    Check(launcher.Size==folded,"Folded size stable");
+                    launcher.SetCompact(false);Application.DoEvents();
+                    Check(launcher.Size==normal,"Expanded size exactly restored, explorer="+expanded+", cycle="+i);
+                }
+            }
+            launcher.Close();
+        }
+        Console.WriteLine("Compact Launcher repeated delayed restore and explorer sizes: PASS");
     }
     static void Check(bool value,string name){if(!value)throw new Exception(name);}
     static void TestOperationProgress(){

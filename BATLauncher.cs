@@ -103,14 +103,15 @@ class Launcher : Form {
     Button explorerFold;
     CheckBox explorerHover;
     readonly System.Windows.Forms.Timer explorerHoverTimer=new System.Windows.Forms.Timer{Interval=100};
-    int hoverTicks; bool hoverBlocked;
+    int hoverTicks; bool hoverBlocked, hoverWaitForEntry;
     bool explorerExpanded,explorerBusy,adjustingLayout;
     int leftWidth;
     const int Seam=36;
     Label compactDrop;
     Button pin, collapse;
     bool compact, restoreMaximized;
-    Size fullSize;
+    Size fullSize,fullMinimum;
+    int fullLeftWidth,fullExplorerWidth;
     readonly Size normalMinimum = new Size(355, 700);
     Preset active;
     bool refreshingFiles;
@@ -123,7 +124,8 @@ class Launcher : Form {
     ToolStripMenuItem remoteMenu;
     
     string startupWarning = "";
-    public Launcher(string[] args) {
+    public Launcher(string[] args,string settingsDirectory=null,bool skipStartupUpdate=false) {
+        if(settingsDirectory!=null)configDir=settingsDirectory;
         LoadSettings();
         if(config.MenuRevision<2){UpgradePresets();config.MenuRevision=2;SaveSettings();}
         if(config.MenuRevision<3){
@@ -271,8 +273,8 @@ class Launcher : Form {
         ResizeEnd+=delegate{if(!adjustingLayout&&WindowState==FormWindowState.Normal){RememberWindowSize();SaveSettings();}};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
         HandleCreated+=delegate{if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic)LauncherSkin.GlassBackdrop.Apply(this,true);};
-        Shown+=delegate{ApplyAppearance();if(config.ExplorerExpanded&&!config.ExplorerHover)SetExplorer(true);CheckUpdate(false);};
-        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberWindowSize();}explorer.SaveCurrentView();};
+        Shown+=delegate{ApplyAppearance();if(config.ExplorerExpanded&&!config.ExplorerHover)SetExplorer(true);if(!skipStartupUpdate)CheckUpdate(false);};
+        FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberWindowSize();}explorer.SaveCurrentView();SaveSettings();};
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
         foreach(string warning in LauncherSkin.SkinWarnings)WriteLog("スキン: "+warning);
         RefreshFiles();Append(args.Where(p=>File.Exists(p)||Directory.Exists(p)));
@@ -415,28 +417,48 @@ class Launcher : Form {
         if(root!=null&&root.RowStyles.Count>3)root.RowStyles[3].Height=fileList.ItemHeight*10+SystemInformation.HorizontalScrollBarHeight+fileList.Margin.Vertical+2;
     }
     void UpdatePin(){pin.Text=TopMost?"最前面 ON":"最前面 OFF";pin.BackColor=TopMost?Accent:PanelBg;}
-    void SetCompact(bool value){
-        if(value==compact)return;
-        SuspendLayout();
+    // Snapshot expanded geometry only before folding. Compact resizes and
+    // background layout/hover ticks must never replace it.
+    internal void SetCompact(bool value){
+        if(value==compact||adjustingLayout)return;
+        if(value){
+            restoreMaximized=WindowState==FormWindowState.Maximized;
+            if(restoreMaximized)WindowState=FormWindowState.Normal;
+            RememberWindowSize();
+            fullSize=Size;fullMinimum=MinimumSize;fullLeftWidth=leftWidth;fullExplorerWidth=config.ExplorerWidth;
+            explorer.SaveCurrentView();
+        }else RememberWindowSize();
+        adjustingLayout=true;hoverTicks=0;
+        SuspendLayout();normalHost.SuspendLayout();
         try{
             if(value){
-                restoreMaximized=WindowState==FormWindowState.Maximized;
-                if(restoreMaximized)WindowState=FormWindowState.Normal;
-                RememberWindowSize();explorer.SaveCurrentView();fullSize=Size;
                 compact=true;TopMost=true;UpdatePin();
                 normalHost.Visible=false;compactRoot.Visible=true;compactRoot.BringToFront();
-                MinimumSize=new Size(260,90);MaximizeBox=false;FormBorderStyle=FormBorderStyle.Sizable;
-                Size=new Size(config.CompactWidth>0?config.CompactWidth:leftWidth+Seam+Width-ClientSize.Width,config.CompactHeight>0?config.CompactHeight:52+Height-ClientSize.Height);
-                UpdateCompactText();SaveSettings();
+                MinimumSize=new Size(260,90);MaximizeBox=false;
+                int border=Width-ClientSize.Width,caption=Height-ClientSize.Height;
+                Size=new Size(config.CompactWidth>0?config.CompactWidth:fullLeftWidth+Seam+border,config.CompactHeight>0?config.CompactHeight:52+caption);
+                UpdateCompactText();
             }else{
-                RememberWindowSize();compact=false;TopMost=config.Topmost;UpdatePin();compactRoot.Visible=false;
-                FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;MinimumSize=new Size(normalMinimum.Width+Seam+(explorerExpanded?420:0),AppearanceMinHeight());
-                Size=fullSize;normalHost.Visible=true;normalHost.BringToFront();FixFileListHeight();
+                compact=false;TopMost=config.Topmost;UpdatePin();compactRoot.Visible=false;
+                MaximizeBox=true;leftWidth=fullLeftWidth;config.ExplorerWidth=fullExplorerWidth;
+                MinimumSize=new Size(Math.Min(fullMinimum.Width,fullSize.Width),Math.Min(fullMinimum.Height,fullSize.Height));
+                if(explorerExpanded)normalHost.ColumnStyles[0].Width=fullLeftWidth;
+                normalHost.Visible=true;normalHost.BringToFront();FixFileListHeight();
+                Size=fullSize;
+            }
+        }finally{normalHost.ResumeLayout(true);ResumeLayout(true);}
+        try{
+            if(!value){
+                // Restore after child layout and handle recreation, not before.
+                Size=fullSize;
                 if(restoreMaximized)WindowState=FormWindowState.Maximized;
                 else{var area=Screen.FromControl(this).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Math.Min(Width,area.Width))),Math.Max(area.Top,Math.Min(Top,area.Bottom-Math.Min(Height,area.Height))));}
+                // Do not immediately auto-close a previously open explorer
+                // merely because the mouse is on the compact restore button.
+                hoverWaitForEntry=explorerExpanded;hoverBlocked=!explorerExpanded;
+                if(explorerExpanded)explorer.OpenCurrent();
             }
-        }finally{ResumeLayout(true);}
-        if(!compact&&explorerExpanded)explorer.OpenCurrent();
+        }finally{adjustingLayout=false;}
         SaveSettings();
     }
     void RememberWindowSize(){
@@ -449,6 +471,7 @@ class Launcher : Form {
         if(explorerFold==null||!explorerFold.Visible)return;
         var cursor=Cursor.Position;bool seam=explorerFold.RectangleToScreen(explorerFold.ClientRectangle).Contains(cursor)||explorerHover.RectangleToScreen(explorerHover.ClientRectangle).Contains(cursor);
         bool inside=seam||(explorerExpanded&&explorer.RectangleToScreen(explorer.ClientRectangle).Contains(cursor));
+        if(hoverWaitForEntry){if(inside)hoverWaitForEntry=false;hoverTicks=0;return;}
         if(hoverBlocked){if(!seam)hoverBlocked=false;hoverTicks=0;return;}
         bool change=explorerExpanded?!inside:seam;
         if(!change){hoverTicks=0;return;}
@@ -462,8 +485,9 @@ class Launcher : Form {
         else leftWidth=Math.Max(315,ClientSize.Width-Seam);
         if(!config.ExplorerHover)config.ExplorerExpanded=explorerExpanded;
     }
-    void SetExplorer(bool expanded,bool hover=false){
-        if(compact||expanded==explorerExpanded)return;
+    internal void SetExplorer(bool expanded,bool hover=false){
+        if(compact||adjustingLayout||expanded==explorerExpanded)return;
+        hoverWaitForEntry=false;
         if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
         RememberWindowSize();if(!expanded){explorer.SaveCurrentView(!hover);}adjustingLayout=true;
         SuspendLayout();normalHost.SuspendLayout();
