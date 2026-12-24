@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -34,6 +34,7 @@ internal static class BmaxQueueTests {
             TestOperationProgress();
             TestJobCards();
             TestLocalBatLease(root);
+            TestNativeWavMigration(root);
             TestLauncherSkin();
             TestEraSkinFiles(root);
             TestRemoteControl(root);
@@ -365,6 +366,33 @@ exit 0
             Check(DirectPythonBatch.Kind(raw+"\r\necho custom")=="","Unknown wrapper kept as BAT");
         }
         Console.WriteLine("Local BAT snapshot / original path / source change protection / M4A output lock: PASS");
+    }
+
+    static void TestNativeWavMigration(string root){
+        var dir=Path.Combine(root,"native-wav");Directory.CreateDirectory(dir);
+        var missing=Path.Combine(dir,"MP3化(旧版).bat");
+        foreach(string name in new[]{"WAV → MP3変換","WAV→MP3変換 [内蔵]","ＷＡＶ　→　ＭＰ３変換","WAV -> MP3","MP3化"}){
+            var p=new Preset{Name=name,Bat=missing,Extensions=".wav",BatPayload=Convert.ToBase64String(new byte[]{1,2,3}),BatPayloadPath=missing};
+            Check(WavMp3Converter.Migrate(p)&&p.ConvertWav&&p.Bat==""&&p.WavLegacyBat==missing&&p.Extensions==".wav,folder","Native migration "+name);
+            Check(!LocalBatLease.Supported(p),"Native WAV never captured");
+            using(LocalBatLease.Acquire(p))Check(!File.Exists(missing),"Native WAV never restores BAT");
+            Check(!WavMp3Converter.Migrate(p),"Native migration idempotent");
+        }
+        var avi=new Preset{Name="AviUtl2 プロジェクト生成",Bat=missing,Extensions=".mp3"};
+        Check(!WavMp3Converter.Migrate(avi)&&avi.Bat==missing,"Do not migrate video preset");
+        var normal=new Preset{Name="任意処理",Bat=missing,Extensions="*"};
+        Check(!WavMp3Converter.Migrate(normal),"Do not migrate arbitrary BAT");
+        Check(System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("WavMp3.py")!=null,"Native WAV script embedded");
+        string ffmpeg,ffprobe;
+        try{WavMp3Converter.CheckTools();ffmpeg=AudioNormalizer.FindTool("ffmpeg");ffprobe=AudioNormalizer.FindTool("ffprobe");}
+        catch(FileNotFoundException){Console.WriteLine("Native WAV codec integration: tools missing, skipping");return;}
+        string source=Path.Combine(dir,"2708 Dark Gothic TANGO (9).wav"),mp3=Path.Combine(dir,"Dark Gothic TANGO [2708] 10.mp3");
+        AudioNormalizer.RunTool(ffmpeg,new[]{"-v","error","-f","lavfi","-i","anullsrc=r=44100:cl=stereo","-t","1",source},System.Threading.CancellationToken.None);
+        using(var image=new System.Drawing.Bitmap(32,32)){using(var g=System.Drawing.Graphics.FromImage(image))g.Clear(System.Drawing.Color.Orange);image.Save(Path.ChangeExtension(source,".jpg"),System.Drawing.Imaging.ImageFormat.Jpeg);}
+        int done=0;
+        int rc=WavMp3Converter.Run(new[]{source},Console.WriteLine,()=>false,(n,total)=>done=n,dir);
+        Check(rc==0&&done==1&&File.Exists(mp3)&&File.Exists(source)&&!File.Exists(missing),"Run real embedded WAV without BAT");
+        Check(M4aConverter.ReadNumber(ffprobe,mp3)=="[2708]","Native MP3 NUMBER");
     }
 
     static void TestLauncherSkin(){

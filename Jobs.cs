@@ -534,7 +534,7 @@ internal sealed class LocalBatLease:IDisposable {
         destination.Bat=source.Bat;destination.BatPayload=source.BatPayload;destination.BatPayloadPath=source.BatPayloadPath;
     }
     internal static LocalBatLease Acquire(Preset p){
-        if(!HasCopy(p))return new LocalBatLease(null,null,false);
+        if(p.ConvertWav||!HasCopy(p))return new LocalBatLease(null,null,false);
         byte[] bytes=Convert.FromBase64String(p.BatPayload);
         string path=Path.GetFullPath(p.Bat);
         if(File.Exists(path)){

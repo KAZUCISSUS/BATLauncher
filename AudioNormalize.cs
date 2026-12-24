@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -195,16 +195,36 @@ internal static class M4aConverter {
 
 internal static class WavMp3Converter {
     internal static bool IsPreset(Preset p){
-        return p.ConvertWav || String.Equals((p.Name??"").Trim(),"WAV → MP3変換",StringComparison.OrdinalIgnoreCase);
+        if(p==null)return false;
+        if(p.ConvertWav)return true;
+        if(p.Cinema||p.ArtworkKind!=0||p.Bmax||p.NormalizeAudio||p.ConvertM4a||p.NativeInitial||p.NativeExpert)return false;
+        string name=(p.Name??"").Normalize(NormalizationForm.FormKC);
+        name=Regex.Replace(name,@"\s+","").ToUpperInvariant();
+        name=Regex.Replace(name,@"(?:\[(?:BAT保存|内蔵|共通BAT内蔵|未設定)\]|[（(]内蔵[）)])+$","");
+        if(Regex.IsMatch(name,@"^(?:WAV(?:[\p{P}\p{S}]+|TO)?MP3(?:変換|化)?|WAV(?:の)?MP3化)(?:320KBPS)?$"))return true;
+        if(name.StartsWith("AVIUTL",StringComparison.OrdinalIgnoreCase))return false;
+        string bat=Path.GetFileNameWithoutExtension(p.Bat??"")??"";
+        var ex=(p.Extensions??"").Split(new[]{',',';',' '},StringSplitOptions.RemoveEmptyEntries);
+        return bat.StartsWith("MP3化",StringComparison.OrdinalIgnoreCase)&&ex.Any(x=>String.Equals(x.TrimStart('*','.'),"wav",StringComparison.OrdinalIgnoreCase))
+            &&ex.All(x=>String.Equals(x.TrimStart('*','.'),"wav",StringComparison.OrdinalIgnoreCase)||x.Equals("folder",StringComparison.OrdinalIgnoreCase));
+    }
+    internal static bool Migrate(Preset p){
+        if(!IsPreset(p))return false;
+        bool changed=!p.ConvertWav||p.Name!="WAV → MP3変換"||p.Extensions!=".wav,folder"||!p.Automatic||p.PerFile||!String.IsNullOrEmpty(p.Bat);
+        // Keep the original path/snapshot in local settings for recovery, but
+        // remove the live BAT binding entirely from this native preset.
+        if(!String.IsNullOrEmpty(p.Bat)&&String.IsNullOrEmpty(p.WavLegacyBat))p.WavLegacyBat=p.Bat;
+        p.Bat="";p.ConvertWav=true;p.Name="WAV → MP3変換";p.Extensions=".wav,folder";p.Automatic=true;p.PerFile=false;
+        return changed;
     }
     internal static string Python(){
         try{return AudioNormalizer.FindTool("py");}catch{return AudioNormalizer.FindTool("python");}
     }
     internal static void CheckTools(){Python();AudioNormalizer.FindTool("ffmpeg");AudioNormalizer.FindTool("ffprobe");}
-    internal static int Run(string[] inputs,Action<string> log,Func<bool> stop,Action<int,int> progress){
+    internal static int Run(string[] inputs,Action<string> log,Func<bool> stop,Action<int,int> progress,string outputRoot=null){
         string python=Python(),ffmpeg=AudioNormalizer.FindTool("ffmpeg"),ffprobe=AudioNormalizer.FindTool("ffprobe");
-        string media=Path.GetPathRoot(Path.GetFullPath(inputs[0]));
-        if(inputs.Any(x=>!String.Equals(Path.GetPathRoot(Path.GetFullPath(x)),media,StringComparison.OrdinalIgnoreCase)))throw new IOException("異なるドライブのWAVは別ジョブにしてください。");
+        string drive=Path.GetPathRoot(Path.GetFullPath(inputs[0])),media=outputRoot??drive;
+        if(inputs.Any(x=>!String.Equals(Path.GetPathRoot(Path.GetFullPath(x)),drive,StringComparison.OrdinalIgnoreCase)))throw new IOException("異なるドライブのWAVは別ジョブにしてください。");
         string temp=Path.Combine(Path.GetTempPath(),"BATLauncher-wav-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         try{
@@ -220,6 +240,7 @@ internal static class WavMp3Converter {
             args.AddRange(new[]{"-X","utf8","-u",script,manifest});
             var start=new ProcessStartInfo{FileName=python,Arguments=String.Join(" ",args.Select(AudioNormalizer.Quote)),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
             start.EnvironmentVariables["PATH"]=Path.GetDirectoryName(ffmpeg)+Path.PathSeparator+Path.GetDirectoryName(ffprobe)+Path.PathSeparator+(Environment.GetEnvironmentVariable("PATH")??"");
+            log("[Launcher] WAV → MP3 内蔵専用処理 / BAT起動・登録なし");
             using(var process=new Process{StartInfo=start}){
                 process.OutputDataReceived+=(s,e)=>{if(e.Data!=null){var m=Regex.Match(e.Data,@"^\[WAV_PROGRESS\] (\d+) (\d+)$");if(m.Success)progress(int.Parse(m.Groups[1].Value),int.Parse(m.Groups[2].Value));else log(e.Data);}};
                 process.ErrorDataReceived+=(s,e)=>{if(!String.IsNullOrWhiteSpace(e.Data))log(e.Data);};
