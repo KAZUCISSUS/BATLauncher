@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -50,7 +50,7 @@ internal static class JobPaths {
 }
 internal static class PresetTargets {
     internal static bool IsAviProject(Preset p){
-        return p.ArtworkKind==0&&!p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.ConvertM4a&&!p.NativeInitial&&!p.NativeExpert&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
+        return p.ArtworkKind==0&&!p.Cinema&&!p.Bmax&&!p.NormalizeAudio&&!p.ConvertWav&&!p.ConvertM4a&&!p.NativeInitial&&!p.NativeExpert&&(p.Name??"").StartsWith("AviUtl2 プロジェクト生成",StringComparison.OrdinalIgnoreCase);
     }
     internal static bool IsProjectImage(string f){
         return !Directory.Exists(f)&&new[]{".png",".jpg",".jpeg"}.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase);
@@ -105,6 +105,7 @@ internal static class JobScheduling {
             }
             return null;
         }
+        if(a.Preset.ConvertWav&&b.Preset.ConvertWav)return "WAV共有素材";
         if(a.Preset.NativeExpert&&b.Preset.NativeExpert)return "BAS2共有学習データ";
         if(JobPaths.Overlap(a.Preset.Bat,b.Preset.Bat))return "同一BAT";
         foreach(var f in LockedPaths(a))foreach(var g in LockedPaths(b))if(JobPaths.Overlap(f,g))return "対象重複: "+f;
@@ -214,7 +215,7 @@ internal sealed class LauncherJob {
     internal volatile string QueueFolder;
     internal ConsolePanel Console;
     internal System.Diagnostics.Process Process;
-    internal bool CanSafeStop {get{return !Stop&&(Waiting||Running&&(Preset.PerFile||Preset.Bmax||Preset.NormalizeAudio||Preset.ConvertM4a||Preset.NativeInitial||Preset.NativeExpert));}}
+    internal bool CanSafeStop {get{return !Stop&&(Waiting||Running&&(Preset.PerFile||Preset.Bmax||Preset.NormalizeAudio||Preset.ConvertM4a||Preset.ConvertWav||Preset.NativeInitial||Preset.NativeExpert));}}
     internal bool CanForceStop {get{try{return !Stop&&Running&&Process!=null&&!Process.HasExited;}catch{return false;}}}
     internal bool CanStop {get{return CanSafeStop||CanForceStop;}}
     public override string ToString(){return "#"+Id+"  "+Preset.Name+"  |  "+Status;}
@@ -517,7 +518,7 @@ internal sealed class LocalBatLease:IDisposable {
     readonly bool created;
     LocalBatLease(string path,byte[] payload,bool created){this.path=path;this.payload=payload;this.created=created;}
     internal static bool Supported(Preset p){
-        return !p.Bmax&&!p.NativeInitial&&!p.NormalizeAudio&&!p.ConvertM4a&&!p.Cinema&&p.ArtworkKind==0;
+        return !p.Bmax&&!p.NativeInitial&&!p.NormalizeAudio&&!p.ConvertWav&&!p.ConvertM4a&&!p.Cinema&&p.ArtworkKind==0;
     }
     internal static bool HasCopy(Preset p){return !String.IsNullOrEmpty(p.BatPayload)&&String.Equals(p.Bat,p.BatPayloadPath,StringComparison.OrdinalIgnoreCase);}
     internal static bool Available(Preset p){return File.Exists(p.Bat)||HasCopy(p);}
@@ -571,7 +572,7 @@ internal sealed class DirectPythonBatch:IDisposable {
         return new[]{"def profile(path):","def project_profile(","def project_bytes(","def convert(","def update_tag(old, fields, source, output, item=None):","def verify_id3(tag, fields, picture):","def trailing_tags(tag, fields, picture):","def main("}.All(x=>code.Contains(x));
     }
     internal static bool IsManagedWav(Preset p){
-        return !p.Bmax&&!p.ConvertM4a&&!p.NormalizeAudio&&!p.Cinema&&p.ArtworkKind==0&&!p.NativeInitial&&!p.NativeExpert&&
+        return !p.Bmax&&!p.ConvertWav&&!p.ConvertM4a&&!p.NormalizeAudio&&!p.Cinema&&p.ArtworkKind==0&&!p.NativeInitial&&!p.NativeExpert&&
             (String.Equals(p.Name,"WAV → MP3変換",StringComparison.OrdinalIgnoreCase)||(Path.GetFileNameWithoutExtension(p.Bat)??"").StartsWith("MP3化",StringComparison.OrdinalIgnoreCase));
     }
     internal static string ReadSource(Preset p){

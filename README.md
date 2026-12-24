@@ -174,3 +174,9 @@ v1.4.8以降のUpdaterは、実行中の譜面を完了まで待ってAgentを�
 - PCの右クリックメニューから遠隔操作を停止。ジョブはそのまま継続。Launcherの再起動時は自動で遠隔公開しない。必要に応じてServeの設定も解除する。
 - 初回APKは署名済みの試用版。恒久的な更新署名キーを設定していないため、次のAPKへの上書きインストール時にアンインストール・再インストールが必要になる場合がある。継続配布にはGitHub Actionsの秘密変数 ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD を所有者が安全に設定する。秘密鍵をリポジトリへコミットしない。
 - APKはネイティブJava実装。Windows側は既存C#、追加ランタイム不要。ユーザー実機のTailscale接続・APKインストールは別途確認が必要。
+
+## v1.5.25 – WAV → MP3 完全内蔵
+
+- WAV変換専用PythonをEXE内に同梱し、登録BATを起動・復元せずに直接実行。Python 3・FFmpeg・ffprobeは必要。
+- 4/5/8桁の管理番号、NUMBER・アルバム・アルバムアーティスト・トラック・四季ジャンル、保存済み曲順/表紙に対応。管理番号付きの曲は表紙/タグ未検証なら公開しない。
+- 元WAV・既存MP3・ローカル素材を保持。ログの進捗と安全停止に対応。

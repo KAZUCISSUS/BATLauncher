@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -22,6 +22,7 @@ public class Preset {
     public bool Bmax = false;
     public bool NormalizeAudio = false;
     public bool ConvertM4a = false;
+    public bool ConvertWav = false;
     // Private local settings only; never sent over the remote API or committed.
     public string BatPayload="",BatPayloadPath="";
     public bool Cinema = false;
@@ -156,6 +157,10 @@ class Launcher : Form {
             config.Presets.Add(new Preset{Name="M4A → MP3 (320 kbps)",Extensions=".m4a",ConvertM4a=true,Automatic=true,PerFile=true});
             SaveSettings();
         }
+        var wavPresets=config.Presets.Where(WavMp3Converter.IsPreset).ToList();
+        if(wavPresets.Count==0){var wav=new Preset{Name="WAV → MP3変換"};config.Presets.Insert(0,wav);wavPresets.Add(wav);}
+        foreach(var wav in wavPresets){wav.ConvertWav=true;wav.Extensions=".wav,folder";wav.Automatic=true;wav.PerFile=false;}
+        SaveSettings();
         bool imported=false;
         foreach(var preset in config.Presets){
             try{if(!LocalBatLease.HasCopy(preset)&&LocalBatLease.Capture(preset))imported=true;}
@@ -362,6 +367,8 @@ class Launcher : Form {
         string wd=null,queue=null;
         if(p.Bmax){
             if(String.IsNullOrWhiteSpace(config.BmaxQueue)||inputs.Any(x=>!File.Exists(x)))throw new RemoteFault(400,"BMAX共有キューまたはMP3/M4A/WAVを確認してください。");queue=config.BmaxQueue;
+        }else if(p.ConvertWav){
+            try{WavMp3Converter.CheckTools();}catch(Exception ex){throw new RemoteFault(400,ex.Message);}
         }else if(p.ConvertM4a){
             if(!inputs.All(x=>File.Exists(x)&&M4aConverter.IsM4a(x)))throw new RemoteFault(400,"M4Aファイルを指定してください。");
             try{AudioNormalizer.FindTool("ffmpeg");AudioNormalizer.FindTool("ffprobe");}catch{throw new RemoteFault(400,"ffmpeg/ffprobeを確認してください。");}
@@ -570,7 +577,7 @@ class Launcher : Form {
             foreach(var p in DisplayPresets(visible)){
                 Preset item=p;
                 bool shared=DirectPythonBatch.SharedWavSource(item,config.Presets)!=null;
-                string title=item.Name+(shared?"  [共通BAT内蔵]":(LocalBatLease.HasCopy(item))?(item.NativeExpert||DirectPythonBatch.StoredKind(item)!=""?"  [内蔵]":"  [BAT保存]"):"")+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):(item.Cinema||item.ArtworkKind!=0)?CinemaBase()==null:!item.NativeInitial&&!item.ConvertM4a&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
+                string title=item.Name+(item.ConvertWav?"  [内蔵]":shared?"  [共通BAT内蔵]":(LocalBatLease.HasCopy(item))?(item.NativeExpert||DirectPythonBatch.StoredKind(item)!=""?"  [内蔵]":"  [BAT保存]"):"")+((item.Bmax?String.IsNullOrEmpty(config.BmaxQueue):(item.Cinema||item.ArtworkKind!=0)?CinemaBase()==null:!item.NativeInitial&&!item.ConvertM4a&&!item.ConvertWav&&String.IsNullOrEmpty(item.Bat))?"  [未設定]":"");
                 var b=new OperationButton{Text=title,Height=LauncherSkin.Height(43),FlatStyle=FlatStyle.Flat,ForeColor=Fg,Margin=new Padding(0,1,4,1),Cursor=Cursors.Hand,AutoEllipsis=true};
                 b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;
                 b.Click+=delegate{if(PresetTargets.Visible(config.Presets,TargetInputs()).Contains(item)){active=item;UpdateState();}else ShowJobs();};
@@ -619,7 +626,7 @@ class Launcher : Form {
         count.Text=files.Count+" 件"+(fileList.SelectedItems.Count>0?" / 選択 "+inputs.Length:"");
         run.Text="処理開始"+(inputs.Length>0?(active!=null&&active.Bmax?" ("+inputs.Length+"曲 / "+BmaxClient.PatternCount(inputs.Length)+"譜面)":" ("+inputs.Length+"件)"):"");
         if(updateButton!=null){updateButton.Enabled=!busy&&!updating;updateButton.Text=latestRelease!=null&&OnlineUpdate.IsNewer(latestRelease)?"更新あり":"更新";}
-        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!running.Concat(waiting).Any(j=>j.OwnerPreset==active)&&!active.Bmax&&!active.NormalizeAudio&&!active.ConvertM4a&&!active.Cinema&&active.ArtworkKind==0&&!active.NativeInitial&&!active.NativeExpert;
+        run.Enabled=inputs.Length>0&&active!=null&&!updating&&!explorerBusy;edit.Enabled=active!=null;delete.Enabled=active!=null&&!running.Concat(waiting).Any(j=>j.OwnerPreset==active)&&!active.Bmax&&!active.NormalizeAudio&&!active.ConvertM4a&&!active.ConvertWav&&!active.Cinema&&active.ArtworkKind==0&&!active.NativeInitial&&!active.NativeExpert;
         clear.Enabled=remove.Enabled=addFiles.Enabled=addFolder.Enabled=newPreset.Enabled=true;
         status.Text=busy?"実行 "+running.Count+" / 待機 "+waiting.Count:"待機中";showConsole.Visible=running.Any(j=>j.Console!=null);UpdateCompactText();
     }
@@ -684,10 +691,10 @@ class Launcher : Form {
     }
     void WriteLog(string s){if(IsDisposed)return;if(InvokeRequired){try{BeginInvoke(new Action<string>(WriteLog),s);}catch{}return;}if(log.TextLength>45000)log.Text=log.Text.Substring(log.TextLength-30000);log.AppendText("["+DateTime.Now.ToString("HH:mm:ss")+"] "+s+Environment.NewLine);}
     Preset CinemaBase(){return config.Presets.FirstOrDefault(x=>PresetTargets.IsAviProject(x)&&LocalBatLease.Available(x));}
-    void EditPreset(Preset p){if(p!=null&&p.ArtworkKind!=0){MessageBox.Show(this,p.ArtworkKind==1?"縦長画像をショート・フル共通テーマとして更新します。画像名または一緒に選択したMP3からテーマを特定します。":"横長画像をCinema専用テーマとして更新します。画像名または一緒に選択したMP3からテーマを特定します。");return;}if(p!=null&&p.NativeExpert){BasExpert.Configure(this,p);try{LocalBatLease.Capture(p);}catch(Exception ex){MessageBox.Show(this,ex.Message);}SaveSettings();return;}if(p!=null&&p.NativeInitial){MessageBox.Show(this,"内蔵処理：初期設定・位置水平修正。開始時にステージを選択します。従来BATファイルは変更していません。");return;}if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.ConvertM4a){MessageBox.Show(this,"320 kbps CBR / 同一フォルダ / MP3名は元ファイルと同じ。元M4Aを保持し既存MP3は上書きしません。FFmpegとffprobeが必要です。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;try{if(p!=null&&String.Equals(n.Bat,p.Bat,StringComparison.OrdinalIgnoreCase)){n.BatPayload=p.BatPayload;n.BatPayloadPath=p.BatPayloadPath;}LocalBatLease.Capture(n);}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}if(p==null)config.Presets.Add(n);else{config.Presets[config.Presets.IndexOf(p)]=n;foreach(var j in history.Where(j=>j.OwnerPreset==p))j.OwnerPreset=n;}active=n;
+    void EditPreset(Preset p){if(p!=null&&p.ConvertWav){MessageBox.Show(this,"内蔵WAV → MP3 320 kbps。登録BAT不要。タグ・NUMBER・ジャケットを検証し、元WAVと既存MP3を保持します。");return;}if(p!=null&&p.ArtworkKind!=0){MessageBox.Show(this,p.ArtworkKind==1?"縦長画像をショート・フル共通テーマとして更新します。画像名または一緒に選択したMP3からテーマを特定します。":"横長画像をCinema専用テーマとして更新します。画像名または一緒に選択したMP3からテーマを特定します。");return;}if(p!=null&&p.NativeExpert){BasExpert.Configure(this,p);try{LocalBatLease.Capture(p);}catch(Exception ex){MessageBox.Show(this,ex.Message);}SaveSettings();return;}if(p!=null&&p.NativeInitial){MessageBox.Show(this,"内蔵処理：初期設定・位置水平修正。開始時にステージを選択します。従来BATファイルは変更していません。");return;}if(p!=null&&p.Cinema){MessageBox.Show(this,"既存のAviUtl2 プロジェクト生成のBAT設定を使用します。固定：2560×1440 / 60fps、曲頭2秒、曲末3秒。");return;}if(p!=null&&p.ConvertM4a){MessageBox.Show(this,"320 kbps CBR / 同一フォルダ / MP3名は元ファイルと同じ。元M4Aを保持し既存MP3は上書きしません。FFmpegとffprobeが必要です。");return;}if(p!=null&&p.NormalizeAudio){MessageBox.Show(this,"固定: -13 LUFS / True Peak -1 dBTP。FFmpegとffprobeが必要です。対象音楽ファイルを上書きします。");return;}if(p!=null&&p.Bmax){ConfigureBmax();return;}using(var d=new PresetDialog(p??new Preset(),Fg,Bg,PanelBg)){if(d.ShowDialog(this)!=DialogResult.OK)return;var n=d.Result;try{if(p!=null&&String.Equals(n.Bat,p.Bat,StringComparison.OrdinalIgnoreCase)){n.BatPayload=p.BatPayload;n.BatPayloadPath=p.BatPayloadPath;}LocalBatLease.Capture(n);}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}if(p==null)config.Presets.Add(n);else{config.Presets[config.Presets.IndexOf(p)]=n;foreach(var j in history.Where(j=>j.OwnerPreset==p))j.OwnerPreset=n;}active=n;
         if(p!=null&&String.IsNullOrEmpty(p.Bat)&&!String.IsNullOrEmpty(n.Bat)&&(p.Extensions==".wav"||p.Extensions==".mp3")){var other=config.Presets.FirstOrDefault(x=>x!=n&&!x.Bmax&&String.IsNullOrEmpty(x.Bat)&&x.Extensions==(p.Extensions==".wav"?".mp3":".wav"));if(other!=null&&MessageBox.Show(this,"WAV変換とMP3プロジェクト生成に同じBATを登録しますか？","共通BAT",MessageBoxButtons.YesNo)==DialogResult.Yes)other.Bat=n.Bat;}
         SaveSettings();RebuildButtons();UpdateState();}}
-    void DeletePreset(){if(active==null)return;if(running.Concat(waiting).Any(j=>j.OwnerPreset==active)){MessageBox.Show(this,"実行・待機中の工程は削除できません。");return;}if(active.Bmax||active.NormalizeAudio||active.ConvertM4a||active.Cinema||active.ArtworkKind!=0||active.NativeInitial||active.NativeExpert){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
+    void DeletePreset(){if(active==null)return;if(running.Concat(waiting).Any(j=>j.OwnerPreset==active)){MessageBox.Show(this,"実行・待機中の工程は削除できません。");return;}if(active.Bmax||active.NormalizeAudio||active.ConvertM4a||active.ConvertWav||active.Cinema||active.ArtworkKind!=0||active.NativeInitial||active.NativeExpert){MessageBox.Show(this,"組み込み処理は削除できません。");return;}if(MessageBox.Show(this,"登録「"+active.Name+"」を削除しますか？\nBAT自体は削除されません。","登録削除",MessageBoxButtons.YesNo)==DialogResult.Yes){config.Presets.Remove(active);active=null;SaveSettings();RefreshFiles();}}
     static string[] Lines(string s){return (s??"").Replace("\r","").Split('\n').Where(x=>x.Length>0).ToArray();}
     static bool ValidArgument(string s){return s.IndexOfAny(new[]{'"','\r','\n','\0'})<0;}
     async void CheckUpdate(bool interactive){
@@ -713,6 +720,7 @@ class Launcher : Form {
         var inputs=TargetInputs();
         if(inputs.Length==0)return;
         if(active.Bmax){StartBmax(active,inputs);return;}
+        if(active.ConvertWav){try{WavMp3Converter.CheckTools();EnqueueJob(active,inputs,null,null);}catch(Exception ex){MessageBox.Show(this,ex.Message);}return;}
         if(active.ConvertM4a){
             if(!inputs.All(x=>File.Exists(x)&&M4aConverter.IsM4a(x))){MessageBox.Show(this,"M4Aファイルのみ選択してください。");return;}
             try{AudioNormalizer.FindTool("ffmpeg");AudioNormalizer.FindTool("ffprobe");}catch(Exception ex){MessageBox.Show(this,ex.Message);return;}
@@ -778,7 +786,7 @@ class Launcher : Form {
         int done=0;bool error=false;
         string result=null;LocalBatLease lease=null;
         try{
-            lease=LocalBatLease.Acquire(p);
+            if(!p.ConvertWav)lease=LocalBatLease.Acquire(p);
             if(inputs.Any(f=>!File.Exists(f)&&!Directory.Exists(f)))throw new IOException("待機中に対象がなくなりました。再登録してください。");
             if(!inputs.All(f=>Matches(p,f))||!PresetTargets.ValidProjectInputs(p,inputs))throw new IOException("待機中に対象の種類が変わりました。");
             if(p.Bmax){
@@ -803,6 +811,9 @@ class Launcher : Form {
                 done=inputs.Count(PresetTargets.IsProjectImage);result="画像更新完了 "+done+"件";
             }else if(p.Cinema){
                 await System.Threading.Tasks.Task.Run(()=>CinemaProject.Run(p.Bat,inputs[0],msg=>JobLog(state,msg)));done=1;
+            }else if(p.ConvertWav){
+                int code=await System.Threading.Tasks.Task.Run(()=>WavMp3Converter.Run(inputs,msg=>JobLog(state,msg),()=>state.Stop,(n,total)=>state.Progress=new WorkProgress(WorkPhase.Working,n,total,"WAV → MP3")));
+                if(code==130)state.Stop=true;error=code!=0&&code!=130;result=error?"WAV → MP3: 要確認":state.Stop?"WAV → MP3: 停止":"WAV → MP3: 完了";
             }else if(p.ConvertM4a){
                 int code=await System.Threading.Tasks.Task.Run(()=>M4aConverter.Run(inputs,msg=>JobLog(state,msg),()=>state.Stop,(n,total)=>state.Progress=new WorkProgress(WorkPhase.Working,n,total,"MP3変換")));
                 error=code!=0;result=error?"MP3変換: 一部失敗／要確認":state.Stop?"MP3変換: 停止":"MP3変換: 完了";

@@ -192,3 +192,42 @@ internal static class M4aConverter {
         return failed==0?0:1;
     }
 }
+
+internal static class WavMp3Converter {
+    internal static bool IsPreset(Preset p){
+        return p.ConvertWav || String.Equals((p.Name??"").Trim(),"WAV → MP3変換",StringComparison.OrdinalIgnoreCase);
+    }
+    internal static string Python(){
+        try{return AudioNormalizer.FindTool("py");}catch{return AudioNormalizer.FindTool("python");}
+    }
+    internal static void CheckTools(){Python();AudioNormalizer.FindTool("ffmpeg");AudioNormalizer.FindTool("ffprobe");}
+    internal static int Run(string[] inputs,Action<string> log,Func<bool> stop,Action<int,int> progress){
+        string python=Python(),ffmpeg=AudioNormalizer.FindTool("ffmpeg"),ffprobe=AudioNormalizer.FindTool("ffprobe");
+        string media=Path.GetPathRoot(Path.GetFullPath(inputs[0]));
+        if(inputs.Any(x=>!String.Equals(Path.GetPathRoot(Path.GetFullPath(x)),media,StringComparison.OrdinalIgnoreCase)))throw new IOException("異なるドライブのWAVは別ジョブにしてください。");
+        string temp=Path.Combine(Path.GetTempPath(),"BATLauncher-wav-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try{
+            string script=Path.Combine(temp,"WavMp3.py"),manifest=Path.Combine(temp,"inputs.json"),marker=Path.Combine(temp,"stop");
+            using(var source=Assembly.GetExecutingAssembly().GetManifestResourceStream("WavMp3.py"))
+            using(var target=new FileStream(script,FileMode.CreateNew)){
+                if(source==null)throw new IOException("内蔵WAV変換リソースがありません。");
+                source.CopyTo(target);
+            }
+            File.WriteAllText(manifest,new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new{inputs=inputs,media=media,stop=marker}),new UTF8Encoding(false));
+            var args=new List<string>();
+            if(String.Equals(Path.GetFileName(python),"py.exe",StringComparison.OrdinalIgnoreCase))args.Add("-3");
+            args.AddRange(new[]{"-X","utf8","-u",script,manifest});
+            var start=new ProcessStartInfo{FileName=python,Arguments=String.Join(" ",args.Select(AudioNormalizer.Quote)),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+            start.EnvironmentVariables["PATH"]=Path.GetDirectoryName(ffmpeg)+Path.PathSeparator+Path.GetDirectoryName(ffprobe)+Path.PathSeparator+(Environment.GetEnvironmentVariable("PATH")??"");
+            using(var process=new Process{StartInfo=start}){
+                process.OutputDataReceived+=(s,e)=>{if(e.Data!=null){var m=Regex.Match(e.Data,@"^\[WAV_PROGRESS\] (\d+) (\d+)$");if(m.Success)progress(int.Parse(m.Groups[1].Value),int.Parse(m.Groups[2].Value));else log(e.Data);}};
+                process.ErrorDataReceived+=(s,e)=>{if(!String.IsNullOrWhiteSpace(e.Data))log(e.Data);};
+                process.Start();process.BeginOutputReadLine();process.BeginErrorReadLine();
+                bool requested=false;
+                while(!process.WaitForExit(100)){if(!requested&&stop()){File.WriteAllText(marker,"stop");requested=true;}}
+                process.WaitForExit();return process.ExitCode;
+            }
+        }finally{try{Directory.Delete(temp,true);}catch{}}
+    }
+}
