@@ -489,7 +489,7 @@ internal sealed class ExplorerPane:UserControl {
         string dest=Destination();
         if(loading&&loadingTab==LocationTab)return;
         if(!working&&(loading||!String.Equals(current,dest,StringComparison.OrdinalIgnoreCase)))LoadFolder(dest);
-        else if(!loading&&current!="")RestoreView(SavedView(current));
+        else if(!loading&&current!=""){RestoreView(SavedView(current));UpdateMapAppearance();}
     }
     void RebuildTabs(){
         foreach(Control c in tabs.Controls.Cast<Control>().ToArray())c.Dispose();tabs.Controls.Clear();
@@ -582,10 +582,30 @@ internal sealed class ExplorerPane:UserControl {
             using(var process=System.Diagnostics.Process.Start(ExplorerFiles.ScriptStartInfo(a[0]))){}
         }else System.Diagnostics.Process.Start(a[0]);
     }catch(Exception e){Fail(e);}}
-    void UpdateMapAppearance(){if(loading||rendering||IsDisposed)return;var a=Selection();mapAppearance.Visible=a.Length==1&&MapAppearance.TryOpen(a[0])!=null;}
+    void UpdateMapAppearance(){if(loading||rendering||IsDisposed)return;mapAppearance.Visible=MapAppearance.CanEditInExplorer(current,Selection());}
+    MapAppearance ChooseExpert(MapAppearance[] maps){
+        if(maps.Length==1)return maps[0];
+        using(var dialog=new Form{Text="変更する Expert 譜面を選択",StartPosition=FormStartPosition.CenterParent,Size=new Size(500,310),MinimizeBox=false,MaximizeBox=false,BackColor=Bg,ForeColor=Fg}){
+            var choices=new ListBox{Dock=DockStyle.Fill,BackColor=PanelBg,ForeColor=Fg};
+            foreach(var map in maps)choices.Items.Add(map.CharacteristicName+" / Expert / "+Path.GetFileName(map.MapPath));
+            choices.SelectedIndex=0;
+            var ok=new Button{Text="選択",Dock=DockStyle.Bottom,Height=40,DialogResult=DialogResult.OK};
+            var cancel=new Button{Text="キャンセル",Dock=DockStyle.Bottom,Height=36,DialogResult=DialogResult.Cancel};
+            dialog.Controls.Add(choices);dialog.Controls.Add(ok);dialog.Controls.Add(cancel);dialog.AcceptButton=ok;dialog.CancelButton=cancel;
+            dialog.TopMost=FindForm()!=null&&FindForm().TopMost;
+            return dialog.ShowDialog(this)==DialogResult.OK&&choices.SelectedIndex>=0?maps[choices.SelectedIndex]:null;
+        }
+    }
     void EditMapAppearance(){
-        var a=Selection();if(a.Length!=1)return;
-        try{var m=MapAppearance.Open(a[0]);if(m==null)throw new IOException("Info.dat に登録された Expert 譜面を1件選択してください。");if(!approve(new[]{m.InfoPath,m.MapPath}))return;using(var d=new MapAppearanceDialog(m,settings,save,approve)){d.TopMost=FindForm()!=null&&FindForm().TopMost;d.ShowDialog(this);}}catch(Exception ex){Fail(ex);}
+        if(loading||working)return;
+        try{
+            var maps=MapAppearance.ForExplorer(current,Selection());
+            if(maps.Length==0)throw new IOException("Info.dat・song.ogg・登録済みExpert譜面が揃ったフォルダを選択または開いてください。");
+            var m=ChooseExpert(maps);if(m==null)return;
+            if(!approve(new[]{m.InfoPath,m.MapPath}))return;
+            using(var d=new MapAppearanceDialog(m,settings,save,approve)){d.TopMost=FindForm()!=null&&FindForm().TopMost;d.ShowDialog(this);}
+        }catch(Exception ex){Fail(ex);}
+        finally{UpdateMapAppearance();}
     }
     void EditBat(){
         var a=Selection();if(a.Length!=1||!File.Exists(a[0])||!new[]{".bat",".cmd"}.Contains(Path.GetExtension(a[0]),StringComparer.OrdinalIgnoreCase)){Fail(new IOException("BAT/CMDファイルを1件選択してください。"));return;}

@@ -191,6 +191,14 @@ exit 0
         string original=File.ReadAllText(info);
         var m=MapAppearance.Open(expert);Check(m!=null&&m.Stage=="OriginsEnvironment"&&m.Njs==12,"Expert by metadata");
         Check(MapAppearance.TryOpen(plus)==null&&MapAppearance.TryOpen(info)==null,"Only Expert file");
+        Check(MapAppearance.OpenFolder(folder).Length==0,"Incomplete folder without song.ogg");
+        string song=Path.Combine(folder,"song.ogg");File.WriteAllText(song,"audio fixture");
+        Check(MapAppearance.ForExplorer(root,new[]{folder}).Single().MapPath==expert,"Selected map folder resolves Expert");
+        Check(MapAppearance.ForExplorer(folder,new string[0]).Single().MapPath==expert,"Opened map folder without selection resolves Expert");
+        Check(MapAppearance.ForExplorer(folder,new[]{plus}).Single().MapPath==expert,"Selecting ExpertPlus still targets only Expert");
+        Check(!MapAppearance.CanEditInExplorer(root,new string[0])&&!MapAppearance.CanEditInExplorer(root,new[]{folder,root}),"Unrelated or multiple folders hidden");
+        File.Move(expert,expert+".missing");Check(!MapAppearance.CanEditInExplorer(root,new[]{folder}),"Missing registered Expert is hidden");File.Move(expert+".missing",expert);
+        m=MapAppearance.ForExplorer(root,new[]{folder}).Single();
         m.Apply("#FF0000","#00FF00","BillieEnvironment",15.5m);
         var after=MapAppearance.Open(expert);
         Check(after.Stage=="BillieEnvironment"&&after.Njs==15.5m&&after.Saber(true)=="#FF0000"&&after.Saber(false)=="#00FF00","Expert appearance round trip");
@@ -199,9 +207,20 @@ exit 0
         var set=(Dictionary<string,object>)((object[])data["_difficultyBeatmapSets"])[0];
         var rows=(object[])set["_difficultyBeatmaps"];var other=(Dictionary<string,object>)rows[1];
         Check(Convert.ToInt32(other["_noteJumpMovementSpeed"])==18&&((object[])data["_environmentNames"])[Convert.ToInt32(other["_environmentNameIdx"])].Equals("OriginsEnvironment"),"ExpertPlus unchanged");
-        Check(File.ReadAllText(expert)=="expert content"&&File.ReadAllText(plus)=="plus content"&&File.ReadAllText(Directory.GetFiles(folder,"Info.dat.backup-*").Single())==original,"Map bytes preserved and backup");
+        Check(File.ReadAllText(song)=="audio fixture"&&File.ReadAllText(expert)=="expert content"&&File.ReadAllText(plus)=="plus content"&&File.ReadAllText(Directory.GetFiles(folder,"Info.dat.backup-*").Single())==original,"Map bytes preserved and backup");
         File.AppendAllText(info," ");bool rejected=false;try{after.Apply(null,null,null,14);}catch(IOException){rejected=true;}Check(rejected,"Concurrent edit protected");
-        Console.WriteLine("Expert appearance metadata, scope, backup: PASS");
+        // Distinct Expert characteristics are explicit choices; no duplicate or
+        // ExpertPlus reference is ever silently updated by the folder shortcut.
+        string one=Path.Combine(folder,"OneSaber_Expert.dat");File.WriteAllText(one,"other expert");
+        var sets=(object[])data["_difficultyBeatmapSets"];
+        var second=new Dictionary<string,object>{{"_beatmapCharacteristicName","OneSaber"},{"_difficultyBeatmaps",new object[]{new Dictionary<string,object>{{"_difficulty","Expert"},{"_beatmapFilename","OneSaber_Expert.dat"}}}}};
+        data["_difficultyBeatmapSets"]=sets.Concat(new object[]{second}).ToArray();File.WriteAllText(info,json.Serialize(data));
+        var maps=MapAppearance.ForExplorer(folder,new string[0]);
+        Check(maps.Length==2&&maps[0].CharacteristicName=="Standard"&&maps[1].MapPath==one,"Multiple Expert characteristics explicitly distinguished");
+        Check(MapAppearance.ForExplorer(folder,new[]{one}).Single().MapPath==one,"Exact Expert file disambiguates");
+        var otherInfo=Path.Combine(root,"incomplete-map");Directory.CreateDirectory(otherInfo);File.WriteAllText(Path.Combine(otherInfo,"Info.dat"),original);File.WriteAllText(Path.Combine(otherInfo,"song.ogg"),"fixture");File.WriteAllText(Path.Combine(otherInfo,"unregistered.dat"),"fixture");
+        Check(!MapAppearance.CanEditInExplorer(root,new[]{otherInfo}),"Arbitrary DAT is not sufficient");
+        Console.WriteLine("Expert appearance folder detection, metadata, scope, backup: PASS");
     }
     static void TestVrKeyboard(string root){
         var m=new VrModifiers();m.Click(0,false);m.Click(1,false);m.Click(1,true);m.Consume();

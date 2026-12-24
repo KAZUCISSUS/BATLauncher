@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -16,7 +16,7 @@ public class MapColorPreset {
 internal sealed class MapAppearance {
     internal static readonly string[] Stages=("Default Triangle Nice BigMirror KDA Monstercat CrabRave Dragons Origins Panic Rocket GreenDay GreenDayGrenade Timbaland FitBeat LinkinPark BTS Kaleidoscope Interscope Skrillex Billie Halloween Gaga Halloween2 GlassDesert Weave Pyro EDM TheSecond Lizzo TheWeeknd RockMixtape Dragons2 Panic2 Queen LinkinPark2 TheRollingStones Lattice DaftPunk HipHop Collider Britney Monstercat2 Metallica Grid Coldplay").Split(' ').Select(x=>x+"Environment").ToArray();
     readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=16777216,RecursionLimit=128};
-    internal string InfoPath, MapPath;
+    internal string InfoPath, MapPath, CharacteristicName;
     string original;
     Dictionary<string,object> root,row;
     List<Dictionary<string,object>> all=new List<Dictionary<string,object>>();
@@ -45,11 +45,55 @@ internal sealed class MapAppearance {
                 var d=Obj(b);if(d==null)continue;m.all.Add(d);
                 if(String.Equals(mode,"360Degree",StringComparison.OrdinalIgnoreCase)||String.Equals(mode,"90Degree",StringComparison.OrdinalIgnoreCase))m.characteristic[m.all.Count.ToString()]=mode;
                 string f=Str(d,"_beatmapFilename");
-                if(f.Length>0&&String.Equals(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(m.InfoPath),f)),m.MapPath,StringComparison.OrdinalIgnoreCase))hits.Add(d);
+                if(f.Length>0&&String.Equals(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(m.InfoPath),f)),m.MapPath,StringComparison.OrdinalIgnoreCase)){hits.Add(d);m.CharacteristicName=mode;}
             }
         }
         if(hits.Count!=1||!String.Equals(Str(hits[0],"_difficulty"),"Expert",StringComparison.OrdinalIgnoreCase))return null;
         m.row=hits[0];return m;
+    }
+    // A folder is eligible only when all three required files exist at its
+    // top level. The map filename comes from Info.dat, never a naming guess.
+    internal static MapAppearance[] OpenFolder(string folder){
+        if(String.IsNullOrWhiteSpace(folder)||!Directory.Exists(folder))return new MapAppearance[0];
+        folder=Path.GetFullPath(folder);
+        string info=Path.Combine(folder,"Info.dat"),song=Path.Combine(folder,"song.ogg");
+        if(!File.Exists(info)||!File.Exists(song))return new MapAppearance[0];
+        ExplorerFiles.RejectLink(folder);ExplorerFiles.RejectLink(info);ExplorerFiles.RejectLink(song);
+        var reader=new MapAppearance();
+        var data=Obj(reader.json.DeserializeObject(File.ReadAllText(info)));
+        string version=Str(data,"_version");if(version!="2.0.0"&&version!="2.1.0")return new MapAppearance[0];
+        var result=new List<MapAppearance>();
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var value in Arr(Get(data,"_difficultyBeatmapSets"))){
+            foreach(var item in Arr(Get(Obj(value),"_difficultyBeatmaps"))){
+                var difficulty=Obj(item);
+                if(!String.Equals(Str(difficulty,"_difficulty"),"Expert",StringComparison.OrdinalIgnoreCase))continue;
+                string name=Str(difficulty,"_beatmapFilename");
+                // Reject rooted, traversal and nested references: settings are
+                // available only for a complete map in this exact folder.
+                if(name.Length==0||name.IndexOfAny(Path.GetInvalidFileNameChars())>=0||Path.GetFileName(name)!=name||
+                    !Path.GetExtension(name).Equals(".dat",StringComparison.OrdinalIgnoreCase)||!seen.Add(name))continue;
+                var map=TryOpen(Path.Combine(folder,name));
+                if(map!=null)result.Add(map);
+            }
+        }
+        return result.OrderByDescending(m=>String.Equals(m.CharacteristicName,"Standard",StringComparison.OrdinalIgnoreCase)).ThenBy(m=>m.CharacteristicName,StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+    // Selected folder wins. Inside a map folder, no file selection is needed;
+    // the old exact Expert selection can still disambiguate multiple Expert maps.
+    internal static MapAppearance[] ForExplorer(string current,string[] selected){
+        if(selected==null||selected.Length>1)return new MapAppearance[0];
+        string path=selected.Length==1?selected[0]:null;
+        bool selectedFolder=path!=null&&Directory.Exists(path);
+        var maps=OpenFolder(selectedFolder?path:current);
+        if(path!=null&&!selectedFolder){
+            var exact=maps.FirstOrDefault(m=>String.Equals(m.MapPath,path,StringComparison.OrdinalIgnoreCase));
+            if(exact!=null)return new[]{exact};
+        }
+        return maps;
+    }
+    internal static bool CanEditInExplorer(string current,string[] selected){
+        try{return ForExplorer(current,selected).Length>0;}catch{return false;}
     }
     internal string Stage{
         get{
