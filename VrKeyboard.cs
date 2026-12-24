@@ -404,7 +404,7 @@ internal sealed class VrPanel:Form {
     }
     protected override void OnMouseLeave(EventArgs e){var previous=hover;hover=null;if(previous!=null)Invalidate(previous.Bounds);base.OnMouseLeave(e);}
     protected override void OnMouseUp(MouseEventArgs e){
-        if(e.Button==MouseButtons.Right){var shortcut=keys.FirstOrDefault(k=>k.Bounds.Contains(e.Location)&&k.Hotkey!=null);if(shortcut!=null)owner.EditHotkey(shortcut.Hotkey);return;}
+        if(e.Button==MouseButtons.Right){var shortcut=keys.FirstOrDefault(candidate=>candidate.Bounds.Contains(e.Location)&&candidate.Hotkey!=null);if(shortcut!=null)owner.EditHotkey(shortcut.Hotkey);return;}
         if(e.Button!=MouseButtons.Left)return;if(dragging){dragging=false;Capture=false;owner.DragDone();return;}
         var k=down;down=null;Capture=false;if(k!=null)Invalidate(k.Bounds);if(k==null||!k.Bounds.Contains(e.Location))return;owner.PlayClick();
         if(k.Modifier>=0){int now=Environment.TickCount;bool twice=lastModifier==k&&unchecked((uint)(now-lastTick))<=(uint)SystemInformation.DoubleClickTime;owner.Mods.Click(k.Modifier,twice);lastModifier=twice?null:k;lastTick=now;owner.Status=String.Join(" + ",new[]{"Shift","Ctrl","Alt","Win"}.Where((name,i)=>owner.Mods.State[i]!=0).ToArray());InvalidateInput();}
