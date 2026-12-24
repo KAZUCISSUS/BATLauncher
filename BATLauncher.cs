@@ -820,6 +820,7 @@ class Launcher : Form {
         ProcessStartInfo start;
         if(direct!=null){start=direct.Start;JobLog(state,"内蔵Python実行（BAT起動なし）");}
         else{
+        JobLog(state,"登録BAT実行（互換Python処理なし）: "+Path.GetFileName(p.Bat));
         // cmd expands each environment placeholder once. Quoted paths preserve spaces and shell metacharacters.
         start=new ProcessStartInfo{FileName=Environment.GetEnvironmentVariable("ComSpec")??"cmd.exe",WorkingDirectory=wd,UseShellExecute=false,CreateNoWindow=p.Automatic,RedirectStandardInput=p.Automatic,RedirectStandardOutput=p.Automatic,RedirectStandardError=p.Automatic};
         start.EnvironmentVariables["BL_BATCH"]=p.Bat;

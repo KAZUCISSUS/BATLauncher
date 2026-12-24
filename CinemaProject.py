@@ -24,6 +24,10 @@ def series_compat(source):
     for grammar in plain + digits:
         source = source.replace("(?:" + grammar + ")", SERIES_NUMBER)
         source = source.replace("(" + grammar + ")", "(" + SERIES_NUMBER + ")")
+    # Some older local variants use a single width or a range for NUMBER.
+    # Replace the simple numeric-only assignment, never an arbitrary regex.
+    source = re.sub(r"""(?m)^(NUMBER\s*=\s*)r(['"])(?:\(\?:)?(?:\\d|\[0-9\])\{(?:4|5|8)(?:,(?:5|8))?\}(?:\|(?:\\d|\[0-9\])\{[458]\})*(?:\))?\2[ \t]*$""",
+                    lambda m: m[1] + 'r' + m[2] + SERIES_NUMBER + m[2], source)
     # Normalize bracketed ID regexes used by older project parsers as well.
     source = source.replace(r"(\d{5}|\d{8})", "(" + SERIES_NUMBER + ")")
     return source
@@ -94,12 +98,29 @@ def _launcher_number_frame(raw):
     source = source.replace('"Lo-Fi JAZZ CHRISTMAS": "冬",', '"Lo-Fi JAZZ CHRISTMAS": "冬",\n    "Lo-Fi JAZZ NEWYEAR": "冬",') if '"Lo-Fi JAZZ NEWYEAR"' not in source else source
     return source
 
+def numbered_wav_guard(source):
+    header = "def profile(path):"
+    if header not in source or "def _launcher_original_profile(path):" in source:
+        return source
+    helper = r"""
+def profile(path):
+    result = _launcher_original_profile(path)
+    if path.suffix.casefold() == '.wav':
+        stem = path.stem.strip()
+        matched = re.match(r'^([0-9]{4}|[0-9]{5}|[0-9]{8})(?=\s|[-_])', stem)
+        if matched and (not result or result.get('TPE2') != '[' + matched[1] + ']'):
+            raise ValueError("管理番号付きWAVを認識できません。タグなし変換を禁止: " + path.name)
+    return result
+
+def _launcher_original_profile(path):"""
+    return source.replace(header, helper, 1)
+
 def compatible_source(source):
-    return tag_compat(series_compat(source))
+    return numbered_wav_guard(tag_compat(series_compat(source)))
 
 def load_base(bat):
     source = bat.read_text(encoding="utf-8-sig")
-    if not source.startswith("@echo off") or "def project_profile(" not in source or "def project_bytes(" not in source:
+    if not source.lower().startswith("@echo off") or "def project_profile(" not in source or "def project_bytes(" not in source:
         raise ValueError("既存のMP3化/AviUtl2プロジェクト生成BATを設定してください")
     # Same user-configured executable BAT as the existing project preset;
     # load Python definitions without invoking its guarded main or render queue.
@@ -432,12 +453,17 @@ def main():
     if len(sys.argv)>3 and sys.argv[1]=="--run-legacy":
         bat=Path(sys.argv[2]).absolute()
         source=bat.read_text(encoding="utf-8-sig")
-        if not source.startswith("@echo off") or "def project_profile(" not in source or "def project_bytes(" not in source:
+        if not source.lower().startswith("@echo off") or "def project_profile(" not in source or "def project_bytes(" not in source:
             raise ValueError("内蔵実行に対応しないBAT")
         sys.argv=sys.argv[2:]
         sys.path.insert(0,str(bat.parent))
         ns={"__name__":"__main__","__file__":str(bat)}
-        exec(compile(compatible_source(source).split("\n",1)[1],str(bat),"exec"),ns)
+        patched = compatible_source(source)
+        if any(Path(a).suffix.casefold() == '.wav' or Path(a).is_dir() for a in sys.argv[1:]):
+            if "def _launcher_embedded_fields(" not in patched or "def _launcher_original_profile(path):" not in patched:
+                raise ValueError("MP3化のタグ互換処理が適用できません。タグなし変換を中止しました")
+        print("[Launcher] MP3/AviUtl2 4/5/8桁・NUMBER互換処理を使用", flush=True)
+        exec(compile(patched.split("\n",1)[1],str(bat),"exec"),ns)
         return
     if len(sys.argv)>3 and sys.argv[2] in ("--portrait", "--wide"):
         ns=load_base(Path(sys.argv[1]).absolute())

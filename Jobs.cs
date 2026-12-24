@@ -563,14 +563,18 @@ internal sealed class DirectPythonBatch:IDisposable {
     internal static string Kind(string raw){
         if(String.IsNullOrEmpty(raw))return "";
         raw=raw.TrimStart('\uFEFF').Replace("\r\n","\n");
+        // Recognize the managed Python hybrid across bootstrap syntax revisions.
+        // Only bypass the known py/python launcher, never a custom shell workflow.
         if(raw.StartsWith("@echo off\nrem = r\"\"\"\n",StringComparison.OrdinalIgnoreCase)
-           &&raw.Contains("py -3 -u -x \"%~f0\" %*")&&raw.Contains("python.exe -u -x \"%~f0\" %*")
-           &&raw.Contains("def project_profile(")&&raw.Contains("def project_bytes(")&&raw.Contains("def run_logged(")){
+           &&raw.Contains("def project_profile(")&&raw.Contains("def project_bytes(")
+           &&(raw.Contains("def run_logged(")||(raw.Contains("def profile(")&&raw.Contains("def convert(")&&raw.Contains("def update_tag(")&&raw.Contains("def verify_id3(")&&raw.Contains("def trailing_tags(")))){
             int end=raw.IndexOf("\nrem \"\"\"",StringComparison.Ordinal);
             if(end>0){
                 var header=raw.Substring(0,end).Split('\n').Select(x=>x.Trim()).ToArray();
-                if(header.Where(x=>x.StartsWith("set ",StringComparison.OrdinalIgnoreCase))
-                    .All(x=>x=="set \"ERRORLEVEL=\""||x=="set \"MP3_START_LOG=%~dp0MP3_start.log\""||x=="set \"MP3_RC=%errorlevel%\""))return "mp3";
+                bool py=header.Any(x=>System.Text.RegularExpressions.Regex.IsMatch(x,@"^py(?:\.exe)?\s+-3\s+-u\s+-x\s+""%~f0""\s+%\*$",System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+                bool python=header.Any(x=>System.Text.RegularExpressions.Regex.IsMatch(x,@"^python(?:\.exe)?\s+-u\s+-x\s+""%~f0""\s+%\*$",System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+                if(py&&python&&header.Where(x=>x.StartsWith("set ",StringComparison.OrdinalIgnoreCase))
+                    .All(x=>new[]{"set \"ERRORLEVEL=\"","set \"MP3_START_LOG=%~dp0MP3_start.log\"","set \"MP3_RC=%errorlevel%\""}.Contains(x,StringComparer.OrdinalIgnoreCase)))return "mp3";
             }
         }
         // Match the exact known three-account upload wrapper; no general BAT interpreter.
@@ -586,16 +590,26 @@ internal sealed class DirectPythonBatch:IDisposable {
         return lines.SequenceEqual(expected)?"youtube:"+a:"";
     }
     internal static string StoredKind(Preset p){
-        if(!LocalBatLease.HasCopy(p))return "";
         try{
-            var bytes=Convert.FromBase64String(p.BatPayload);
+            byte[] bytes;
+            if(LocalBatLease.HasCopy(p))bytes=Convert.FromBase64String(p.BatPayload);
+            else if(File.Exists(p.Bat)&&new FileInfo(p.Bat).Length<=16*1024*1024)bytes=File.ReadAllBytes(p.Bat);
+            else return "";
             try{return Kind(new UTF8Encoding(false,true).GetString(bytes));}
             catch(DecoderFallbackException){string k=Kind(Encoding.GetEncoding(932).GetString(bytes));return k.StartsWith("youtube:",StringComparison.Ordinal)?k:"";}
         }catch{return "";}
     }
     internal static DirectPythonBatch Prepare(Preset p,string workingDirectory,string[] argv){
         string kind=StoredKind(p);
-        if(kind=="")return null;
+        if(kind==""){
+            // Never silently run a stale MP3 converter for a numbered Suno WAV.
+            // An ordinary custom BAT remains untouched.
+            string name=Path.GetFileNameWithoutExtension(p.Bat)??"";
+            bool managed=name.StartsWith("MP3化",StringComparison.OrdinalIgnoreCase)||String.Equals(p.Name,"WAV → MP3変換",StringComparison.OrdinalIgnoreCase);
+            if(managed&&argv.Any(x=>String.Equals(Path.GetExtension(x),".wav",StringComparison.OrdinalIgnoreCase)||Directory.Exists(x)))
+                throw new IOException("MP3化の互換処理を確認できません。タグなし変換を防ぐため停止しました。登録BATの設定を確認してください。");
+            return null;
+        }
         // The local snapshot was verified by LocalBatLease; don't execute a different source.
         var d=new DirectPythonBatch();
         try{

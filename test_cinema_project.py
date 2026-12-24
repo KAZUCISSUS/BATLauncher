@@ -38,6 +38,23 @@ class SeriesCompatibility(unittest.TestCase):
             self.assertEqual(bat.read_text(encoding="utf-8"),source)
             self.assertEqual(c.series_compat(c.series_compat(source)),c.series_compat(source))
 
+    def test_numbered_wav_guard_and_legacy_number_assignment(self):
+        import re
+        for literal in (r'NUMBER = r"[0-9]{5}"',r"NUMBER = r'\d{5,8}'",r'NUMBER = r"(?:[0-9]{8}|[0-9]{5})"'):
+            ns={};exec(c.series_compat(literal),ns)
+            for code in ("2708","27008","20270108"):
+                self.assertTrue(re.fullmatch(ns["NUMBER"],code))
+            for code in ("270","270008","27'08"):
+                self.assertFalse(re.fullmatch(ns["NUMBER"],code))
+        source="import re\ndef profile(path):\n    return None\n"
+        patched=c.numbered_wav_guard(source)
+        self.assertEqual(c.numbered_wav_guard(patched),patched)
+        ns={};exec(patched,ns)
+        with self.assertRaisesRegex(ValueError,"タグなし変換を禁止"):
+            ns["profile"](Path("2708 Dark Gothic TANGO (9).wav"))
+        self.assertIsNone(ns["profile"](Path("ordinary.wav")))
+        self.assertIsNone(ns["profile"](Path("2708 Dark Gothic TANGO (9).mp3")))
+
 class EmbeddedTags(unittest.TestCase):
     def test_boundary_keeps_grouping_and_new_tags(self):
         source = r"""

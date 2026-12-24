@@ -332,6 +332,15 @@ exit 0
         Check(m4a.CanSafeStop&&JobScheduling.LockedPaths(m4a).Contains(Path.Combine(folder,"sample.mp3")),"M4A stop and output lock");
         string hybrid="@echo off\nrem = r\"\"\"\npy -3 -u -x \"%~f0\" %*\npython.exe -u -x \"%~f0\" %*\nrem \"\"\"\ndef project_profile(x): pass\ndef project_bytes(x): pass\ndef run_logged(): pass\n";
         Check(DirectPythonBatch.Kind(hybrid)=="mp3"&&DirectPythonBatch.Kind("@echo off\necho Test")=="","Recognized hybrid vs arbitrary BAT");
+        string variant=hybrid.Replace("py -3 -u -x","py.exe  -3 -u -x").Replace("python.exe -u -x","python -u -x");
+        Check(DirectPythonBatch.Kind(variant)=="mp3","Legacy bootstrap command variants");
+        string mp3bat=Path.Combine(folder,"MP3化.bat");File.WriteAllText(mp3bat,variant,System.Text.Encoding.UTF8);
+        var unsnap=new Preset{Name="WAV → MP3変換",Bat=mp3bat};
+        Check(DirectPythonBatch.StoredKind(unsnap)=="mp3","Recognize local source without snapshot");
+        File.WriteAllText(mp3bat,"@echo off\necho unrecognized");bool blocked=false;
+        try{using(DirectPythonBatch.Prepare(unsnap,folder,new[]{Path.Combine(folder,"2708 Dark Gothic TANGO (9).wav")})){} }catch(IOException){blocked=true;}
+        Check(blocked,"Prevent silent stale managed converter fallback");
+
         foreach(string account in new[]{"A","B","C"}){
             string[] wrapper={"@echo off","setlocal","cd /d \"%~dp0\"","set \"YT_UPLOAD_ACCOUNT="+account+"\"","if \"%~1\"==\"\" (","echo Drag one or more video files onto this BAT.","pause","exit /b 1",")",
                 "where py >nul 2>nul","if not errorlevel 1 (","set \"PYTHON_CMD=py -3\"","goto run",")","where python >nul 2>nul","if not errorlevel 1 (","set \"PYTHON_CMD=python\"","goto run",")","echo Python was not found.","pause","exit /b 1",
