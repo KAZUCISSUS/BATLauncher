@@ -224,12 +224,12 @@ internal sealed class VrKeyboard:IDisposable {
     internal void TogglePhrases(){PhrasePanel=!PhrasePanel;S.ShowPhrases=PhrasePanel;PhrasePage=0;RefreshLayout();Save();}
     internal void PagePhrases(int delta){int n=Math.Max(1,(S.Phrases.Count+5)/6);PhrasePage=(PhrasePage+delta+n)%n;RefreshLayout();}
     Rectangle Area(){return S.X==int.MinValue?Screen.FromPoint(Cursor.Position).WorkingArea:Screen.FromPoint(new Point(S.X,S.Y)).WorkingArea;}
-    internal static int FitUnit(Size area,int size,bool phrases,bool hotkeys=true){
-        int n=Math.Min(Math.Max(36,Math.Min(110,size)),(area.Width-16)/23);
-        return Math.Max(12,Math.Min(n,(area.Height-70)/(8+(phrases?2:0)+(hotkeys?2:0))));
+    internal static int FitUnit(Size area,int size,bool phrases){
+        int n=Math.Min(Math.Max(36,Math.Min(110,size)),(int)((area.Width-16)/VrPanel.TotalKeyWidth));
+        return Math.Max(12,Math.Min(n,(area.Height-70)/(8+(phrases?2:0))));
     }
     internal void RefreshLayout(){
-        if(panel==null)return;Rectangle a=Area();panel.Build(FitUnit(a.Size,S.KeySize,PhrasePanel,true));
+        if(panel==null)return;Rectangle a=Area();panel.Build(FitUnit(a.Size,S.KeySize,PhrasePanel));
         if(S.X==int.MinValue){S.X=a.Left+(a.Width-panel.Width)/2;S.Y=a.Bottom-panel.Height-12;S.Anchor=2;}Position(true);
     }
     void Position(bool clamp){
@@ -284,14 +284,17 @@ internal sealed class VrClickSound:IDisposable {
 internal sealed class VrPanel:Form {
     readonly VrKeyboard owner;readonly List<VrKey> keys=new List<VrKey>();
     int unit;Point dragStart;bool dragging;
-    float keyOffset;
+    // Two letter-key pitches plus a narrow separator at the left.
+    const float ShortcutWidth=2f, BodyX=2.35f, BodyWidth=22.65f;
+    internal const float TotalKeyWidth=BodyX+BodyWidth;
+    float keyOffset,keyXOffset;
     readonly Dictionary<string,Bitmap> surfaces=new Dictionary<string,Bitmap>();
     VrKey hover;
     readonly Timer lockTimer=new Timer{Interval=200};
     int lockState=-1;
     internal void InvalidateInput(){
         foreach(var key in keys)if(key.Modifier>=0||key.Vk==144)Invalidate(key.Bounds);
-        Invalidate(new Rectangle(8+(int)(18.65f*unit),30+(int)(keyOffset*unit),Math.Max(1,4*unit),unit));
+        Invalidate(new Rectangle(8+(int)((BodyX+18.65f)*unit),30+(int)(keyOffset*unit),Math.Max(1,4*unit),unit));
         Invalidate(new Rectangle(0,Height-28,Width,28));
     }
     internal void ResetSurfaces(){foreach(var b in surfaces.Values)b.Dispose();surfaces.Clear();Invalidate();}
@@ -317,29 +320,31 @@ internal sealed class VrPanel:Form {
     internal Rectangle KeyBounds(string label){return keys.First(x=>x.Label==label).Bounds;}
     internal bool NonActivating{get{return ShowWithoutActivation&&(CreateParams.ExStyle&0x08000000)!=0;}}
     void Key(float x,float y,float w,float h,VrKey k,bool pad=false){
-        int l=8+(int)Math.Round(x*unit),t=30+(int)Math.Round((y+keyOffset)*unit),r=8+(int)Math.Round((x+w)*unit),b=30+(int)Math.Round((y+h+keyOffset)*unit);
+        int l=8+(int)Math.Round((x+keyXOffset)*unit),t=30+(int)Math.Round((y+keyOffset)*unit),r=8+(int)Math.Round((x+w+keyXOffset)*unit),b=30+(int)Math.Round((y+h+keyOffset)*unit);
         int gap=Math.Max(2,unit/13);k.Bounds=new Rectangle(l+gap/2,t+gap/2,Math.Max(1,r-l-gap),Math.Max(1,b-t-gap));k.IsPad=pad;keys.Add(k);
     }
     void Row(float y,VrKey[] row,float[] widths){float x=0;for(int i=0;i<row.Length;i++){Key(x,y,widths[i],1,row[i]);x+=widths[i];}}
     static VrKey[] Letters(string s){return s.Select(c=>K(c.ToString(),c)).ToArray();}
     static float[] Widths(int middle,float start,float end){return new[]{start}.Concat(Enumerable.Repeat(1f,middle)).Concat(new[]{end}).ToArray();}
     internal void Build(int u){
-        unit=u;keys.Clear();hover=down=lastModifier=null;keyOffset=0;ResetSurfaces();
-        // One row of six buttons, then phrases, then the physical JIS block.
-        Key(0,0,3.7f,.7f,A("＋ ホットキー追加",()=>owner.EditHotkey(null)));
-        Key(3.8f,0,3.7f,.7f,A("ホットキー編集",()=>owner.Configure(true)));
-        if(owner.S.Hotkeys.Count>6){Key(7.6f,0,2.2f,.7f,A("前のHK",()=>owner.PageHotkeys(-1)));Key(9.9f,0,2.2f,.7f,A("次のHK",()=>owner.PageHotkeys(1)));}
-        keyOffset+=.75f;
-        var hotkeys=owner.S.Hotkeys.Skip(owner.HotkeyPage*6).Take(6).ToArray();
-        for(int i=0;i<hotkeys.Length;i++){var hkey=hotkeys[i];var key=A(hkey.Name,()=>owner.SendHotkey(hkey));key.Hotkey=hkey;Key(i*3.775f,0,3.775f,1,key);}
-        if(hotkeys.Length>0)keyOffset+=1.08f;
+        unit=u;keys.Clear();hover=down=lastModifier=null;keyOffset=0;keyXOffset=BodyX;ResetSurfaces();
+        // Phrases remain above the JIS block, not above the shortcuts.
         if(owner.PhrasePanel){
             var phrases=owner.S.Phrases.Skip(owner.PhrasePage*6).Take(6).ToArray();
             if(owner.S.Phrases.Count>6){Key(0,0,3,.6f,A("前へ",()=>owner.PagePhrases(-1)));Key(3.1f,0,3,.6f,A("次へ",()=>owner.PagePhrases(1)));keyOffset+=.65f;}
-            float width=22.65f/Math.Max(1,phrases.Length);
+            float width=BodyWidth/Math.Max(1,phrases.Length);
             for(int i=0;i<phrases.Length;i++){string value=phrases[i];Key(i*width,0,width,.8f,A(value,()=>owner.Insert(value)));}
             if(phrases.Length>0)keyOffset+=.88f;
         }
+        // Shortcuts occupy the left column, aligned vertically with the
+        // physical keyboard, so they never add a row above it.
+        keyXOffset=0;
+        var hotkeys=owner.S.Hotkeys.Skip(owner.HotkeyPage*6).Take(6).ToArray();
+        for(int i=0;i<hotkeys.Length;i++){var hkey=hotkeys[i];var key=A(hkey.Name,()=>owner.SendHotkey(hkey));key.Hotkey=hkey;Key(0,i,ShortcutWidth,1,key);}
+        Key(0,6.12f,1,.85f,A("＋追加",()=>owner.EditHotkey(null)));
+        Key(1,6.12f,1,.85f,A("編集",()=>owner.Configure(true)));
+        if(owner.S.Hotkeys.Count>6){Key(0,7.05f,1,.72f,A("‹",()=>owner.PageHotkeys(-1)));Key(1,7.05f,1,.72f,A("›",()=>owner.PageHotkeys(1)));}
+        keyXOffset=BodyX;
         // Full-size JIS, standard main block, 3-column navigation block and 4-column keypad.
         Key(0,0,1,.8f,K("Esc",27));
         for(int i=0;i<12;i++)Key(2+i+(i/4)*.5f,0,1,.8f,K("F"+(i+1),112+i));
@@ -366,7 +371,7 @@ internal sealed class VrPanel:Form {
         Key(3.6f,7.05f,3.5f,.72f,A("中央・中段",()=>owner.Jump(1)));
         Key(7.2f,7.05f,3.5f,.72f,A("中央・下",()=>owner.Jump(2)));
         float h=7.9f+keyOffset;
-        ClientSize=new Size((int)Math.Ceiling(22.65f*u)+16,(int)Math.Ceiling(h*u)+58);Invalidate();
+        ClientSize=new Size((int)Math.Ceiling(TotalKeyWidth*u)+16,(int)Math.Ceiling(h*u)+58);Invalidate();
     }
     protected override void OnPaint(PaintEventArgs e){
         var g=e.Graphics;var p=LauncherSkin.Palette;var a=LauncherSkin.Current;using(var bg=new SolidBrush(p.Background))g.FillRectangle(bg,e.ClipRectangle);g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -389,7 +394,7 @@ internal sealed class VrPanel:Form {
             }
             string[] indicator={"Num","Caps","Scroll"};Keys[] locks={Keys.NumLock,Keys.CapsLock,Keys.Scroll};
             for(int i=0;i<3;i++){
-                int x=8+(int)((18.7+i*1.25)*unit),y=33+(int)Math.Round(keyOffset*unit),diam=Math.Max(4,unit/8);bool on=Control.IsKeyLocked(locks[i]);
+                int x=8+(int)((BodyX+18.7+i*1.25)*unit),y=33+(int)Math.Round(keyOffset*unit),diam=Math.Max(4,unit/8);bool on=Control.IsKeyLocked(locks[i]);
                 using(var b=new SolidBrush(on?p.Green:p.Muted))g.FillEllipse(b,x,y,diam,diam);
                 TextRenderer.DrawText(g,indicator[i],smallFont,new Rectangle(x,y+diam,(int)(unit*1.2),Math.Max(10,unit/2)),p.Text,TextFormatFlags.NoPrefix);
             }

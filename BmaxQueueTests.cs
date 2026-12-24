@@ -278,8 +278,18 @@ exit 0
             int fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),110,false);panel.Build(fitted);Check(panel.Width<=1280&&panel.Height<=720,"Fits display");
             keyboard.S.Phrases.AddRange(new[]{"test5","test6","test7"});keyboard.PhrasePanel=true;keyboard.PhrasePage=1;panel.Build(45);Check(panel.KeyLabels.Contains("test7")&&panel.KeyBounds("test7").Bottom<panel.KeyBounds("Space").Top,"Phrase panel above keyboard");
             keyboard.S.Hotkeys.Add(new VrHotkey{Name="保存2",Ctrl=true,Key=83});panel.Build(45);
-            Check(panel.KeyBounds("コピー").Bottom<panel.KeyBounds("test7").Top&&panel.KeyBounds("コピー").Bottom<panel.KeyBounds("Q").Top&&panel.KeyLabels.Contains("中央・上")&&panel.KeyLabels.Contains("中央・中段")&&panel.KeyLabels.Contains("中央・下"),"Hotkey row and instant move buttons");
-            fitted=VrKeyboard.FitUnit(new System.Drawing.Size(1280,720),110,true,true);panel.Build(fitted);Check(panel.Height<=720&&panel.Width<=1280,"Both button panels fit");
+            var names=new[]{"保存","コピー","貼り付け","元に戻す","全選択","切り取り"};
+            var shortcuts=names.Select(n=>panel.KeyBounds(n)).ToArray();
+            var letter=panel.KeyBounds("Q");int gutter=panel.KeyBounds("W").Left-letter.Right;
+            Check(shortcuts.All(b=>b.Left==shortcuts[0].Left&&b.Right<panel.KeyBounds("Esc").Left&&Math.Abs(b.Width-(2*letter.Width+gutter))<=1&&b.Height==letter.Height),"Hotkeys are two letter-key pitches wide at the left");
+            Check(shortcuts.Zip(shortcuts.Skip(1),(a,b)=>a.Bottom<=b.Top).All(x=>x)&&shortcuts[0].Top==panel.KeyBounds("Esc").Top,"Vertical shortcut column");
+            Check(panel.KeyBounds("＋追加").Right<panel.KeyBounds("Esc").Left&&panel.KeyBounds("編集").Right<panel.KeyBounds("Esc").Left&&panel.KeyBounds("‹").Right<panel.KeyBounds("Esc").Left&&panel.KeyBounds("›").Right<panel.KeyBounds("Esc").Left,"All shortcut controls at left");
+            Check(panel.KeyLabels.Contains("中央・上")&&panel.KeyLabels.Contains("中央・中段")&&panel.KeyLabels.Contains("中央・下"),"Instant move buttons retained");
+            foreach(var screen in new[]{new System.Drawing.Size(800,600),new System.Drawing.Size(1280,720),new System.Drawing.Size(1920,1080)}){
+                fitted=VrKeyboard.FitUnit(screen,110,true);panel.Build(fitted);Check(panel.Height<=screen.Height&&panel.Width<=screen.Width,"Side column and phrases fit "+screen);
+                var all=panel.AllKeyBounds;
+                for(int i=0;i<all.Length;i++)for(int j=i+1;j<all.Length;j++)Check(!all[i].IntersectsWith(all[j]),"Side column keys do not overlap");
+            }
             keyboard.HotkeyPage=1;panel.Build(45);Check(panel.KeyLabels.Contains("保存2")&&!panel.KeyLabels.Contains("保存"),"Additional hotkey page");
             using(var dialog=new VrSingleHotkeyDialog(keyboard.S.Hotkeys[0])){Check(dialog.Result==null,"Editor does not modify before save");}
             using(var bitmap=new System.Drawing.Bitmap(panel.Width,panel.Height))panel.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,panel.Width,panel.Height));
