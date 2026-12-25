@@ -196,7 +196,7 @@ exit 0
         Check(MapAppearance.ForExplorer(root,new[]{folder}).Single().MapPath==expert,"Selected map folder resolves Expert");
         Check(MapAppearance.ForExplorer(folder,new string[0]).Single().MapPath==expert,"Opened map folder without selection resolves Expert");
         Check(MapAppearance.ForExplorer(folder,new[]{plus}).Single().MapPath==expert,"Selecting ExpertPlus still targets only Expert");
-        Check(!MapAppearance.CanEditInExplorer(root,new string[0])&&!MapAppearance.CanEditInExplorer(root,new[]{folder,root}),"Unrelated or multiple folders hidden");
+        Check(!MapAppearance.CanEditInExplorer(root,new string[0])&&MapAppearance.ForExplorer(root,new[]{folder,root}).Single().MapPath==expert,"Unrelated folder hidden, valid multi selection retained");
         File.Move(expert,expert+".missing");Check(!MapAppearance.CanEditInExplorer(root,new[]{folder}),"Missing registered Expert is hidden");File.Move(expert+".missing",expert);
         m=MapAppearance.ForExplorer(root,new[]{folder}).Single();
         m.Apply("#FF0000","#00FF00","BillieEnvironment",15.5m);
@@ -220,7 +220,31 @@ exit 0
         Check(MapAppearance.ForExplorer(folder,new[]{one}).Single().MapPath==one,"Exact Expert file disambiguates");
         var otherInfo=Path.Combine(root,"incomplete-map");Directory.CreateDirectory(otherInfo);File.WriteAllText(Path.Combine(otherInfo,"Info.dat"),original);File.WriteAllText(Path.Combine(otherInfo,"song.ogg"),"fixture");File.WriteAllText(Path.Combine(otherInfo,"unregistered.dat"),"fixture");
         Check(!MapAppearance.CanEditInExplorer(root,new[]{otherInfo}),"Arbitrary DAT is not sufficient");
-        Console.WriteLine("Expert appearance folder detection, metadata, scope, backup: PASS");
+        // Batch from two folder selections, including an incomplete folder.
+        string secondFolder=Path.Combine(root,"map-appearance-batch");Directory.CreateDirectory(secondFolder);
+        string secondInfo=Path.Combine(secondFolder,"Info.dat"),secondExpert=Path.Combine(secondFolder,Path.GetFileName(expert));
+        File.WriteAllText(secondInfo,original);File.WriteAllText(secondExpert,"second expert");File.WriteAllText(Path.Combine(secondFolder,"ExpertPlus.dat"),"second plus");File.WriteAllText(Path.Combine(secondFolder,"song.ogg"),"second audio");
+        var options=MapAppearance.ForExplorer(root,new[]{folder,secondFolder,otherInfo});
+        Check(options.Select(x=>x.InfoPath).Distinct(StringComparer.OrdinalIgnoreCase).Count()==2,"Two eligible folder groups, incomplete excluded");
+        var batch=options.GroupBy(x=>x.InfoPath,StringComparer.OrdinalIgnoreCase).Select(g=>g.First(x=>x.CharacteristicName=="Standard")).ToArray();
+        string firstBefore=File.ReadAllText(info),secondBefore=File.ReadAllText(secondInfo);
+        bool invalid=false;try{MapAppearance.ApplyBatch(batch,"not-color","#FFFFFF",null,null);}catch(ArgumentException){invalid=true;}
+        Check(invalid&&File.ReadAllText(info)==firstBefore&&File.ReadAllText(secondInfo)==secondBefore,"Batch validates input before any write");
+        File.AppendAllText(secondInfo," ");bool stale=false;try{MapAppearance.ApplyBatch(batch,null,null,null,14);}catch(IOException){stale=true;}
+        Check(stale&&File.ReadAllText(info)==firstBefore,"Batch stale preflight prevents partial change");File.WriteAllText(secondInfo,secondBefore);
+        Check(MapAppearance.ApplyBatch(batch,"#119933","#CC5522","QueenEnvironment",16m).Length==0,"Batch succeeds");
+        foreach(string path in new[]{expert,secondExpert}){
+            var edited=MapAppearance.Open(path);
+            Check(edited.Stage=="QueenEnvironment"&&edited.Njs==16&&edited.Saber(true)=="#119933"&&edited.Saber(false)=="#CC5522","Batch target changed");
+            string folderInfo=Path.Combine(Path.GetDirectoryName(path),"Info.dat");
+            var doc=(Dictionary<string,object>)json.DeserializeObject(File.ReadAllText(folderInfo));
+            var standard=(Dictionary<string,object>)((object[])doc["_difficultyBeatmapSets"])[0];
+            var unchanged=(Dictionary<string,object>)((object[])standard["_difficultyBeatmaps"])[1];
+            Check(Convert.ToInt32(unchanged["_noteJumpMovementSpeed"])==18&&((object[])doc["_environmentNames"])[Convert.ToInt32(unchanged["_environmentNameIdx"])].Equals("OriginsEnvironment")&&!unchanged.ContainsKey("_customData"),"Batch ExpertPlus unchanged");
+        }
+        Check(MapAppearance.Open(one).Njs==12&&MapAppearance.Open(one).Saber(true)=="","Unselected Expert characteristic unchanged");
+        Check(File.ReadAllText(secondExpert)=="second expert"&&File.ReadAllText(Path.Combine(secondFolder,"song.ogg"))=="second audio"&&File.ReadAllText(Path.Combine(secondFolder,"ExpertPlus.dat"))=="second plus"&&Directory.GetFiles(secondFolder,"Info.dat.backup-*").Length==1,"Batch leaves map and audio files intact and creates backup");
+        Console.WriteLine("Expert appearance folder batch, metadata, scope, backup: PASS");
     }
     static void TestVrKeyboard(string root){
         var m=new VrModifiers();m.Click(0,false);m.Click(1,false);m.Click(1,true);m.Consume();
@@ -323,6 +347,10 @@ exit 0
         var settings=new Settings{Width=540,Height=770,ExplorerWidth=480,ExplorerHover=false};
         settings.ExplorerLocations.Add(new ExplorerLocation{Name="test",Path=root});
         using(var f=File.Create(Path.Combine(folder,"settings.xml")))new System.Xml.Serialization.XmlSerializer(typeof(Settings)).Serialize(f,settings);
+        var constrained=Launcher.FitExplorerColumns(580,900,900,340);
+        var normalColumns=Launcher.FitExplorerColumns(580,900,1600,340);
+        Check(constrained.Width+constrained.Height<=900&&normalColumns.Width==580&&normalColumns.Height==900,"Screen fit does not change preferences");
+        System.Drawing.Size closedBefore=System.Drawing.Size.Empty,openBefore=System.Drawing.Size.Empty;
         using(var launcher=new Launcher(new string[0],folder,true)){
             launcher.Show();Application.DoEvents();
             System.Drawing.Size lastFolded=System.Drawing.Size.Empty;
@@ -340,9 +368,37 @@ exit 0
                     Check(launcher.Size==normal,"Expanded size exactly restored, explorer="+expanded+", cycle="+i);
                 }
             }
+            launcher.SetExplorer(false);Application.DoEvents();
+            closedBefore=launcher.Size;
+            // Explicit width changes in both modes, rather than simply testing
+            // the whole Launcher fold/unfold while explorer state stays fixed.
+            launcher.Width+=37;Application.DoEvents();closedBefore=launcher.Size;
+            launcher.SetExplorer(true);Application.DoEvents();openBefore=launcher.Size;
+            var area=Screen.FromControl(launcher).WorkingArea;
+            if(launcher.Width>launcher.MinimumSize.Width+30)launcher.Width-=23;
+            else if(launcher.Width+23<=area.Width)launcher.Width+=23;
+            Application.DoEvents();openBefore=launcher.Size;
+            for(int i=0;i<30;i++){
+                launcher.SetExplorer(false,i%2==0);Application.DoEvents();
+                Check(launcher.Size==closedBefore,"Explorer close must preserve exact Launcher width, cycle "+i);
+                launcher.SetExplorer(true,i%2==0);Application.DoEvents();
+                Check(launcher.Size==openBefore,"Explorer open must preserve exact total width, cycle "+i);
+                if(i%6==0){launcher.SetCompact(true);Application.DoEvents();launcher.SetCompact(false);Application.DoEvents();Check(launcher.Size==openBefore,"Whole window fold does not overwrite either column");}
+            }
+            launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==closedBefore,"Closed size after thirty cycles");
             launcher.Close();
         }
-        Console.WriteLine("Compact Launcher repeated delayed restore and explorer sizes: PASS");
+        using(var reopened=new Launcher(new string[0],folder,true)){
+            reopened.Show();Application.DoEvents();Check(reopened.Size==closedBefore,"Closed width after process restart");
+            reopened.SetExplorer(true);Application.DoEvents();Check(reopened.Size==openBefore,"Explorer width after process restart");
+            reopened.Close();
+        }
+        using(var reopened=new Launcher(new string[0],folder,true)){
+            reopened.Show();Application.DoEvents();Check(reopened.Size==openBefore,"Expanded mode and width after restart");
+            reopened.SetExplorer(false);Application.DoEvents();Check(reopened.Size==closedBefore,"Closed width restored after expanded startup");
+            reopened.Close();
+        }
+        Console.WriteLine("Compact Launcher + explorer 30 open/close cycles, manual resizing, persistence: PASS");
     }
     static void Check(bool value,string name){if(!value)throw new Exception(name);}
     static void TestOperationProgress(){

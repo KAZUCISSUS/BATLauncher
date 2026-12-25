@@ -22,6 +22,7 @@ internal sealed class MapAppearance {
     List<Dictionary<string,object>> all=new List<Dictionary<string,object>>();
     Dictionary<string,string> characteristic=new Dictionary<string,string>();
     internal bool Legacy;
+    bool completeFolder;
     static Dictionary<string,object> Obj(object o){return o as Dictionary<string,object>;}
     static object Get(Dictionary<string,object> d,string k){object v;return d!=null&&d.TryGetValue(k,out v)?v:null;}
     static string Str(Dictionary<string,object> d,string k){return Get(d,k) as string??"";}
@@ -74,7 +75,7 @@ internal sealed class MapAppearance {
                 if(name.Length==0||name.IndexOfAny(Path.GetInvalidFileNameChars())>=0||Path.GetFileName(name)!=name||
                     !Path.GetExtension(name).Equals(".dat",StringComparison.OrdinalIgnoreCase)||!seen.Add(name))continue;
                 var map=TryOpen(Path.Combine(folder,name));
-                if(map!=null)result.Add(map);
+                if(map!=null){map.completeFolder=true;result.Add(map);}
             }
         }
         return result.OrderByDescending(m=>String.Equals(m.CharacteristicName,"Standard",StringComparison.OrdinalIgnoreCase)).ThenBy(m=>m.CharacteristicName,StringComparer.OrdinalIgnoreCase).ToArray();
@@ -82,7 +83,16 @@ internal sealed class MapAppearance {
     // Selected folder wins. Inside a map folder, no file selection is needed;
     // the old exact Expert selection can still disambiguate multiple Expert maps.
     internal static MapAppearance[] ForExplorer(string current,string[] selected){
-        if(selected==null||selected.Length>1)return new MapAppearance[0];
+        if(selected==null)return new MapAppearance[0];
+        if(selected.Length>1){
+            var result=new List<MapAppearance>();
+            foreach(string selectedPath in selected.Distinct(StringComparer.OrdinalIgnoreCase)){
+                // Incomplete, malformed, nonfolder and inaccessible selections
+                // are omitted independently; they must not hide valid folders.
+                try{if(Directory.Exists(selectedPath))result.AddRange(OpenFolder(selectedPath));}catch{}
+            }
+            return result.GroupBy(m=>m.MapPath,StringComparer.OrdinalIgnoreCase).Select(g=>g.First()).ToArray();
+        }
         string path=selected.Length==1?selected[0]:null;
         bool selectedFolder=path!=null&&Directory.Exists(path);
         var maps=OpenFolder(selectedFolder?path:current);
@@ -92,9 +102,10 @@ internal sealed class MapAppearance {
         }
         return maps;
     }
-    internal static bool CanEditInExplorer(string current,string[] selected){
-        try{return ForExplorer(current,selected).Length>0;}catch{return false;}
+    internal static MapAppearance[] TryForExplorer(string current,string[] selected){
+        try{return ForExplorer(current,selected);}catch{return new MapAppearance[0];}
     }
+    internal static bool CanEditInExplorer(string current,string[] selected){return TryForExplorer(current,selected).Length>0;}
     internal string Stage{
         get{
             var stages=Arr(Get(root,"_environmentNames"));int i=Idx(row,"_environmentNameIdx",-1);
@@ -115,7 +126,44 @@ internal sealed class MapAppearance {
     static Dictionary<string,object> RGB(string s){var c=ParseColor(s);return new Dictionary<string,object>{{"r",c.R/255.0},{"g",c.G/255.0},{"b",c.B/255.0},{"a",1}};}
     Dictionary<string,object> NativeScheme(){var schemes=Arr(Get(root,"_colorSchemes"));int i=Idx(row,"_beatmapColorSchemeIdx",-1);return i>=0&&i<schemes.Count?Obj(schemes[i]):null;}
     internal string Saber(bool left){var data=Obj(Get(row,"_customData"));string h=Hex(Get(data,left?"_colorLeft":"_colorRight"));if(h!="")return h;return Hex(Get(Obj(Get(NativeScheme(),"colorScheme")),left?"saberAColor":"saberBColor"));}
+    static void ValidateChange(string left,string right,decimal? speed){
+        if(left!=null||right!=null){
+            if(left==null||right==null)throw new ArgumentException("左右両方の色を指定してください。");
+            ParseColor(left);ParseColor(right);
+        }
+        if(speed.HasValue&&(speed.Value<=0||speed.Value>100))throw new ArgumentException("NJS は 0 より大きく100以下で指定してください。");
+    }
+    void ValidateSnapshot(){
+        if(!File.Exists(InfoPath)||!File.Exists(MapPath))throw new IOException("Info.dat または Expert 譜面が見つかりません。");
+        ExplorerFiles.RejectLink(InfoPath);ExplorerFiles.RejectLink(MapPath);
+        if(completeFolder){
+            string folder=Path.GetDirectoryName(InfoPath),song=Path.Combine(folder,"song.ogg");
+            if(!File.Exists(song))throw new IOException("song.ogg が見つかりません。");
+            ExplorerFiles.RejectLink(folder);ExplorerFiles.RejectLink(song);
+        }
+        if(File.ReadAllText(InfoPath)!=original)throw new IOException("Info.dat が他の処理で変更されました。開き直してください。");
+    }
+    // Preflight every chosen folder before touching any file. One Expert per
+    // Info.dat avoids stale snapshots and multiple writes to the same metadata.
+    // A later I/O failure is reported per folder; successful files retain backups.
+    internal static string[] ApplyBatch(MapAppearance[] maps,string left,string right,string stage,decimal? speed){
+        ValidateChange(left,right,speed);
+        if(maps==null||maps.Length==0)throw new ArgumentException("対象譜面がありません。");
+        if(maps.GroupBy(m=>m.InfoPath,StringComparer.OrdinalIgnoreCase).Any(g=>g.Count()!=1))throw new ArgumentException("同じフォルダのExpert譜面を複数指定できません。");
+        foreach(var map in maps){
+            try{map.ValidateSnapshot();if(left!=null&&Get(map.row,"_customData")!=null&&Obj(Get(map.row,"_customData"))==null)throw new IOException("未対応の customData です。");}
+            catch(Exception ex){throw new IOException(Path.GetDirectoryName(map.InfoPath)+" / "+ex.Message);}
+        }
+        var failures=new List<string>();
+        foreach(var map in maps){
+            try{map.Apply(left,right,stage,speed);}
+            catch(Exception ex){failures.Add(Path.GetDirectoryName(map.InfoPath)+" / "+ex.Message);}
+        }
+        return failures.ToArray();
+    }
     internal void Apply(string left,string right,string stage,decimal? speed){
+        if(left==null&&right==null&&stage==null&&!speed.HasValue)return;
+        ValidateChange(left,right,speed);ValidateSnapshot();
         if(left!=null||right!=null){
             if(left==null||right==null)throw new ArgumentException("左右両方の色を指定してください。");
             var l=RGB(left);var r=RGB(right);
@@ -146,9 +194,7 @@ internal sealed class MapAppearance {
             if(Legacy){root["_version"]="2.1.0";if(Get(root,"_colorSchemes")==null)root["_colorSchemes"]=new object[0];foreach(var d in all)if(Get(d,"_beatmapColorSchemeIdx")==null)d["_beatmapColorSchemeIdx"]=-1;}
         }
         if(speed.HasValue){if(speed.Value<=0||speed.Value>100)throw new ArgumentException("NJS は 0 より大きく100以下で指定してください。");row["_noteJumpMovementSpeed"]=speed.Value;}
-        if(left==null&&stage==null&&!speed.HasValue)return;
-        ExplorerFiles.RejectLink(InfoPath);
-        if(File.ReadAllText(InfoPath)!=original)throw new IOException("Info.dat が他の処理で変更されました。開き直してください。");
+        ValidateSnapshot();
         string temp=InfoPath+".launcher-"+Guid.NewGuid().ToString("N")+".tmp", backup=InfoPath+".backup-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8);
         try{File.WriteAllText(temp,json.Serialize(root),new UTF8Encoding(false));File.Replace(temp,InfoPath,backup);original=File.ReadAllText(InfoPath);}
         finally{if(File.Exists(temp))File.Delete(temp);}
@@ -157,37 +203,42 @@ internal sealed class MapAppearance {
 }
 internal sealed class MapAppearanceDialog : Form {
     static readonly Color Bg=Color.FromArgb(21,26,35), Panel=Color.FromArgb(32,40,53), Fg=Color.FromArgb(237,242,250);
-    readonly MapAppearance map;readonly Settings settings;readonly Action save;readonly Func<string[],bool> approve;
+    readonly MapAppearance map;readonly MapAppearance[] maps;readonly Settings settings;readonly Action save;readonly Func<string[],bool> approve;
     readonly ComboBox presets=new ComboBox(),stage=new ComboBox();
     readonly TextBox name=new TextBox(),left=new TextBox(),right=new TextBox(),njs=new TextBox();
     readonly CheckBox useColors=new CheckBox(),useStage=new CheckBox(),useSpeed=new CheckBox();
     readonly Button leftSwatch=new Button(),rightSwatch=new Button();
-    public MapAppearanceDialog(MapAppearance m,Settings s,Action persist,Func<string[],bool> canChange){
-        map=m;settings=s;save=persist;approve=canChange;
+    static string Common(IEnumerable<string> items){var values=items.Distinct().ToArray();return values.Length==1?values[0]:"";}
+    public MapAppearanceDialog(MapAppearance[] targets,Settings s,Action persist,Func<string[],bool> canChange){
+        if(targets==null||targets.Length==0)throw new ArgumentException("対象譜面がありません。");
+        maps=targets;var m=targets[0];map=m;settings=s;save=persist;approve=canChange;
+        bool batch=maps.Length>1;
+        string commonStage=Common(maps.Select(x=>x.Stage)),commonNjs=Common(maps.Select(x=>x.Njs.ToString(CultureInfo.InvariantCulture)));
         if(settings.MapColorPresets==null)settings.MapColorPresets=MapAppearance.DefaultPresets();
         if(settings.MapStageCandidates==null)settings.MapStageCandidates=MapAppearance.Stages.ToList();
-        Text="Expert 譜面設定";Size=new Size(620,510);MinimumSize=new Size(550,510);StartPosition=FormStartPosition.CenterParent;BackColor=Bg;ForeColor=Fg;Font=new Font("Yu Gothic UI",11);
+        Text=batch?"Expert 譜面一括設定（"+maps.Length+" フォルダ）":"Expert 譜面設定";Size=new Size(620,510);MinimumSize=new Size(550,510);StartPosition=FormStartPosition.CenterParent;BackColor=Bg;ForeColor=Fg;Font=new Font("Yu Gothic UI",11);
         var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=10,Padding=new Padding(10),AutoScroll=true};
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));
         for(int i=0;i<9;i++)body.RowStyles.Add(new RowStyle(SizeType.Absolute,i==8?62:38));body.RowStyles.Add(new RowStyle(SizeType.Percent,100));Controls.Add(body);
-        var heading=LabelFor(Path.GetFileName(m.MapPath)+"  /  "+m.Stage);body.Controls.Add(heading,0,0);body.SetColumnSpan(heading,3);
+        var heading=LabelFor(batch?maps.Length+" フォルダ / Expert限定":Path.GetFileName(m.MapPath)+"  /  "+m.Stage);body.Controls.Add(heading,0,0);body.SetColumnSpan(heading,batch?2:3);
+        if(batch)body.Controls.Add(Btn("対象一覧",ShowTargets),2,0);
         useColors.Text="セイバー色を変更";useColors.Dock=DockStyle.Fill;body.Controls.Add(useColors,0,1);body.SetColumnSpan(useColors,3);
         presets.DropDownStyle=ComboBoxStyle.DropDownList;body.Controls.Add(LabelFor("プリセット"),0,2);body.Controls.Add(presets,1,2);body.Controls.Add(Btn("削除",RemovePreset),2,2);
         body.Controls.Add(LabelFor("プリセット名"),0,3);body.Controls.Add(name,1,3);body.Controls.Add(Btn("登録 / 更新",StorePreset),2,3);
         body.Controls.Add(LabelFor("左セイバー"),0,4);body.Controls.Add(left,1,4);body.Controls.Add(leftSwatch,2,4);
         body.Controls.Add(LabelFor("右セイバー"),0,5);body.Controls.Add(right,1,5);body.Controls.Add(rightSwatch,2,5);
         useStage.Text="ステージを変更";useStage.Dock=DockStyle.Fill;body.Controls.Add(useStage,0,6);stage.DropDownStyle=ComboBoxStyle.DropDownList;body.Controls.Add(stage,1,6);body.Controls.Add(Btn("候補 ON/OFF",EditStages),2,6);
-        useSpeed.Text="NJS (m/s) 変更";useSpeed.Dock=DockStyle.Fill;body.Controls.Add(useSpeed,0,7);body.Controls.Add(njs,1,7);body.Controls.Add(LabelFor("現在: "+m.Njs.ToString(CultureInfo.InvariantCulture)),2,7);
-        var warning=LabelFor("Expertのみ変更。色はSongCoreの曲別カラーを使用。ステージ変更は旧形式のInfo.datを2.1に更新する場合があります。");warning.AutoEllipsis=false;body.Controls.Add(warning,0,8);body.SetColumnSpan(warning,3);
+        useSpeed.Text="NJS (m/s) 変更";useSpeed.Dock=DockStyle.Fill;body.Controls.Add(useSpeed,0,7);body.Controls.Add(njs,1,7);body.Controls.Add(LabelFor("現在: "+(commonNjs==""?"混在":commonNjs)),2,7);
+        var warning=LabelFor((batch?"チェックした項目を選択フォルダへ一括反映。混在する値は空欄。":"Expertのみ変更。色はSongCoreの曲別カラーを使用。")+" ステージ変更は旧形式のInfo.datを2.1に更新する場合があります。");warning.AutoEllipsis=false;body.Controls.Add(warning,0,8);body.SetColumnSpan(warning,3);
         var buttons=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};var apply=Btn("保存",Apply);apply.Dock=DockStyle.None;apply.Width=110;apply.Height=42;var cancel=Btn("戻る",delegate{Close();});cancel.Dock=DockStyle.None;cancel.Width=110;cancel.Height=42;buttons.Controls.Add(apply);buttons.Controls.Add(cancel);body.Controls.Add(buttons,0,9);body.SetColumnSpan(buttons,3);
         foreach(Control c in new Control[]{presets,stage,name,left,right,njs}){c.Dock=DockStyle.Fill;c.BackColor=Panel;c.ForeColor=Fg;c.Margin=new Padding(3,5,3,3);}
         ConfigureSwatch(leftSwatch,"左セイバーのカラーパレット",left);
         ConfigureSwatch(rightSwatch,"右セイバーのカラーパレット",right);
-        njs.Text=m.Njs.ToString(CultureInfo.InvariantCulture);left.Text=m.Saber(true);right.Text=m.Saber(false);
+        njs.Text=commonNjs;left.Text=Common(maps.Select(x=>x.Saber(true)));right.Text=Common(maps.Select(x=>x.Saber(false)));
         left.TextChanged+=delegate{useColors.Checked=true;PaintColor(left,leftSwatch);};right.TextChanged+=delegate{useColors.Checked=true;PaintColor(right,rightSwatch);};
         PaintColor(left,leftSwatch);PaintColor(right,rightSwatch);
         ReloadPresets(null);presets.SelectedIndexChanged+=delegate{var p=presets.SelectedItem as MapColorPreset;if(p!=null){name.Text=p.Name;left.Text=p.Left;right.Text=p.Right;useColors.Checked=true;}};
-        ReloadStages(m.Stage);stage.SelectedIndexChanged+=delegate{useStage.Checked=stage.SelectedItem!=null&&!String.Equals(stage.SelectedItem.ToString(),map.Stage,StringComparison.Ordinal);};
+        ReloadStages(commonStage);stage.SelectedIndexChanged+=delegate{useStage.Checked=stage.SelectedItem!=null&&maps.Any(x=>!String.Equals(stage.SelectedItem.ToString(),x.Stage,StringComparison.Ordinal));};
         njs.TextChanged+=delegate{useSpeed.Checked=true;};
     }
     Label LabelFor(string text){return new Label{Text=text,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};}
@@ -204,18 +255,32 @@ internal sealed class MapAppearanceDialog : Form {
     void EditStages(){
         using(var d=new Form{Text="ステージ候補 ON/OFF",Size=new Size(440,620),StartPosition=FormStartPosition.CenterParent,BackColor=Bg,ForeColor=Fg}){
             var list=new CheckedListBox{Dock=DockStyle.Fill,CheckOnClick=true,BackColor=Panel,ForeColor=Fg};
-            foreach(var v in MapAppearance.Stages.Concat(settings.MapStageCandidates).Concat(new[]{map.Stage}).Distinct(StringComparer.OrdinalIgnoreCase))list.Items.Add(v,settings.MapStageCandidates.Contains(v));
+            foreach(var v in MapAppearance.Stages.Concat(settings.MapStageCandidates).Concat(maps.Select(x=>x.Stage)).Distinct(StringComparer.OrdinalIgnoreCase))list.Items.Add(v,settings.MapStageCandidates.Contains(v));
             var ok=new Button{Text="保存",Dock=DockStyle.Bottom,Height=44,DialogResult=DialogResult.OK};d.Controls.Add(list);d.Controls.Add(ok);d.AcceptButton=ok;
-            if(d.ShowDialog(this)==DialogResult.OK){string old=stage.SelectedItem as string;settings.MapStageCandidates=list.CheckedItems.Cast<string>().ToList();save();ReloadStages(old??map.Stage);}
+            if(d.ShowDialog(this)==DialogResult.OK){string old=stage.SelectedItem as string;settings.MapStageCandidates=list.CheckedItems.Cast<string>().ToList();save();ReloadStages(old??Common(maps.Select(x=>x.Stage)));}
+        }
+    }
+    void ShowTargets(){
+        using(var d=new Form{Text="変更対象（Expertのみ）",Size=new Size(700,430),StartPosition=FormStartPosition.CenterParent,BackColor=Bg,ForeColor=Fg}){
+            var list=new ListBox{Dock=DockStyle.Fill,HorizontalScrollbar=true,BackColor=Panel,ForeColor=Fg};
+            foreach(var item in maps)list.Items.Add(Path.GetDirectoryName(item.InfoPath)+" / "+item.CharacteristicName+" / "+Path.GetFileName(item.MapPath));
+            d.Controls.Add(list);d.Controls.Add(new Button{Text="閉じる",Dock=DockStyle.Bottom,Height=40,DialogResult=DialogResult.OK});d.ShowDialog(this);
         }
     }
     void Apply(){
         if(!useColors.Checked&&!useStage.Checked&&!useSpeed.Checked){Close();return;}
         decimal v=0;if(useSpeed.Checked&&!Decimal.TryParse(njs.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out v))throw new ArgumentException("NJSを数字で指定してください。");
         string st=useStage.Checked?stage.SelectedItem as string:null;if(useStage.Checked&&st==null)throw new ArgumentException("ONのステージを選択してください。");
-        if(!approve(new[]{map.InfoPath,map.MapPath}))return;
-        map.Apply(useColors.Checked?left.Text:null,useColors.Checked?right.Text:null,st,useSpeed.Checked?(decimal?)v:null);DialogResult=DialogResult.OK;Close();
+        if(!approve(maps.SelectMany(item=>new[]{item.InfoPath,item.MapPath}).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()))return;
+        string l=useColors.Checked?left.Text:null,r=useColors.Checked?right.Text:null;decimal? speed=useSpeed.Checked?(decimal?)v:null;
+        if(maps.Length==1)map.Apply(l,r,st,speed);
+        else{
+            var failures=MapAppearance.ApplyBatch(maps,l,r,st,speed);
+            MessageBox.Show(this,"Expert一括変更: "+(maps.Length-failures.Length)+" / "+maps.Length+" フォルダ 完了"+(failures.Length==0?"":"\n失敗: "+failures.Length+" 件\n"+String.Join("\n",failures)),Text,MessageBoxButtons.OK,failures.Length==0?MessageBoxIcon.Information:MessageBoxIcon.Warning);
+        }
+        DialogResult=DialogResult.OK;Close();
     }
+
 }
 
 // Single-color groups are independent of the existing left/right pair presets.

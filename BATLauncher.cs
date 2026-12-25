@@ -105,13 +105,15 @@ class Launcher : Form {
     readonly System.Windows.Forms.Timer explorerHoverTimer=new System.Windows.Forms.Timer{Interval=100};
     int hoverTicks; bool hoverBlocked, hoverWaitForEntry;
     bool explorerExpanded,explorerBusy,adjustingLayout;
-    int leftWidth;
+    // Preferred column widths are independent of the actual transient layout.
+    // Only a real resize can change them, not an open/close or screen clamp.
+    int leftWidth, observedNormalClientWidth=-1;
     const int Seam=36;
     Label compactDrop;
     Button pin, collapse;
     bool compact, restoreMaximized;
     Size fullSize,fullMinimum;
-    int fullLeftWidth,fullExplorerWidth;
+    int fullLeftWidth,fullExplorerWidth,fullDisplayedLeftWidth;
     readonly Size normalMinimum = new Size(355, 700);
     Preset active;
     bool refreshingFiles;
@@ -173,7 +175,7 @@ class Launcher : Form {
         Text = "BAT Launcher  "+OnlineUpdate.CurrentVersion;
         BackColor = Bg; ForeColor = Fg; Font = new Font("Yu Gothic UI", 10F);
         MinimumSize = new Size(normalMinimum.Width+Seam,normalMinimum.Height); Size = new Size(config.Width+Seam,config.Height);
-        leftWidth=Math.Max(315,ClientSize.Width-Seam);
+        leftWidth=Math.Max(MinLeftWidth(Width-ClientSize.Width),config.Width-(Width-ClientSize.Width));
         TopMost = config.Topmost; AllowDrop = true;
         if(config.X!=-1 && Screen.AllScreens.Any(s=>s.WorkingArea.IntersectsWith(new Rectangle(config.X,config.Y,80,80)))) {
             StartPosition=FormStartPosition.Manual; Location=new Point(config.X,config.Y);
@@ -273,7 +275,7 @@ class Launcher : Form {
         ResizeEnd+=delegate{if(!adjustingLayout&&WindowState==FormWindowState.Normal){RememberWindowSize();SaveSettings();}};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
         HandleCreated+=delegate{if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic)LauncherSkin.GlassBackdrop.Apply(this,true);};
-        Shown+=delegate{ApplyAppearance();if(config.ExplorerExpanded&&!config.ExplorerHover)SetExplorer(true);if(!skipStartupUpdate)CheckUpdate(false);};
+        Shown+=delegate{ApplyAppearance();TrackNormalGeometry();if(config.ExplorerExpanded&&!config.ExplorerHover)SetExplorer(true);if(!skipStartupUpdate)CheckUpdate(false);};
         FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberWindowSize();}explorer.SaveCurrentView();SaveSettings();};
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
         foreach(string warning in LauncherSkin.SkinWarnings)WriteLog("スキン: "+warning);
@@ -407,10 +409,12 @@ class Launcher : Form {
         }
     }
     void ApplyAppearance(){
+        if(observedNormalClientWidth>=0)RememberWindowSize();
         LauncherSkin.Apply(this,config.Appearance,true);
         if(!compact)MinimumSize=new Size(MinimumSize.Width,AppearanceMinHeight());
         FixFileListHeight();jobCards.RefreshSkin();if(jobWindow!=null&&!jobWindow.IsDisposed)jobWindow.RefreshSkin();RefreshProgress();if(explorer!=null)explorer.RefreshSkinColors();if(vrKeyboard!=null)vrKeyboard.RefreshSkin();
         if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic&&!LauncherSkin.GlassActive)WriteLog("すりガラス背景効果が利用できないため、不透明な質感で表示します。");
+        TrackNormalGeometry();
     }
     int AppearanceMinHeight(){return Math.Min(Screen.FromControl(this).WorkingArea.Height,LauncherSkin.Height(normalMinimum.Height));}
     void FixFileListHeight(){
@@ -425,7 +429,7 @@ class Launcher : Form {
             restoreMaximized=WindowState==FormWindowState.Maximized;
             if(restoreMaximized)WindowState=FormWindowState.Normal;
             RememberWindowSize();
-            fullSize=Size;fullMinimum=MinimumSize;fullLeftWidth=leftWidth;fullExplorerWidth=config.ExplorerWidth;
+            fullSize=Size;fullMinimum=MinimumSize;fullLeftWidth=leftWidth;fullExplorerWidth=config.ExplorerWidth;fullDisplayedLeftWidth=explorerExpanded?(int)normalHost.ColumnStyles[0].Width:leftWidth;
             explorer.SaveCurrentView();
         }else RememberWindowSize();
         adjustingLayout=true;hoverTicks=0;
@@ -442,7 +446,7 @@ class Launcher : Form {
                 compact=false;TopMost=config.Topmost;UpdatePin();compactRoot.Visible=false;
                 MaximizeBox=true;leftWidth=fullLeftWidth;config.ExplorerWidth=fullExplorerWidth;
                 MinimumSize=new Size(Math.Min(fullMinimum.Width,fullSize.Width),Math.Min(fullMinimum.Height,fullSize.Height));
-                if(explorerExpanded)normalHost.ColumnStyles[0].Width=fullLeftWidth;
+                if(explorerExpanded)normalHost.ColumnStyles[0].Width=fullDisplayedLeftWidth;
                 normalHost.Visible=true;normalHost.BringToFront();FixFileListHeight();
                 Size=fullSize;
             }
@@ -450,7 +454,7 @@ class Launcher : Form {
         try{
             if(!value){
                 // Restore after child layout and handle recreation, not before.
-                Size=fullSize;
+                Size=fullSize;TrackNormalGeometry();
                 if(restoreMaximized)WindowState=FormWindowState.Maximized;
                 else{var area=Screen.FromControl(this).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Math.Min(Width,area.Width))),Math.Max(area.Top,Math.Min(Top,area.Bottom-Math.Min(Height,area.Height))));}
                 // Do not immediately auto-close a previously open explorer
@@ -461,10 +465,42 @@ class Launcher : Form {
         }finally{adjustingLayout=false;}
         SaveSettings();
     }
+    int MinLeftWidth(int border){return Math.Max(315,normalMinimum.Width-border);}
+    void TrackNormalGeometry(){
+        if(!compact&&WindowState==FormWindowState.Normal)observedNormalClientWidth=ClientSize.Width;
+    }
     void RememberWindowSize(){
         if(adjustingLayout||WindowState!=FormWindowState.Normal)return;
         if(compact){config.CompactWidth=Width;config.CompactHeight=Height;return;}
-        RememberExplorerSize();config.Width=leftWidth+Width-ClientSize.Width;config.Height=Height;
+        int client=ClientSize.Width;
+        // Reading explorer.Width loses its left/right margins every time.
+        // Record actual *column* geometry only when the outer window has
+        // really changed since the last settled layout. Screen-fit results,
+        // hidden controls and view restoration cannot overwrite preferences.
+        if(observedNormalClientWidth>=0&&client!=observedNormalClientWidth){
+            int border=Width-client;
+            if(explorerExpanded){
+                // The first column is absolute while open; window resize
+                // changes only the right-side column.
+                int displayedLeft=(int)Math.Round(normalHost.ColumnStyles[0].Width);
+                config.ExplorerWidth=Math.Max(420,client-Seam-displayedLeft);
+            }else{
+                leftWidth=Math.Max(MinLeftWidth(border),client-Seam);
+                config.Width=leftWidth+border;
+            }
+        }
+        observedNormalClientWidth=client;
+        config.Height=Height;
+        if(!config.ExplorerHover)config.ExplorerExpanded=explorerExpanded;
+    }
+    // Pure calculation: screen-fit values must never be written into settings.
+    internal static Size FitExplorerColumns(int preferredLeft,int preferredRight,int available,int minimumLeft){
+        available=Math.Max(2,available);
+        int minLeft=Math.Min(Math.Max(1,minimumLeft),available-1);
+        int minRight=Math.Min(420,available-minLeft);
+        int left=Math.Max(minLeft,Math.Min(preferredLeft,available-minRight));
+        int right=Math.Max(minRight,Math.Min(preferredRight,available-left));
+        return new Size(left,right);
     }
     void CheckExplorerHover(){
         if(!config.ExplorerHover||compact||adjustingLayout||explorerBusy||!Visible||WindowState!=FormWindowState.Normal||Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal)||Control.MouseButtons!=MouseButtons.None){hoverTicks=0;return;}
@@ -479,41 +515,44 @@ class Launcher : Form {
         hoverTicks=0;SetExplorer(!explorerExpanded,true);
         if(!explorerExpanded)hoverBlocked=true;
     }
-    void RememberExplorerSize(){
-        if(compact||adjustingLayout)return;
-        if(explorerExpanded){config.ExplorerWidth=Math.Max(420,explorer.Width);leftWidth=Math.Max(315,root.Width);}
-        else leftWidth=Math.Max(315,ClientSize.Width-Seam);
-        if(!config.ExplorerHover)config.ExplorerExpanded=explorerExpanded;
-    }
     internal void SetExplorer(bool expanded,bool hover=false){
         if(compact||adjustingLayout||expanded==explorerExpanded)return;
         hoverWaitForEntry=false;
         if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
-        RememberWindowSize();if(!expanded){explorer.SaveCurrentView(!hover);}adjustingLayout=true;
+        RememberWindowSize();
+        if(!expanded)explorer.SaveCurrentView(!hover);
+        adjustingLayout=true;
         SuspendLayout();normalHost.SuspendLayout();
+        int targetWidth=Width;
         try{
             var area=Screen.FromControl(this).WorkingArea;
             int border=Width-ClientSize.Width;
             int available=area.Width-border-Seam;
             explorerExpanded=expanded;
             if(expanded){
-                int right=Math.Max(420,Math.Min(config.ExplorerWidth,available-leftWidth));
-                leftWidth=Math.Max(315,Math.Min(leftWidth,available-right));
-                MinimumSize=new Size(Math.Min(area.Width,normalMinimum.Width+Seam+420),AppearanceMinHeight());
-                normalHost.ColumnStyles[0].SizeType=SizeType.Absolute;normalHost.ColumnStyles[0].Width=leftWidth;
+                var columns=FitExplorerColumns(leftWidth,config.ExplorerWidth,available,MinLeftWidth(border));
+                MinimumSize=new Size(Math.Min(area.Width,columns.Width+Seam+420+border),AppearanceMinHeight());
+                normalHost.ColumnStyles[0].SizeType=SizeType.Absolute;normalHost.ColumnStyles[0].Width=columns.Width;
                 normalHost.ColumnStyles[2].SizeType=SizeType.Percent;normalHost.ColumnStyles[2].Width=100;
                 explorer.Visible=true;explorerFold.Text="«\n収\n納";
-                Width=Math.Min(area.Width,leftWidth+Seam+right+border);
+                targetWidth=Math.Min(area.Width,columns.Width+Seam+columns.Height+border);
             }else{
                 explorer.Visible=false;explorerFold.Text="»\n展\n開";
                 normalHost.ColumnStyles[0].SizeType=SizeType.Percent;normalHost.ColumnStyles[0].Width=100;
                 normalHost.ColumnStyles[2].SizeType=SizeType.Absolute;normalHost.ColumnStyles[2].Width=0;
-                MinimumSize=new Size(normalMinimum.Width+Seam,AppearanceMinHeight());
-                Width=leftWidth+Seam+border;
+                MinimumSize=new Size(Math.Min(area.Width,normalMinimum.Width+Seam),AppearanceMinHeight());
+                targetWidth=Math.Min(area.Width,leftWidth+Seam+border);
             }
+            Width=targetWidth;
             Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Width)),Top);
-            if(!hover)config.ExplorerExpanded=expanded;config.Width=leftWidth+border;if(!hover)SaveSettings();
-        }finally{normalHost.ResumeLayout(true);ResumeLayout(true);adjustingLayout=false;}
+            if(!hover)config.ExplorerExpanded=expanded;
+        }finally{
+            normalHost.ResumeLayout(true);ResumeLayout(true);
+            // Layout and minimum-size changes can trigger intermediate resize
+            // events. Store only the final programmatic width as the baseline.
+            Width=targetWidth;TrackNormalGeometry();adjustingLayout=false;
+        }
+        if(!hover)SaveSettings();
         if(expanded)explorer.OpenCurrent();
     }
     bool ApproveExplorerChange(string[] paths){

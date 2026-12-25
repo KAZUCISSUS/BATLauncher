@@ -582,10 +582,14 @@ internal sealed class ExplorerPane:UserControl {
             using(var process=System.Diagnostics.Process.Start(ExplorerFiles.ScriptStartInfo(a[0]))){}
         }else System.Diagnostics.Process.Start(a[0]);
     }catch(Exception e){Fail(e);}}
-    void UpdateMapAppearance(){if(loading||rendering||IsDisposed)return;mapAppearance.Visible=MapAppearance.CanEditInExplorer(current,Selection());}
+    void UpdateMapAppearance(){
+        if(loading||rendering||IsDisposed)return;
+        int count=MapAppearance.TryForExplorer(current,Selection()).Select(m=>m.InfoPath).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        mapAppearance.Visible=count>0;mapAppearance.Text=count>1?"Expert譜面設定（"+count+"）":"Expert譜面設定";
+    }
     MapAppearance ChooseExpert(MapAppearance[] maps){
         if(maps.Length==1)return maps[0];
-        using(var dialog=new Form{Text="変更する Expert 譜面を選択",StartPosition=FormStartPosition.CenterParent,Size=new Size(500,310),MinimizeBox=false,MaximizeBox=false,BackColor=Bg,ForeColor=Fg}){
+        using(var dialog=new Form{Text="Expert 譜面選択 / "+Path.GetFileName(Path.GetDirectoryName(maps[0].InfoPath)),StartPosition=FormStartPosition.CenterParent,Size=new Size(500,310),MinimizeBox=false,MaximizeBox=false,BackColor=Bg,ForeColor=Fg}){
             var choices=new ListBox{Dock=DockStyle.Fill,BackColor=PanelBg,ForeColor=Fg};
             foreach(var map in maps)choices.Items.Add(map.CharacteristicName+" / Expert / "+Path.GetFileName(map.MapPath));
             choices.SelectedIndex=0;
@@ -599,11 +603,19 @@ internal sealed class ExplorerPane:UserControl {
     void EditMapAppearance(){
         if(loading||working)return;
         try{
-            var maps=MapAppearance.ForExplorer(current,Selection());
+            var selected=Selection();var maps=MapAppearance.ForExplorer(current,selected);
             if(maps.Length==0)throw new IOException("Info.dat・song.ogg・登録済みExpert譜面が揃ったフォルダを選択または開いてください。");
-            var m=ChooseExpert(maps);if(m==null)return;
-            if(!approve(new[]{m.InfoPath,m.MapPath}))return;
-            using(var d=new MapAppearanceDialog(m,settings,save,approve)){d.TopMost=FindForm()!=null&&FindForm().TopMost;d.ShowDialog(this);}
+            var targets=new List<MapAppearance>();
+            foreach(var group in maps.GroupBy(m=>m.InfoPath,StringComparer.OrdinalIgnoreCase)){
+                var target=ChooseExpert(group.ToArray());if(target==null)return;targets.Add(target);
+            }
+            if(selected.Length>1){
+                var valid=new HashSet<string>(targets.Select(m=>Path.GetDirectoryName(m.InfoPath)),StringComparer.OrdinalIgnoreCase);
+                var skipped=selected.Where(path=>!valid.Contains(path.TrimEnd('\\','/'))).ToArray();
+                if(skipped.Length>0&&!Confirm("対象 "+targets.Count+" フォルダ / 対象外 "+skipped.Length+" 件\n以下は変更しません：\n"+String.Join("\n",skipped)+"\n有効なフォルダだけ続行しますか？"))return;
+            }
+            if(!approve(targets.SelectMany(m=>new[]{m.InfoPath,m.MapPath}).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()))return;
+            using(var d=new MapAppearanceDialog(targets.ToArray(),settings,save,approve)){d.TopMost=FindForm()!=null&&FindForm().TopMost;d.ShowDialog(this);}
         }catch(Exception ex){Fail(ex);}
         finally{UpdateMapAppearance();}
     }
