@@ -101,8 +101,7 @@ class Launcher : Form {
     TableLayoutPanel root, compactRoot,normalHost;
     ExplorerPane explorer;
     Button explorerFold;
-    CheckBox explorerHover, explorerPin;
-    bool settingExplorerMode;
+    Button explorerManual, explorerPin;
     readonly System.Windows.Forms.Timer explorerHoverTimer=new System.Windows.Forms.Timer{Interval=100};
     int hoverTicks; bool hoverBlocked, hoverWaitForEntry;
     bool explorerExpanded,explorerBusy,adjustingLayout;
@@ -198,16 +197,19 @@ class Launcher : Form {
         normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,0));
         normalHost.Controls.Add(root,0,0);
         root.Margin=new Padding(0);
-        explorerFold=Make("»\n展\n開",delegate{hoverBlocked=true;hoverTicks=0;SetExplorer(!explorerExpanded);},48);explorerFold.AutoSize=false;explorerFold.Dock=DockStyle.Fill;explorerFold.Margin=new Padding(0,4,0,4);var seam=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(0)};
-        seam.RowStyles.Add(new RowStyle(SizeType.Absolute,42));seam.RowStyles.Add(new RowStyle(SizeType.Absolute,42));seam.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        explorerHover=new CheckBox{Text="自動",Checked=config.ExplorerHover&&!config.ExplorerPinned,Dock=DockStyle.Fill,CheckAlign=ContentAlignment.TopCenter,TextAlign=ContentAlignment.BottomCenter,AccessibleName="カーソルで自動開閉"};
-        var hoverTip=new ToolTip();hoverTip.SetToolTip(explorerHover,"チェック：カーソルでエクスプローラーを自動開閉");
-        explorerPin=new CheckBox{Text="固定",Checked=config.ExplorerPinned,Dock=DockStyle.Fill,CheckAlign=ContentAlignment.TopCenter,TextAlign=ContentAlignment.BottomCenter,AccessibleName="エクスプローラー常時開"};
-        hoverTip.SetToolTip(explorerPin,"固定：常に開く。自動・固定ともOFF：境界ボタンで手動開閉");
-        seam.Controls.Add(explorerHover,0,0);seam.Controls.Add(explorerPin,0,1);seam.Controls.Add(explorerFold,0,2);normalHost.Controls.Add(seam,1,0);
-        explorerFold.Enabled=!config.ExplorerPinned;
-        explorerHover.CheckedChanged+=delegate{if(!settingExplorerMode)SetExplorerMode(explorerHover.Checked?1:0);};
-        explorerPin.CheckedChanged+=delegate{if(!settingExplorerMode)SetExplorerMode(explorerPin.Checked?2:0);};
+        explorerFold=Make("»\n展\n開",delegate{hoverBlocked=true;hoverTicks=0;SetExplorer(!explorerExpanded);},48);
+        explorerFold.Name="explorerFold";explorerFold.AutoSize=false;explorerFold.Dock=DockStyle.Fill;explorerFold.Margin=new Padding(0,4,0,4);
+        var seam=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(0),Padding=new Padding(0),BackColor=Bg};
+        seam.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        seam.RowStyles.Add(new RowStyle(SizeType.Absolute,62));seam.RowStyles.Add(new RowStyle(SizeType.Absolute,46));seam.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        explorerManual=MakeExplorerModeButton("手\n動","explorerManualMode","手動開閉",0);
+        explorerPin=MakeExplorerModeButton("常\n時\n開","explorerPinnedMode","エクスプローラー常時開",2);
+        var hoverTip=new ToolTip();
+        hoverTip.SetToolTip(explorerManual,"手動ON：カーソルで開閉しない。境界ボタンだけで開閉。再クリックで自動開閉");
+        hoverTip.SetToolTip(explorerPin,"常時開ON：開いたまま固定。再クリックで自動開閉");
+        seam.Controls.Add(explorerPin,0,0);seam.Controls.Add(explorerManual,0,1);seam.Controls.Add(explorerFold,0,2);
+        normalHost.Controls.Add(seam,1,0);
+        UpdateExplorerModeButtons();
         explorerHoverTimer.Tick+=delegate{CheckExplorerHover();};explorerHoverTimer.Start();
         FormClosed+=delegate{explorerHoverTimer.Dispose();hoverTip.Dispose();};
         Controls.Add(normalHost);
@@ -417,6 +419,7 @@ class Launcher : Form {
     void ApplyAppearance(){
         if(observedNormalClientWidth>=0)RememberWindowSize();
         LauncherSkin.Apply(this,config.Appearance,true);
+        UpdateExplorerModeButtons();
         if(!compact)MinimumSize=new Size(MinimumSize.Width,AppearanceMinHeight());
         FixFileListHeight();jobCards.RefreshSkin();if(jobWindow!=null&&!jobWindow.IsDisposed)jobWindow.RefreshSkin();RefreshProgress();if(explorer!=null)explorer.RefreshSkinColors();if(vrKeyboard!=null)vrKeyboard.RefreshSkin();
         if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic&&!LauncherSkin.GlassActive)WriteLog("すりガラス背景効果が利用できないため、不透明な質感で表示します。");
@@ -508,22 +511,40 @@ class Launcher : Form {
         int right=Math.Max(minRight,Math.Min(preferredRight,available-left));
         return new Size(left,right);
     }
+    Button MakeExplorerModeButton(string text,string name,string accessible,int mode){
+        var b=Make(text,delegate{int current=config.ExplorerPinned?2:config.ExplorerHover?1:0;SetExplorerMode(current==mode?1:mode);},46);
+        b.Name=name;b.AccessibleName=accessible;b.AutoSize=false;b.Dock=DockStyle.Fill;
+        b.Margin=new Padding(0,1,0,1);b.Padding=new Padding(0);b.TextAlign=ContentAlignment.MiddleCenter;
+        b.UseVisualStyleBackColor=false;b.TabStop=true;
+        return b;
+    }
+    void UpdateExplorerModeButtons(){
+        if(explorerManual==null||explorerPin==null)return;
+        var choices=new[]{explorerManual,explorerPin};
+        int mode=config.ExplorerPinned?2:config.ExplorerHover?1:0;
+        for(int i=0;i<choices.Length;i++){
+            var b=choices[i];
+            bool selected=mode==(i==0?0:2);
+            b.BackColor=selected?Accent:PanelBg;
+            b.ForeColor=LauncherSkin.Ink(b.BackColor,Fg);
+            b.AccessibleDescription=selected?"選択中":"未選択";
+            b.Invalidate();
+        }
+        explorerFold.Enabled=!config.ExplorerPinned;
+    }
     internal void SetExplorerMode(int mode){
-        settingExplorerMode=true;
-        try{
-            config.ExplorerHover=mode==1;config.ExplorerPinned=mode==2;
-            explorerHover.Checked=config.ExplorerHover;explorerPin.Checked=config.ExplorerPinned;
-            explorerFold.Enabled=!config.ExplorerPinned;
-            hoverTicks=0;hoverBlocked=true;hoverWaitForEntry=false;
-            if(config.ExplorerPinned)SetExplorer(true);
-            else if(!config.ExplorerHover)config.ExplorerExpanded=explorerExpanded;
-        }finally{settingExplorerMode=false;}
+        if(mode<0||mode>2)return;
+        config.ExplorerHover=mode==1;config.ExplorerPinned=mode==2;
+        UpdateExplorerModeButtons();
+        hoverTicks=0;hoverBlocked=true;hoverWaitForEntry=false;
+        if(config.ExplorerPinned)SetExplorer(true);
+        else if(!config.ExplorerHover)config.ExplorerExpanded=explorerExpanded;
         SaveSettings();
     }
     void CheckExplorerHover(){
         if(config.ExplorerPinned||!config.ExplorerHover||compact||adjustingLayout||explorerBusy||!Visible||WindowState!=FormWindowState.Normal||Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal)||Control.MouseButtons!=MouseButtons.None){hoverTicks=0;return;}
         if(explorerFold==null||!explorerFold.Visible)return;
-        var cursor=Cursor.Position;bool seam=explorerFold.RectangleToScreen(explorerFold.ClientRectangle).Contains(cursor)||explorerHover.RectangleToScreen(explorerHover.ClientRectangle).Contains(cursor)||explorerPin.RectangleToScreen(explorerPin.ClientRectangle).Contains(cursor);
+        var cursor=Cursor.Position;bool seam=explorerFold.RectangleToScreen(explorerFold.ClientRectangle).Contains(cursor)||explorerManual.RectangleToScreen(explorerManual.ClientRectangle).Contains(cursor)||explorerPin.RectangleToScreen(explorerPin.ClientRectangle).Contains(cursor);
         bool inside=seam||(explorerExpanded&&explorer.RectangleToScreen(explorer.ClientRectangle).Contains(cursor));
         if(hoverWaitForEntry){if(inside)hoverWaitForEntry=false;hoverTicks=0;return;}
         if(hoverBlocked){if(!seam)hoverBlocked=false;hoverTicks=0;return;}

@@ -346,7 +346,7 @@ exit 0
     }
     static void TestCompactWindow(string root){
         string folder=Path.Combine(root,"layout");Directory.CreateDirectory(folder);
-        var settings=new Settings{Width=540,Height=770,ExplorerWidth=480,ExplorerHover=false};
+        var settings=new Settings{Width=540,Height=770,ExplorerWidth=480,ExplorerHover=false,Appearance=new LauncherAppearance{Material="Matte"}};
         settings.ExplorerLocations.Add(new ExplorerLocation{Name="test",Path=root});
         using(var f=File.Create(Path.Combine(folder,"settings.xml")))new System.Xml.Serialization.XmlSerializer(typeof(Settings)).Serialize(f,settings);
         var constrained=Launcher.FitExplorerColumns(580,900,900,340);
@@ -355,6 +355,12 @@ exit 0
         System.Drawing.Size closedBefore=System.Drawing.Size.Empty,openBefore=System.Drawing.Size.Empty;
         using(var launcher=new Launcher(new string[0],folder,true)){
             launcher.Show();Application.DoEvents();
+            var modes=new[]{"explorerManualMode","explorerPinnedMode"}.Select(n=>(Button)launcher.Controls.Find(n,true).Single()).ToArray();
+            var fold=(Button)launcher.Controls.Find("explorerFold",true).Single();
+            Check(modes.All(b=>b.Visible&&b.Enabled&&b.Width>=24&&b.Height>=35&&b.Parent==fold.Parent),"Two visible explorer mode buttons in Matte skin");
+            Check(modes[1].Bottom<=modes[0].Top&&modes[0].Bottom<=fold.Top,"Mode buttons above boundary fold, no overlap");
+            Check(modes[0].AccessibleDescription=="選択中"&&modes.Skip(1).All(b=>b.AccessibleDescription=="未選択"),"Manual selected initially");
+            foreach(var button in modes)using(var bitmap=new System.Drawing.Bitmap(button.Width,button.Height))button.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,button.Width,button.Height));
             System.Drawing.Size lastFolded=System.Drawing.Size.Empty;
             for(int expanded=0;expanded<2;expanded++){
                 launcher.SetExplorer(expanded!=0);Application.DoEvents();
@@ -388,12 +394,13 @@ exit 0
                 if(i%6==0){launcher.SetCompact(true);Application.DoEvents();launcher.SetCompact(false);Application.DoEvents();Check(launcher.Size==openBefore,"Whole window fold does not overwrite either column");}
             }
             launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==closedBefore,"Closed size after thirty cycles");
-            launcher.SetExplorerMode(2);Application.DoEvents();
+            modes[1].PerformClick();Application.DoEvents();
+            Check(modes[1].AccessibleDescription=="選択中"&&!fold.Enabled,"Always-open button selected and fold disabled");
             Check(launcher.Size==openBefore,"Pinned mode opens explorer");
             launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==openBefore,"Pinned cannot close");
-            launcher.SetExplorerMode(0);launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==closedBefore,"Manual mode closes");
-            launcher.SetExplorerMode(1);launcher.SetExplorer(true,true);Application.DoEvents();Check(launcher.Size==openBefore,"Automatic mode opens");
-            launcher.SetExplorerMode(0);launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==closedBefore,"Manual mode restored");
+            modes[0].PerformClick();Check(fold.Enabled,"Manual mode enables fold");fold.PerformClick();Application.DoEvents();Check(launcher.Size==closedBefore,"Manual mode closes");
+            modes[0].PerformClick();Check(modes.All(b=>b.AccessibleDescription=="未選択"),"Both buttons off restores hover auto mode");launcher.SetExplorer(true,true);Application.DoEvents();Check(launcher.Size==openBefore,"Automatic mode opens");
+            modes[0].PerformClick();fold.PerformClick();Application.DoEvents();Check(launcher.Size==closedBefore,"Manual mode restored");
             launcher.Close();
         }
         using(var reopened=new Launcher(new string[0],folder,true)){
