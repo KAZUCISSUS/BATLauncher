@@ -1,4 +1,4 @@
-import json, pathlib, shutil, struct, subprocess, sys, tempfile, unittest, wave, zlib
+import math, json, pathlib, shutil, struct, subprocess, sys, tempfile, unittest, wave, zlib
 import WavMp3 as wav
 class WavTests(unittest.TestCase):
     def test_profiles(self):
@@ -7,8 +7,43 @@ class WavTests(unittest.TestCase):
             self.assertEqual(f['TIT2'],f'Dark Gothic TANGO [{code}] 10')
             self.assertEqual(wav._launcher_number(f),f'[{code}]')
             self.assertEqual(wav._launcher_embedded_fields(f)['TPE2'],'春夏秋冬')
+        with self.assertRaises(ValueError): wav.profile(pathlib.Path("2026_09_11 夏 (9).wav"))
         f=wav.profile(pathlib.Path('2702 SPRING.wav'))
         self.assertEqual(f['TIT2'],'FOUR SEASONS [2702] 01 1-SPRING')
+    @unittest.skipUnless(shutil.which('node') and shutil.which('ffmpeg') and shutil.which('ffprobe'),'Node and FFmpeg required')
+    def test_recorder_binding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=pathlib.Path(temp)
+            cover=p/'cover.jpg'
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=red:s=32x32','-frames:v','1','-threads','1',str(cover)],check=True)
+            title='2708 Dark Gothic TANGO'
+            src=p/(title+' (9).wav')
+            # Deliberately different file suffix and recorded playlist position.
+            js="""const fs=require('fs'),w=require(process.argv[1]);const rate=48000,N=rate*4,pcm=new Int16Array(N*2);
+for(let i=0;i<N;i++)pcm[2*i]=pcm[2*i+1]=Math.round(1800*Math.sin(i*2*Math.PI*440/rate));
+const meta={id:'00000000-0000-4000-8000-000000000001',title:'2708 Dark Gothic TANGO',playlist:'',position:2,duration:4};
+const parts=w.wavParts([new Uint8Array(pcm.buffer)],rate,meta,fs.readFileSync(process.argv[2]));
+fs.writeFileSync(process.argv[3],Buffer.concat(parts.map(x=>Buffer.from(x))));
+try{w.wavParts([new Uint8Array(16)],rate,meta,fs.readFileSync(process.argv[2]));process.exit(2)}catch(e){}
+"""
+            subprocess.run(['node','-e',js,str(pathlib.Path(wav.__file__).parent/'SunoRecorder'/'payload.js'),str(cover),str(src)],check=True)
+            binding=wav.recording_binding(src)
+            self.assertEqual(binding['position'],2)
+            self.assertEqual(wav.profile(src)['TIT2'],'Dark Gothic TANGO [2708] 02')
+            self.assertEqual(wav.verified_front(wav.read_id3(src)),cover.read_bytes())
+            # Conflicting legacy material should not participate in direct ID binding.
+            (p/'SunoOrder_2708 Dark Gothic TANGO_bad.json').write_text('{}')
+            manifest=p/'request.json';manifest.write_text(json.dumps(dict(inputs=[str(src)],stop=str(p/'stop'),media=temp)))
+            cmd=[sys.executable,'-X','utf8',str(pathlib.Path(wav.__file__).resolve()),str(manifest)]
+            run=subprocess.run(cmd,capture_output=True)
+            self.assertEqual(run.returncode,0,run.stdout.decode('utf8','replace')+run.stderr.decode('utf8','replace'))
+            out=p/'Dark Gothic TANGO [2708] 02.mp3'
+            with out.open('rb') as stream: tag=wav.take_encoder_tag(stream)
+            self.assertEqual(wav.verified_front(tag),cover.read_bytes())
+            self.assertEqual([raw[10:] for k,raw in wav.split_id3(tag)[1] if k=='WOAF'],[b'https://suno.com/song/00000000-0000-4000-8000-000000000001'])
+            # Corrupt the RIFF PCM length, retaining its ID3; do not accept forged sizes.
+            b=bytearray(src.read_bytes());b[40:44]=struct.pack('<I',4);bad=p/'bad.wav';bad.write_bytes(b)
+            with self.assertRaises(Exception):wav.recording_binding(bad)
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'FFmpeg required')
     def test_native_conversion_and_missing_cover(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -16,7 +51,7 @@ class WavTests(unittest.TestCase):
             src=p/'2708 Dark Gothic TANGO (9).wav'
             with wave.open(str(src),'wb') as f:
                 f.setparams((2,2,44100,0,'NONE','not compressed'))
-                f.writeframes(bytes(44100*4))
+                f.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(1200*math.sin(2*math.pi*440*i/44100)) for i in range(44100*4))))
             manifest=p/'request.json'
             manifest.write_text(json.dumps(dict(inputs=[str(src)],stop=str(p/'stop'),media=temp)))
             command=[sys.executable,'-X','utf8',str(pathlib.Path(wav.__file__).resolve()),str(manifest)]
@@ -36,7 +71,18 @@ class WavTests(unittest.TestCase):
                 tag=wav.take_encoder_tag(f)
             wav.verify_id3(tag,wav.profile(src),png)
             self.assertEqual(wav.get_audio_info(out)['bitrate'],'320000')
+            self.assertLessEqual(abs(float(wav.normalize_measure(out)['input_i'])+13),1.0)
             before=out.read_bytes()
             self.assertEqual(subprocess.run(command,capture_output=True).returncode,0)
             self.assertEqual(out.read_bytes(),before)
+            generic=p/'untagged.wav'
+            shutil.copyfile(src,generic)
+            manifest.write_text(json.dumps(dict(inputs=[str(generic)],stop=str(p/'stop'),media=temp)))
+            self.assertNotEqual(subprocess.run(command,capture_output=True).returncode,0)
+            self.assertFalse(generic.with_suffix('.mp3').exists())
+            generic.with_suffix('.png').write_bytes(png)
+            done=subprocess.run(command,capture_output=True)
+            self.assertEqual(done.returncode,0,done.stdout.decode('utf8','replace'))
+            with generic.with_suffix('.mp3').open('rb') as f:
+                self.assertEqual(wav.verified_front(wav.take_encoder_tag(f)),png)
 if __name__=='__main__': unittest.main()

@@ -373,6 +373,13 @@ internal sealed class VrPanel:Form {
         float h=7.9f+keyOffset;
         ClientSize=new Size((int)Math.Ceiling(TotalKeyWidth*u)+16,(int)Math.Ceiling(h*u)+58);Invalidate();
     }
+    internal static Color HotkeyColor(Color accent,Color panel){
+        // Separate shortcut column from the main keys on both light and dark skins.
+        var color=LauncherSkin.Mix(accent,Color.FromArgb(14,36,70),.65f);
+        if(Math.Abs(color.GetBrightness()-panel.GetBrightness())<.11f)
+            color=panel.GetBrightness()<.22f?Color.FromArgb(39,74,119):Color.FromArgb(12,29,58);
+        return color;
+    }
     protected override void OnPaint(PaintEventArgs e){
         var g=e.Graphics;var p=LauncherSkin.Palette;var a=LauncherSkin.Current;using(var bg=new SolidBrush(p.Background))g.FillRectangle(bg,e.ClipRectangle);g.SmoothingMode=SmoothingMode.AntiAlias;
         using(var titleFont=new Font(Font.FontFamily,12,FontStyle.Bold,GraphicsUnit.Pixel))
@@ -382,7 +389,8 @@ internal sealed class VrPanel:Form {
             foreach(var k in keys){
                 if(!e.ClipRectangle.IntersectsWith(k.Bounds))continue;
                 int state=k.Modifier<0?0:owner.Mods.State[k.Modifier];Color fill=state>0||(k.Vk==144&&Control.IsKeyLocked(Keys.NumLock))?p.Accent:p.Panel;
-                if(k==hover)fill=LauncherSkin.Mix(p.Accent,Color.FromArgb(10,30,70),.45f);
+                if(k.Hotkey!=null)fill=HotkeyColor(p.Accent,p.Panel);
+                if(k==hover)fill=k.Hotkey!=null?LauncherSkin.Mix(fill,Color.Black,.30f):LauncherSkin.Mix(p.Accent,Color.FromArgb(10,30,70),.45f);
                 if(k==down)fill=LauncherSkin.Mix(fill,Color.Black,.28f);
                 var r=k.Bounds;string id=r.Width+"x"+r.Height+":"+fill.ToArgb();Bitmap surface;
                 if(!surfaces.TryGetValue(id,out surface)){surface=new Bitmap(r.Width,r.Height);surfaces.Add(id,surface);using(var sg=Graphics.FromImage(surface))SkinButton.PaintSurface(sg,new Rectangle(0,0,r.Width,r.Height),fill,a,false,false,true,p.Background);}

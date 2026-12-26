@@ -212,6 +212,20 @@ internal sealed class LauncherJob {
     internal volatile bool Stop,Running,Waiting,SourcesStaged;
     internal string WorkingDirectory,BmaxQueue;
     internal volatile string Status;
+    readonly object errorSync=new object();
+    readonly List<string> errors=new List<string>();
+    internal string ErrorDetail {get{lock(errorSync)return String.Join(Environment.NewLine,errors.ToArray());}}
+    internal string ErrorPreview {get{lock(errorSync)return errors.Count==0?"":errors[0];}}
+    internal void RecordError(string message){
+        if(String.IsNullOrWhiteSpace(message))return;
+        message=message.Trim();if(message.Length>4000)message=message.Substring(0,4000);
+        lock(errorSync){if(!errors.Contains(message)&&errors.Count<30)errors.Add(message);}
+    }
+    internal void ObserveLog(string message){
+        if(String.IsNullOrEmpty(message))return;
+        if(System.Text.RegularExpressions.Regex.IsMatch(message,@"(?i)(^\s*(?:\[ERROR\]|\[エラー\]|ERROR\b|FAIL(?:ED)?\b|stderr:|Traceback|エラー[:：]|変換失敗|失敗[(（:：]|例外[:：]|終了コード|BAS2 終了コード|AI学習済みデータが不足)|\b(?:Exception|Error):)"))
+            RecordError(message);
+    }
     internal volatile string QueueFolder;
     internal ConsolePanel Console;
     internal System.Diagnostics.Process Process;
@@ -224,6 +238,9 @@ internal sealed class LauncherJob {
 internal sealed class JobCardList:ListBox {
     readonly bool compact;
     int animation;
+    readonly ToolTip errorTip=new ToolTip{AutoPopDelay=18000,InitialDelay=350,ReshowDelay=150,ShowAlways=true};
+    LauncherJob hovered;
+    string hoverMessage="";
     internal Action<LauncherJob> RequestStop;
     internal JobCardList(bool compactRows=false){
         compact=compactRows;Dock=DockStyle.Fill;DrawMode=DrawMode.OwnerDrawFixed;
@@ -231,6 +248,15 @@ internal sealed class JobCardList:ListBox {
         AccessibleName="ジョブカード一覧";BackColor=LauncherSkin.Palette.Background;
         ForeColor=LauncherSkin.Palette.Text;RefreshSkin();
     }
+    protected override void Dispose(bool disposing){if(disposing)errorTip.Dispose();base.Dispose(disposing);}
+    protected override void OnMouseMove(MouseEventArgs e){
+        base.OnMouseMove(e);int index=IndexFromPoint(e.Location);
+        var job=index>=0&&index<Items.Count?Items[index] as LauncherJob:null;
+        string msg=job!=null&&PhaseOf(job,job.Progress)==WorkPhase.Error?job.ErrorDetail:"";
+        if(job==hovered&&msg==hoverMessage)return;
+        hovered=job;hoverMessage=msg;errorTip.SetToolTip(this,msg);
+    }
+    protected override void OnMouseLeave(EventArgs e){hovered=null;hoverMessage="";errorTip.SetToolTip(this,"");base.OnMouseLeave(e);}
     internal LauncherJob SelectedJob {get{return SelectedItem as LauncherJob;}}
     internal void SelectJob(LauncherJob job){if(job!=null&&Items.Contains(job))SelectedItem=job;}
     internal void RefreshJobs(IList<LauncherJob> jobs,int tick){
@@ -254,7 +280,7 @@ internal sealed class JobCardList:ListBox {
         AdjustHeight();Invalidate();
     }
     void AdjustHeight(){
-        int target=Math.Max(Font.Height*(compact?2:3)+13,LauncherSkin.Height(compact?55:82));
+        int target=Math.Max(Font.Height*3+19,LauncherSkin.Height(compact?72:88));
         if(compact&&ClientSize.Height>0)target=Math.Min(target,Math.Max(Font.Height+12,ClientSize.Height));
         if(ItemHeight!=target)ItemHeight=target;
     }
@@ -346,9 +372,16 @@ internal sealed class JobCardList:ListBox {
             string units=p.Total>0?p.Done+" / "+p.Total:
                 phase==WorkPhase.Complete?"完了":phase==WorkPhase.Working?"進捗計測不可":"";
             string msg=String.IsNullOrEmpty(p.Label)?j.Status:p.Label;
+            if(phase==WorkPhase.Error){
+                string error=j.ErrorPreview;if(String.IsNullOrEmpty(error))error=j.Status;
+                if(String.IsNullOrWhiteSpace(error))error="詳細なし（ジョブの終了状態を確認）";
+                int available=barY-y-line-1;
+                TextRenderer.DrawText(g,error,Font,new Rectangle(x,y+line,w,Math.Max(0,available)),accent,TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
+            }else{
             if(!String.IsNullOrEmpty(units)&&!(msg??"").Contains(units))msg=(msg??"")+"   "+units;
             TextRenderer.DrawText(g,msg??"",Font,new Rectangle(x,y+line,w,line),ink,flags);
             if(barY>=y+3*line)TextRenderer.DrawText(g,j.Status??"",Font,new Rectangle(x,y+2*line,w,line),LauncherSkin.Ink(surface,palette.Muted),flags);
+            }
         }
         if(w>0&&barY>=y+line){
             using(var brush=new SolidBrush(LauncherSkin.Mix(surface,ink,.16f)))g.FillRectangle(brush,x,barY,w,gaugeHeight);
@@ -406,7 +439,7 @@ internal sealed class JobWindow:Form {
         tick=(tick+1)%100000;list.RefreshJobs(jobs,tick);UpdateDetails();
     }
     void UpdateDetails(){
-        var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);
+        var j=Selected();string value=j==null?"":j.Status+Environment.NewLine+(String.IsNullOrEmpty(j.ErrorDetail)?"":j.ErrorDetail+Environment.NewLine)+String.Join(Environment.NewLine,j.Inputs)+(j.QueueFolder==null?"":Environment.NewLine+j.QueueFolder);
         if(detail.Text!=value)detail.Text=value;
         openConsole.Enabled=j!=null&&j.Console!=null&&!j.Console.IsDisposed;
         stop.Enabled=j!=null&&j.CanStop;
@@ -477,7 +510,7 @@ internal static class BmaxClient {
                         string result=Path.Combine(item,"result.txt");
                         if(File.Exists(result)){
                             string value=File.ReadAllText(result,Utf8);
-                            if(value.StartsWith("OK"))done++;else if(value.StartsWith("CANCELED"))canceled++;else failed++;
+                            if(value.StartsWith("OK"))done++;else if(value.StartsWith("CANCELED"))canceled++;else{failed++;job.RecordError(Path.GetFileName(item)+": "+value.Trim());}
                             if(reported.Add(item))log(Path.GetFileName(item)+": "+value.Replace("\r","").Replace("\n"," / "));
                         }else if(Directory.Exists(Path.Combine(item,"claim"))){
                             running++;

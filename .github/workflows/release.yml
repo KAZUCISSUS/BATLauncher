@@ -120,6 +120,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'BMAX Edge Setup compile failed' }
           python BMAX/test_edge_native_exe.py dist/BMAXEdgeSetup.exe
           if ($LASTEXITCODE -ne 0) { throw 'Native messaging executable test failed' }
+          foreach ($script in Get-ChildItem SunoRecorder/*.js) {
+            node --check $script.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Suno recorder syntax check failed' }
+          }
+          Compress-Archive -Path SunoRecorder -DestinationPath dist/SunoRecorder.zip
           node --check BMAX/edge/worker.js
           if ($LASTEXITCODE -ne 0) { throw 'Extension syntax check failed' }
           $files = @('agent.py','update_agent.py','Setup.bat','Probe.bat','StartAgent.bat','InstallStartup.bat','RemoveStartup.bat','UpdateAgent.bat','README.txt','version.txt','test_agent.py','test_checkbox.py','test_browser_fixture.py','test_update_agent.py')
@@ -135,6 +140,7 @@ jobs:
             dist/BATLauncher.exe
             dist/BMAX.zip
             dist/BMAXEdgeSetup.exe
+            dist/SunoRecorder.zip
             dist/update-manifest.txt
           if-no-files-found: error
   publish:
@@ -161,4 +167,5 @@ jobs:
             echo "Release $tag already exists; bump version values for a new release."
             exit 0
           fi
-          gh release create "$tag" dist/BATLauncher.exe dist/BMAX.zip dist/BMAXEdgeSetup.exe dist/update-manifest.txt dist/BATLauncher.apk --target "$GITHUB_SHA" --title "BATLauncher $tag" --notes "BATLauncher, Android app and BMAX Agent. Verified by the build workflow."
+          gh release create "$tag" dist/BATLauncher.exe dist/BMAX.zip dist/BMAXEdgeSetup.exe dist/SunoRecorder.zip dist/update-manifest.txt dist/BATLauncher.apk --target "$GITHUB_SHA" --title "BATLauncher $tag" --notes "BATLauncher, Android app and BMAX Agent. Verified by the build workflow."
+

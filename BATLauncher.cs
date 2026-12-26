@@ -44,7 +44,7 @@ public class Settings {
     public List<RenameRule> ExplorerRenameHistory=new List<RenameRule>();
     public LauncherAppearance Appearance=new LauncherAppearance();
     public int ExplorerTab=0,ExplorerWidth=760;
-    public bool ExplorerExpanded=false, ExplorerHover=false;
+    public bool ExplorerExpanded=false, ExplorerHover=false, ExplorerPinned=false;
     public int CompactWidth=0,CompactHeight=0;
     public string ExplorerTextApp="";
     public List<MapColorPreset> MapColorPresets;
@@ -101,7 +101,8 @@ class Launcher : Form {
     TableLayoutPanel root, compactRoot,normalHost;
     ExplorerPane explorer;
     Button explorerFold;
-    CheckBox explorerHover;
+    CheckBox explorerHover, explorerPin;
+    bool settingExplorerMode;
     readonly System.Windows.Forms.Timer explorerHoverTimer=new System.Windows.Forms.Timer{Interval=100};
     int hoverTicks; bool hoverBlocked, hoverWaitForEntry;
     bool explorerExpanded,explorerBusy,adjustingLayout;
@@ -197,12 +198,16 @@ class Launcher : Form {
         normalHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,0));
         normalHost.Controls.Add(root,0,0);
         root.Margin=new Padding(0);
-        explorerFold=Make("»\n展\n開",delegate{hoverBlocked=true;hoverTicks=0;SetExplorer(!explorerExpanded);},48);explorerFold.AutoSize=false;explorerFold.Dock=DockStyle.Fill;explorerFold.Margin=new Padding(0,4,0,4);var seam=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new Padding(0)};
-        seam.RowStyles.Add(new RowStyle(SizeType.Absolute,42));seam.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        explorerHover=new CheckBox{Text="自動",Checked=config.ExplorerHover,Dock=DockStyle.Fill,CheckAlign=ContentAlignment.TopCenter,TextAlign=ContentAlignment.BottomCenter,AccessibleName="カーソルで自動開閉"};
+        explorerFold=Make("»\n展\n開",delegate{hoverBlocked=true;hoverTicks=0;SetExplorer(!explorerExpanded);},48);explorerFold.AutoSize=false;explorerFold.Dock=DockStyle.Fill;explorerFold.Margin=new Padding(0,4,0,4);var seam=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(0)};
+        seam.RowStyles.Add(new RowStyle(SizeType.Absolute,42));seam.RowStyles.Add(new RowStyle(SizeType.Absolute,42));seam.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        explorerHover=new CheckBox{Text="自動",Checked=config.ExplorerHover&&!config.ExplorerPinned,Dock=DockStyle.Fill,CheckAlign=ContentAlignment.TopCenter,TextAlign=ContentAlignment.BottomCenter,AccessibleName="カーソルで自動開閉"};
         var hoverTip=new ToolTip();hoverTip.SetToolTip(explorerHover,"チェック：カーソルでエクスプローラーを自動開閉");
-        seam.Controls.Add(explorerHover,0,0);seam.Controls.Add(explorerFold,0,1);normalHost.Controls.Add(seam,1,0);
-        explorerHover.CheckedChanged+=delegate{config.ExplorerHover=explorerHover.Checked;hoverTicks=0;hoverBlocked=true;SaveSettings();};
+        explorerPin=new CheckBox{Text="固定",Checked=config.ExplorerPinned,Dock=DockStyle.Fill,CheckAlign=ContentAlignment.TopCenter,TextAlign=ContentAlignment.BottomCenter,AccessibleName="エクスプローラー常時開"};
+        hoverTip.SetToolTip(explorerPin,"固定：常に開く。自動・固定ともOFF：境界ボタンで手動開閉");
+        seam.Controls.Add(explorerHover,0,0);seam.Controls.Add(explorerPin,0,1);seam.Controls.Add(explorerFold,0,2);normalHost.Controls.Add(seam,1,0);
+        explorerFold.Enabled=!config.ExplorerPinned;
+        explorerHover.CheckedChanged+=delegate{if(!settingExplorerMode)SetExplorerMode(explorerHover.Checked?1:0);};
+        explorerPin.CheckedChanged+=delegate{if(!settingExplorerMode)SetExplorerMode(explorerPin.Checked?2:0);};
         explorerHoverTimer.Tick+=delegate{CheckExplorerHover();};explorerHoverTimer.Start();
         FormClosed+=delegate{explorerHoverTimer.Dispose();hoverTip.Dispose();};
         Controls.Add(normalHost);
@@ -275,7 +280,7 @@ class Launcher : Form {
         ResizeEnd+=delegate{if(!adjustingLayout&&WindowState==FormWindowState.Normal){RememberWindowSize();SaveSettings();}};
         fileList.SelectedIndexChanged+=delegate{if(!refreshingFiles)UpdateState();};
         HandleCreated+=delegate{if(LauncherSkin.Current.Material=="Glass"&&LauncherSkin.Current.Acrylic)LauncherSkin.GlassBackdrop.Apply(this,true);};
-        Shown+=delegate{ApplyAppearance();TrackNormalGeometry();if(config.ExplorerExpanded&&!config.ExplorerHover)SetExplorer(true);if(!skipStartupUpdate)CheckUpdate(false);};
+        Shown+=delegate{ApplyAppearance();TrackNormalGeometry();if(config.ExplorerPinned||(config.ExplorerExpanded&&!config.ExplorerHover))SetExplorer(true);if(!skipStartupUpdate)CheckUpdate(false);};
         FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy||updating){e.Cancel=true;MessageBox.Show(this,"処理中です。BAT終了後に閉じてください。");return;}if(WindowState==FormWindowState.Normal){config.X=Left;config.Y=Top;RememberWindowSize();}explorer.SaveCurrentView();SaveSettings();};
         if(!String.IsNullOrEmpty(startupWarning))WriteLog(startupWarning);
         foreach(string warning in LauncherSkin.SkinWarnings)WriteLog("スキン: "+warning);
@@ -332,6 +337,7 @@ class Launcher : Form {
                 jobs=history.Where(j=>RemoteCanSee(server,j)).Reverse().Take(100).Select(j=>{var p=j.Progress;return new{id=j.Id,name=j.Preset.Name,status=j.Status,phase=p.Phase.ToString(),done=p.Done,total=p.Total,label=p.Label,
                     inputs=j.Inputs.Select(Path.GetFileName).ToArray(),canStop=j.CanSafeStop,
                     console=j.Console!=null&&!j.Console.IsDisposed?j.Console.RemotePrompt():null};}).ToArray(),
+                imageThemes=ImageLighting.List().Select(t=>new{id=t.Id,name=t.Name}).ToArray(),
                 skins=LauncherSkin.Ids.Select((id,i)=>new{id=id,name=LauncherSkin.Names[i]}).ToArray(),skin=LauncherSkin.Current.Material,busy=updating||explorerBusy};
         }
         if(updating||explorerBusy)throw new RemoteFault(409,"PC側の処理が完了してから再試行してください。");
@@ -382,7 +388,7 @@ class Launcher : Form {
         }else if(p.NativeExpert){
             if(!inputs.All(Directory.Exists)||!LocalBatLease.Available(p))throw new RemoteFault(400,"譜面フォルダ・処理元BATを確認してください。");
             p.ExpertMode=RemoteGuard.Text(data,"mode",32);p.ExpertAction=RemoteGuard.Text(data,"action",32);p.ExpertTheme=RemoteGuard.Text(data,"theme",32);
-            if(!BasExpert.Modes.Contains(p.ExpertMode)||!BasExpert.Actions.Contains(p.ExpertAction)||!BasExpert.Themes.Contains(p.ExpertTheme)||p.ExpertMode!="TRAIN"&&p.ExpertAction=="LightingOnly"&&p.ExpertTheme=="SKIP")throw new RemoteFault(400,"Expert設定が不正です。");
+            if(!BasExpert.Modes.Contains(p.ExpertMode)||!BasExpert.Actions.Contains(p.ExpertAction)||!BasExpert.ValidTheme(p.ExpertTheme)||p.ExpertMode!="TRAIN"&&p.ExpertAction=="LightingOnly"&&p.ExpertTheme=="SKIP")throw new RemoteFault(400,"Expert設定が不正です。");
         }else if(p.Cinema||p.ArtworkKind!=0){
             var basePreset=CinemaBase();if(basePreset==null||!inputs.All(File.Exists))throw new RemoteFault(400,"AviUtl2 BATまたは対象ファイルを確認してください。");
             LocalBatLease.UseSource(p,basePreset);wd=Path.GetDirectoryName(p.Bat);
@@ -502,10 +508,22 @@ class Launcher : Form {
         int right=Math.Max(minRight,Math.Min(preferredRight,available-left));
         return new Size(left,right);
     }
+    internal void SetExplorerMode(int mode){
+        settingExplorerMode=true;
+        try{
+            config.ExplorerHover=mode==1;config.ExplorerPinned=mode==2;
+            explorerHover.Checked=config.ExplorerHover;explorerPin.Checked=config.ExplorerPinned;
+            explorerFold.Enabled=!config.ExplorerPinned;
+            hoverTicks=0;hoverBlocked=true;hoverWaitForEntry=false;
+            if(config.ExplorerPinned)SetExplorer(true);
+            else if(!config.ExplorerHover)config.ExplorerExpanded=explorerExpanded;
+        }finally{settingExplorerMode=false;}
+        SaveSettings();
+    }
     void CheckExplorerHover(){
-        if(!config.ExplorerHover||compact||adjustingLayout||explorerBusy||!Visible||WindowState!=FormWindowState.Normal||Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal)||Control.MouseButtons!=MouseButtons.None){hoverTicks=0;return;}
+        if(config.ExplorerPinned||!config.ExplorerHover||compact||adjustingLayout||explorerBusy||!Visible||WindowState!=FormWindowState.Normal||Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal)||Control.MouseButtons!=MouseButtons.None){hoverTicks=0;return;}
         if(explorerFold==null||!explorerFold.Visible)return;
-        var cursor=Cursor.Position;bool seam=explorerFold.RectangleToScreen(explorerFold.ClientRectangle).Contains(cursor)||explorerHover.RectangleToScreen(explorerHover.ClientRectangle).Contains(cursor);
+        var cursor=Cursor.Position;bool seam=explorerFold.RectangleToScreen(explorerFold.ClientRectangle).Contains(cursor)||explorerHover.RectangleToScreen(explorerHover.ClientRectangle).Contains(cursor)||explorerPin.RectangleToScreen(explorerPin.ClientRectangle).Contains(cursor);
         bool inside=seam||(explorerExpanded&&explorer.RectangleToScreen(explorer.ClientRectangle).Contains(cursor));
         if(hoverWaitForEntry){if(inside)hoverWaitForEntry=false;hoverTicks=0;return;}
         if(hoverBlocked){if(!seam)hoverBlocked=false;hoverTicks=0;return;}
@@ -516,7 +534,7 @@ class Launcher : Form {
         if(!explorerExpanded)hoverBlocked=true;
     }
     internal void SetExplorer(bool expanded,bool hover=false){
-        if(compact||adjustingLayout||expanded==explorerExpanded)return;
+        if(compact||adjustingLayout||expanded==explorerExpanded||(!expanded&&config.ExplorerPinned))return;
         hoverWaitForEntry=false;
         if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
         RememberWindowSize();
@@ -741,10 +759,11 @@ class Launcher : Form {
         int total=prev.Total,done=phase==WorkPhase.Complete?total:prev.Done;
         string label=phase==WorkPhase.Error?"エラー":phase==WorkPhase.Stopped?"停止":phase==WorkPhase.Attention?"要確認":"完了";
         if(total>0)label+="  "+done+"/"+total;
+        if(phase==WorkPhase.Error&&String.IsNullOrEmpty(j.ErrorDetail))j.RecordError(result);
         j.Progress=new WorkProgress(phase,done,total,label);
         j.Status=result;j.Running=false;running.Remove(j);JobLog(j,result);PumpJobs();
     }
-    void JobLog(LauncherJob j,string message){WriteLog("#"+j.Id+" "+j.Preset.Name+": "+message);}
+    void JobLog(LauncherJob j,string message){j.ObserveLog(message);WriteLog("#"+j.Id+" "+j.Preset.Name+": "+message);}
     void ConfigureBmax(){
         using(var d=new Form{Text="BMAX 共有キュー設定",Width=560,Height=180,StartPosition=FormStartPosition.CenterParent,TopMost=true}){
             var t=new TextBox{Text=config.BmaxQueue,Dock=DockStyle.Top};

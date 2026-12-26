@@ -34,6 +34,7 @@ internal static class BmaxQueueTests {
             TestCompactWindow(root);
             TestOperationProgress();
             TestJobCards();
+            TestImageLighting(root);
             TestLocalBatLease(root);
             TestNativeWavMigration(root);
             TestLauncherSkin();
@@ -247,6 +248,7 @@ exit 0
         Console.WriteLine("Expert appearance folder batch, metadata, scope, backup: PASS");
     }
     static void TestVrKeyboard(string root){
+        Check(VrPanel.HotkeyColor(System.Drawing.Color.SteelBlue,System.Drawing.Color.DimGray)!=System.Drawing.Color.DimGray,"Dedicated shortcut color");
         var m=new VrModifiers();m.Click(0,false);m.Click(1,false);m.Click(1,true);m.Consume();
         Check(m.State[0]==0&&m.State[1]==2,"VR keyboard one-shot and fixed modifiers");
         m.Click(1,false);Check(m.State[1]==0,"VR keyboard locked modifier release");
@@ -386,6 +388,12 @@ exit 0
                 if(i%6==0){launcher.SetCompact(true);Application.DoEvents();launcher.SetCompact(false);Application.DoEvents();Check(launcher.Size==openBefore,"Whole window fold does not overwrite either column");}
             }
             launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==closedBefore,"Closed size after thirty cycles");
+            launcher.SetExplorerMode(2);Application.DoEvents();
+            Check(launcher.Size==openBefore,"Pinned mode opens explorer");
+            launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==openBefore,"Pinned cannot close");
+            launcher.SetExplorerMode(0);launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==closedBefore,"Manual mode closes");
+            launcher.SetExplorerMode(1);launcher.SetExplorer(true,true);Application.DoEvents();Check(launcher.Size==openBefore,"Automatic mode opens");
+            launcher.SetExplorerMode(0);launcher.SetExplorer(false);Application.DoEvents();Check(launcher.Size==closedBefore,"Manual mode restored");
             launcher.Close();
         }
         using(var reopened=new Launcher(new string[0],folder,true)){
@@ -424,11 +432,71 @@ exit 0
         }
         Console.WriteLine("Operation progress: independent / aggregate / retry / queued / terminal / visual paint PASS");
     }
+    static void TestImageLighting(string root){
+        string old=ImageLighting.DirectoryPath;
+        string dir=Path.Combine(root,"image-light");Directory.CreateDirectory(dir);
+        ImageLighting.DirectoryPath=dir;
+        try{
+            string image=Path.Combine(dir,"Winter Snow.png");
+            using(var bmp=new System.Drawing.Bitmap(120,60)){
+                using(var g=System.Drawing.Graphics.FromImage(bmp)){
+                    g.Clear(System.Drawing.Color.SkyBlue);g.FillRectangle(System.Drawing.Brushes.White,0,30,120,30);
+                }bmp.Save(image,System.Drawing.Imaging.ImageFormat.Png);
+            }
+            ImageLighting.Register(image,Console.WriteLine);
+            var p=ImageLighting.List().Single();
+            Check(p.Name=="Winter Snow.png"&&p.Scene=="WINTER"&&p.Layout=="snow"&&ImageLighting.Valid(p)&&BasExpert.ValidTheme(p.Id),"Image palette and named scene registration");
+            ImageLighting.Register(image,Console.WriteLine);Check(ImageLighting.List().Length==1,"Same image name updates registered theme");
+            var fixture=@"function Get-BASThemeSpec {
+    param([string]$Key)
+    throw 'Unknown theme'
+}
+function Add-BASProperty {
+    param($Object,$Name,$Value)
+    $Object | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+}
+function Get-BASWinterStageOffset { return [pscustomobject]@{X=0;Y=0;Z=0} }
+function ConvertTo-BASWinterV2Geometry { param($g) return $g }
+function ConvertTo-BASWinterV2Material { param($m) return $m }
+function Add-BASTangoScene { return 0 }
+# BAS_OBJ_ BAS_Material_
+function Process-BASLightingFolder {
+    $data=[pscustomobject]@{_customData=[pscustomobject]@{}}
+    $targetIsV2=$true
+    $analysis=[pscustomobject]@{Count=300;Energy=@(0..299 | ForEach-Object {.5})}
+    $environmentName='GagaEnvironment'
+    $activeTheme=Get-BASThemeSpec $env:BAS_LIGHT_THEME
+    $objectCount=0
+    $objectCount += Add-BASTangoScene $data $targetIsV2 $analysis $environmentName $activeTheme
+    if ($objectCount -ne 20) { throw 'Image objects missing' }
+    if (@($data._customData._environment | Where-Object {$_.geometry.collision -or [math]::Abs($_.position[0]) -lt 6}).Count -ne 0){throw 'Unsafe placement'}
+    if (@($data._customData._customEvents).Count -eq 0){throw 'Animation missing'}
+    Write-Host 'IMAGE SCENE PASS'
+}
+$ErrorActionPreference='Stop'
+Process-BASLightingFolder
+";
+            string script=Path.Combine(dir,"test.ps1"),preset=ImageLighting.Snapshot(p,dir);
+            File.WriteAllText(script,BasExpert.PatchImageLighting(fixture.Replace("\r\n","\n")),new System.Text.UTF8Encoding(true));
+            string oldPath=Environment.GetEnvironmentVariable("BAS_IMAGE_THEME_PATH"),oldTheme=Environment.GetEnvironmentVariable("BAS_LIGHT_THEME");
+            try{
+                Environment.SetEnvironmentVariable("BAS_IMAGE_THEME_PATH",preset);Environment.SetEnvironmentVariable("BAS_LIGHT_THEME",p.Id);
+                string ps=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
+                string result=AudioNormalizer.RunTool(ps,new[]{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",script},System.Threading.CancellationToken.None);
+                Check(result.Contains("IMAGE SCENE PASS"),"Image scene generates bounded non-colliding animated objects");
+            }finally{Environment.SetEnvironmentVariable("BAS_IMAGE_THEME_PATH",oldPath);Environment.SetEnvironmentVariable("BAS_LIGHT_THEME",oldTheme);}
+        }finally{ImageLighting.DirectoryPath=old;}
+        Console.WriteLine("Image lighting: palette, named scene, safe animated props and registration: PASS");
+    }
     static void TestJobCards(){
         var p=new Preset{Name="カードテスト"};
         var a=new LauncherJob{Id=1,Preset=p,Inputs=new[]{"a"},Running=true,Status="処理中",Progress=new WorkProgress(WorkPhase.Working,3,8,"生成中")};
         var b=new LauncherJob{Id=2,Preset=p,Inputs=new[]{"b"},Waiting=true,Status="順番待ち"};
         var rows=new List<LauncherJob>{a,b};
+        a.ObserveLog("[ERROR] ジャケット未取得 / 元WAV保持");
+        a.ObserveLog("SUCCESS 0 SKIPPED 0 FAILED 1");
+        a.ObserveLog("終了コード 1");
+        Check(a.ErrorPreview.Contains("ジャケット未取得")&&a.ErrorDetail.Contains("終了コード")&&!a.ErrorDetail.Contains("SUCCESS"),"Card error reason retained rather than generic summary");
         Check(JobCardList.FillWidth(a.Progress,WorkPhase.Working,80)==30,"Card uses actual completed count");
         Check(JobCardList.FillWidth(new WorkProgress(WorkPhase.Working),WorkPhase.Working,80)==0,"Unknown card has no invented percent");
         Check(JobCardList.FillWidth(new WorkProgress(WorkPhase.Complete),WorkPhase.Complete,80)==80,"Completion fills card");
@@ -443,6 +511,7 @@ exit 0
             b.Waiting=false;b.Running=true;b.Progress=new WorkProgress(WorkPhase.Working);
             rows.Add(new LauncherJob{Id=3,Preset=p,Inputs=new[]{"c"},Progress=new WorkProgress(WorkPhase.Complete)});
             list.RefreshJobs(rows,1);Check(list.Items.Count==3&&list.SelectedJob==a,"Selection survives progress and append");
+            a.Running=false;a.Progress=new WorkProgress(WorkPhase.Error,3,8,"エラー");
             using(var bitmap=new System.Drawing.Bitmap(list.Width,list.Height))list.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,list.Width,list.Height));
         }
         Console.WriteLine("Job cards: real progress / unknown / completion / error / stop / stable selection PASS");
@@ -1126,6 +1195,10 @@ exit 0
         Check(M4aConverter.ReadNumber(ffprobe,custom)=="[2702]","M4A custom NUMBER source");
         string converted=M4aConverter.ConvertOne(custom,ffmpeg,ffprobe,Console.WriteLine);
         Check(M4aConverter.ReadNumber(ffprobe,converted)=="[2702]","M4A conversion preserves NUMBER");
+        string bare=Path.Combine(folder,"bare.m4a");
+        AudioNormalizer.RunTool(ffmpeg,new[]{"-hide_banner","-f","lavfi","-i","sine=frequency=440:duration=2","-c:a","aac",bare},token);
+        string bareMp3=M4aConverter.ConvertOne(bare,ffmpeg,ffprobe,Console.WriteLine);
+        Check(File.Exists(bareMp3)&&M4aConverter.ReadNumber(ffprobe,bareMp3)==null,"M4A without artwork or NUMBER is allowed");
         Console.WriteLine("M4A 320kbps, Japanese tags, album art, BMAX staging and collision protection: PASS");
     }
 

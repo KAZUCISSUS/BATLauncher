@@ -193,10 +193,14 @@ public final class MainActivity extends Activity {
             LinearLayout pane=column();pane.setPadding(dp(20),dp(8),dp(20),dp(8));
             Spinner mode=spinner(new String[]{"MIN","HYBRID","AI","ARCADE","TRAIN"},p.optString("mode"));
             Spinner action=spinner(new String[]{"Keep","Restore","RebuildExpert","Score","LightingOnly","RestoreOnly"},p.optString("action"));
-            Spinner theme=spinner(new String[]{"SKIP","SPRING","SUMMER","AUTUMN","WINTER","GOSPEL","RETRO_MEIJI","RETRO_TAISHO","RETRO_SHOWA","VOCALOID","SENGOKU","RPG","ARCAEA","DEEMO","NOTE_DUAL","NOTE_CHASE","NOTE_FUSION","DARK_TANGO","RESTORE"},p.optString("theme"));
+            ArrayList<String> themeIds=new ArrayList<>(),themeNames=new ArrayList<>();
+            for(String item:new String[]{"SKIP","SPRING","SUMMER","AUTUMN","WINTER","GOSPEL","RETRO_MEIJI","RETRO_TAISHO","RETRO_SHOWA","VOCALOID","SENGOKU","RPG","ARCAEA","DEEMO","NOTE_DUAL","NOTE_CHASE","NOTE_FUSION","DARK_TANGO","RESTORE"}){themeIds.add(item);themeNames.add(item);}
+            JSONArray extraThemes=state.optJSONArray("imageThemes");
+            if(extraThemes!=null)for(int j=0;j<extraThemes.length();j++){JSONObject item=extraThemes.optJSONObject(j);if(item!=null){themeIds.add(item.optString("id"));themeNames.add("画像: "+item.optString("name"));}}
+            Spinner theme=spinner(themeNames.toArray(new String[0]),"");int selectedTheme=themeIds.indexOf(p.optString("theme"));if(selectedTheme>=0)theme.setSelection(selectedTheme);
             add(pane,text("生成方式",14,MUTED));add(pane,mode);add(pane,text("処理内容",14,MUTED));add(pane,action);add(pane,text("ライティング",14,MUTED));add(pane,theme);
             new AlertDialog.Builder(this).setTitle("Expert設定").setView(pane).setNegativeButton("取消",null).setPositiveButton("確認",(d,i)->{
-                String m=mode.getSelectedItem().toString(),a=action.getSelectedItem().toString(),t=theme.getSelectedItem().toString();confirmStart(p,json("mode",m,"action",a,"theme",t),m+" / "+a+" / "+t);
+                String m=mode.getSelectedItem().toString(),a=action.getSelectedItem().toString(),t=themeIds.get(theme.getSelectedItemPosition());confirmStart(p,json("mode",m,"action",a,"theme",t),m+" / "+a+" / "+theme.getSelectedItem().toString());
             }).show();
         }else confirmStart(p,new JSONObject(),"");
     }

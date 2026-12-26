@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Reflection;
 using System.Threading;
@@ -9,6 +9,7 @@ internal static class CinemaProject {
     internal static void UpdateArtwork(string bat,int kind,string[] inputs,Action<string> log){
         if(kind!=1&&kind!=2)throw new ArgumentException("不明な画像更新工程");
         var args=new List<string>{kind==1?"--portrait":"--wide"};args.AddRange(inputs);RunScript(bat,args,log);
+        if(kind==2)foreach(string image in inputs)if(PresetTargets.IsProjectImage(image))ImageLighting.Register(image,log);
     }
     internal static string ExtractRunner(){
         string script=Path.Combine(Path.GetTempPath(),"BATLauncher-cinema-"+Guid.NewGuid().ToString("N")+".py");

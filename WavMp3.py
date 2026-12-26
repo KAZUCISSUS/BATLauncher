@@ -52,6 +52,8 @@ def source_number(path):
 TRACK_OVERRIDES = {}
 
 def profile(path):
+    if re.match(r"^[0-9]{4}[-_.][0-9]{1,2}[-_.][0-9]{1,2}(?:\D|$)", path.stem):
+        raise ValueError("日付形式のタグ規則は未確定。元WAVを保持します: " + path.name)
     result = _launcher_original_profile(path)
     if path.suffix.casefold() == '.wav':
         stem = path.stem.strip()
@@ -62,6 +64,11 @@ def profile(path):
 
 def _launcher_original_profile(path):
     name, track = source_number(path)
+    binding = recording_binding(path) if path.is_file() and path.suffix.casefold()=='.wav' else None
+    if binding:
+        name = binding['title']
+        if binding['position']:
+            track = binding['position']
     track = TRACK_OVERRIDES.get(path, track)
     m = INPUT.fullmatch(name)
     if m:
@@ -314,6 +321,11 @@ def identify_track(source, fields, duration, original_id3=None):
     if source in SELECTED_ITEMS:
         return SELECTED_ITEMS[source]
     title = recording_key(fields)
+    binding = recording_binding(source, original_id3)
+    if binding:
+        if abs(duration-binding['samples']/binding['rate']) > .02:
+            raise ValueError("録音PCMと埋め込み曲長が不一致")
+        return (binding['id'], duration, '', title, int(fields['TRCK']))
     order = order_data(source.parent, title)
     n = int(fields['TRCK'])
     embedded = []
@@ -519,6 +531,8 @@ def update_tag(old, fields, source, output, item=None):
     kept, pictures = [], []
     for key, raw in original:
         if _launcher_number_frame(raw) is not None:
+            continue
+        if key == 'TXXX' and take_string(raw[11:],raw[10])[0]=='SUNO_RECORDING':
             continue
         if key in fields or key == "APIC":
             if raw[8:10] != b'\0\0':
@@ -753,6 +767,58 @@ def read_id3(source):
 
     return tags[0] if tags else None
 
+def recording_binding(path, original_id3=None):
+    """Direct recorder: RIFF PCM and metadata are saved atomically together."""
+    tag = original_id3 if original_id3 is not None else read_id3(path)
+    if not tag:
+        return None
+    _, frames = split_id3(tag)
+    markers = []
+    for key, raw in frames:
+        if key != 'TXXX':
+            continue
+        desc, data = take_string(raw[11:], raw[10])
+        if desc == 'SUNO_RECORDING':
+            markers.append(json.loads(decode_text(data, raw[10])))
+    if not markers:
+        return None
+    if len(markers)!=1:
+        raise ValueError("録音識別タグが重複しています")
+    b=markers[0]
+    if (b.get('schema')!=1 or not re.fullmatch(UUID_PART,b.get('id',''))
+        or not isinstance(b.get('title'),str) or not b['title'].strip()
+        or not isinstance(b.get('position'),int) or not 0<=b['position']<=9999
+        or not isinstance(b.get('samples'),int) or b['samples']<=0
+        or not isinstance(b.get('rate'),int) or not 8000<=b['rate']<=192000
+        or not isinstance(b.get('duration'),(float,int)) or not math.isfinite(b['duration'])
+        or abs(b['samples']/b['rate']-b['duration'])>1.25):
+        raise ValueError("録音識別タグが不正です")
+    expected=('https://suno.com/song/'+b['id']).encode('ascii')
+    if [raw[10:].rstrip(b'\0') for k,raw in frames if k=='WOAF'] != [expected]:
+        raise ValueError("録音IDと曲URLが不一致")
+    if [decode_text(raw[11:], raw[10]) for k,raw in frames if k=='TIT2'] != [b['title']]:
+        raise ValueError("録音曲名とタグが不一致")
+    if verified_front(tag) is None:
+        raise ValueError("録音ジャケットがありません")
+    # Verify actual PCM length directly rather than matching only the rounded song seconds.
+    with path.open('rb') as stream:
+        if stream.read(12)[8:12]!=b'WAVE': raise ValueError("録音WAV形式不正")
+        fmt=None;size=None
+        while header:=stream.read(8):
+            if len(header)!=8: raise ValueError("録音WAV形式不正")
+            kind,n=struct.unpack('<4sI',header)
+            if kind==b'fmt ':
+                if n!=16: raise ValueError("録音PCM形式不正")
+                fmt=struct.unpack('<HHIIHH',stream.read(n))
+            else:
+                if kind==b'data':
+                    if size is not None: raise ValueError("録音PCM重複")
+                    size=n
+                stream.seek(n+n%2,1)
+        if fmt!=(1,2,b['rate'],b['rate']*4,4,16) or size!=b['samples']*4:
+            raise ValueError("録音PCMサイズと埋め込み情報が不一致")
+    return b
+
 def probe(path):
 
     result = subprocess.run(
@@ -796,8 +862,56 @@ def get_audio_info(path):
 
     raise RuntimeError("Audio stream not found")
 
+def normalize_measure(path):
+    result = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-xerror", "-i", str(path),
+        "-map", "0:a:0", "-af", "loudnorm=I=-13:TP=-1:LRA=50:print_format=json",
+        "-f", "null", "-"], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, check=True)
+    report = result.stderr.decode("utf-8", "replace")
+    match = re.search(r'\{\s*"input_i".*?\}', report, re.S)
+    if not match:
+        raise ValueError("音量測定値が取得できません")
+    return json.loads(match[0])
+
+def normalize_filter(source, rate):
+    stats = normalize_measure(source)
+    keys = {"input_i":"measured_I", "input_tp":"measured_TP", "input_lra":"measured_LRA",
+            "input_thresh":"measured_thresh", "target_offset":"offset"}
+    if not all(math.isfinite(float(stats[k])) for k in keys):
+        raise ValueError("無音または音量測定不能。元WAVを保持します")
+    print("[LOUDNESS]", stats["input_i"], "→ -13 LUFS / TP -1 dBTP")
+    return "loudnorm=I=-13:TP=-1:LRA=50:" + ":".join(
+        v+"="+stats[k] for k,v in keys.items()) + ":linear=true", str(rate)
+
+def verified_front(tag):
+    pictures = [front_image(raw[10:]) for key,raw in split_id3(tag)[1] if key == 'APIC']
+    pictures = [pic for pic in pictures if pic is not None]
+    if len(pictures) > 1:
+        raise ValueError("表紙が複数あります")
+    return pictures[0] if pictures else None
+
+def preserve_with_cover(tag, source, output):
+    version, frames = split_id3(tag)
+    picture = verified_front(tag)
+    if picture is None:
+        picture = cover_file(source, output)
+        if picture is None:
+            raise ValueError("ジャケット未取得。元WAVを保持します")
+        body = b''.join(raw for _,raw in frames) + frame("APIC", make_apic(picture),version) + bytes(2048)
+        tag = b'ID3'+bytes([version,0,0])+as_size(len(body))+body
+    check_picture(picture)
+    return tag, picture
+
 def convert(source, fields, output, test_mode):
     if output.exists():
+        with output.open('rb') as f:
+            existing_tag = take_encoder_tag(f)
+        cover = verified_front(existing_tag)
+        if cover is None:
+            raise ValueError("既存MP3に表紙がありません。上書きしません")
+        check_picture(cover)
+        actual = float(normalize_measure(output)["input_i"])
+        if not math.isfinite(actual) or abs(actual + 13) > 1.0:
+            raise ValueError("既存MP3が -13 LUFS ではありません。上書きしません")
         if fields:
             with output.open('rb') as f:
                 tag = take_encoder_tag(f)
@@ -815,6 +929,7 @@ def convert(source, fields, output, test_mode):
     original_stat = source.stat()
     original_info = get_audio_info(source)
     original_id3 = read_id3(source)
+    recording_binding(source, original_id3)
     item = identify_track(source, fields, original_info['duration'], original_id3)
     if item:
         apply_account_artist(fields, source.parent, item[0])
@@ -822,13 +937,14 @@ def convert(source, fields, output, test_mode):
         print("[TAGS] " + fields['TPE1'] + " / " + fields['TIT2'])
     elif looks_numbered(source):
         print("[WARN] 未登録。元の名前・タグを使い、WAVを残します")
+    audio_filter, rate = normalize_filter(source, original_info["sample_rate"])
     with tempfile.TemporaryDirectory(prefix="WAV_MP3_", dir=str(WORK_DIR)) as tmp:
         encoded = Path(tmp) / "encoded.mp3"
         partial = Path(tmp) / "verified.mp3"
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
             "-stats", "-xerror", "-y", "-i", str(source), "-map", "0:a:0",
-            "-c:a", "libmp3lame", "-b:a", BITRATE,
+            "-af", audio_filter, "-ar", rate, "-c:a", "libmp3lame", "-b:a", BITRATE,
             "-write_xing", "1", "-write_id3v1", "0"
         ]
         if original_id3 is not None:
@@ -851,6 +967,8 @@ def convert(source, fields, output, test_mode):
                         ('https://suno.com/song/' + item[0]).encode('ascii')]:
                     raise ValueError('Suno URL verification failed')
                 tail = trailing_tags(tag, fields, picture)
+            else:
+                tag, picture = preserve_with_cover(tag, source, output)
             expected_length = encoded.stat().st_size - src.tell() + len(tag or b'') + len(tail)
             with partial.open("xb") as dst:
                 dst.write(tag or b'')
@@ -886,6 +1004,10 @@ def convert(source, fields, output, test_mode):
             raise RuntimeError("Audio channel mismatch")
         if converted_info["sample_rate"] != original_info["sample_rate"]:
             raise RuntimeError("Audio sample rate mismatch")
+        loudness = float(normalize_measure(partial)["input_i"])
+        if not math.isfinite(loudness) or abs(loudness + 13) > 1.0:
+            raise ValueError(f"目標音量と不一致: {loudness:.2f} LUFS")
+        print(f"[LOUDNESS] 検証 {loudness:.2f} LUFS")
         result = subprocess.run([
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
             "-nostats", "-progress", "pipe:1",
@@ -906,7 +1028,7 @@ def convert(source, fields, output, test_mode):
         ensure_same(output, verified_stat)
         print(f"[OK] {output}  {original_stat.st_size/1048576:.2f} -> {expected_length/1048576:.2f} MB")
 
-        safe_to_delete = (picture is not None if fields else not looks_numbered(source))
+        safe_to_delete = picture is not None
         if DELETE_AFTER_VERIFY and not test_mode and safe_to_delete:
             ensure_same(source, original_stat)
             source.unlink()
@@ -942,7 +1064,7 @@ def main():
     WORK_DIR = MEDIA_DIR / '全自動化'
     CACHE_DIR = WORK_DIR / 'Suno素材'
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    print('[内蔵] WAV → MP3 320kbps / NUMBER / アルバムアート')
+    print('[内蔵] WAV → MP3 320kbps / -13 LUFS / NUMBER / ジャケット必須')
     for folder in {p.parent for p in files}:
         print('[素材検索]', folder)
     # Read all locally saved material without moving or deleting it.
@@ -950,7 +1072,7 @@ def main():
     for src in files:
         try:
             f = profile(src)
-            if f:
+            if f and not recording_binding(src):
                 groups.setdefault((src.parent, recording_key(f)), []).append(src)
         except Exception as exc:
             blocked[src] = str(exc)
