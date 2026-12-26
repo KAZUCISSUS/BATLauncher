@@ -44,7 +44,7 @@ async function save(tab,key,meta,rate,samples){
   const id=await chrome.downloads.download({url:r.url,filename:r.name,saveAs:false,conflictAction:'uniquify'});
   for(let i=0;i<300;i++){
    const [d]=await chrome.downloads.search({id});
-   if(d?.state==='complete'){const done=meta.total>0&&meta.position===meta.total;await change(tab,s=>transition(s,key,'saved',(meta.position?meta.position+'曲目：':'')+(d.filename||r.name)));return {done};}
+   if(d?.state==='complete'){const done=meta.total>0&&meta.position===meta.total;await change(tab,s=>transition(s,key,'saved',(meta.position?meta.position+'曲目：':'')+(d.filename||r.name)+' ／ 録音 '+r.recordedDuration.toFixed(2)+'秒'+(Number.isFinite(r.sourceDuration)?'（元曲 '+r.sourceDuration.toFixed(2)+'秒）':'')));return {done};}
    if(d?.state==='interrupted')throw Error('WAV保存中断：'+(d.error||'原因不明'));await new Promise(r=>setTimeout(r,100));
   }
   throw Error('WAV保存タイムアウト');

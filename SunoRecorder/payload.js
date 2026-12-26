@@ -8,9 +8,11 @@ const ascii=s=>enc.encode(s),zero=Uint8Array.of(0);
 function frame(id,data){return join([ascii(id),syncsafe(data.length),Uint8Array.of(0,0),data]);}
 function wavParts(chunks,rate,meta,cover){
   const bytes=chunks.reduce((n,c)=>n+c.byteLength,0), samples=bytes/4;
-  if(!Number.isSafeInteger(samples)||Math.abs(samples/rate-meta.duration)>1.25)throw Error('録音時間と曲長が不一致：録音 '+(samples/rate).toFixed(2)+' 秒／曲長 '+Number(meta.duration).toFixed(2)+' 秒');
+  // Song identity was established during playback, not inferred from duration.
+  // The WAV and its binding must describe the captured PCM, not the advertised length.
+  if(!Number.isSafeInteger(samples)||samples<=0||!Number.isSafeInteger(rate)||rate<=0)throw Error('録音PCMデータが不正です。');
   if(cover[0]!==255||cover[1]!==216||cover[2]!==255)throw Error('JPEG表紙が不正です。');
-  const info={schema:1,id:meta.id,title:meta.title,playlist:meta.playlist,position:meta.position||0,duration:meta.duration,samples,rate};
+  const info={schema:1,id:meta.id,title:meta.title,playlist:meta.playlist,position:meta.position||0,duration:samples/rate,samples,rate,...(Number.isFinite(meta.duration)&&meta.duration>0?{sourceDuration:meta.duration}:{})};
   const body=join([
     frame('TIT2',join([Uint8Array.of(3),ascii(meta.title)])),
     frame('WOAF',ascii('https://suno.com/song/'+meta.id)),

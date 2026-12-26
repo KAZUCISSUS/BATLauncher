@@ -19,7 +19,7 @@ function resolveRecordingIdentity(snap,id,arts,playerIDs,duration,previous,obser
   row={id:key,title:title.trim(),duration,cover:'https://cdn1.suno.ai/image_large_'+key+'.jpeg'};
   return {...row,playlist:snap.playlist,position:0,total:0};
  }
- if(Math.abs(row.duration-duration)>1.5)return null;
+ // Exact ID or corroborated artwork is authoritative; duration is descriptive only.
  const pos=snap.ordered?snap.rows.indexOf(row)+1:0;
  return {...row,duration,playlist:snap.playlist,position:pos,total:snap.ordered?snap.total:0};
 }

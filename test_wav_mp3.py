@@ -21,14 +21,16 @@ class WavTests(unittest.TestCase):
             # Deliberately different file suffix and recorded playlist position.
             js="""const fs=require('fs'),w=require(process.argv[1]);const rate=48000,N=rate*4,pcm=new Int16Array(N*2);
 for(let i=0;i<N;i++)pcm[2*i]=pcm[2*i+1]=Math.round(1800*Math.sin(i*2*Math.PI*440/rate));
-const meta={id:'00000000-0000-4000-8000-000000000001',title:'2708 Dark Gothic TANGO',playlist:'',position:2,duration:4};
+const meta={id:'00000000-0000-4000-8000-000000000001',title:'2708 Dark Gothic TANGO',playlist:'',position:2,duration:8.63};
 const parts=w.wavParts([new Uint8Array(pcm.buffer)],rate,meta,fs.readFileSync(process.argv[2]));
 fs.writeFileSync(process.argv[3],Buffer.concat(parts.map(x=>Buffer.from(x))));
-try{w.wavParts([new Uint8Array(16)],rate,meta,fs.readFileSync(process.argv[2]));process.exit(2)}catch(e){}
+try{w.wavParts([new Uint8Array(15)],rate,meta,fs.readFileSync(process.argv[2]));process.exit(2)}catch(e){}
 """
             subprocess.run(['node','-e',js,str(pathlib.Path(wav.__file__).parent/'SunoRecorder'/'payload.js'),str(cover),str(src)],check=True)
             binding=wav.recording_binding(src)
             self.assertEqual(binding['position'],2)
+            self.assertEqual(binding['duration'],4.0)
+            self.assertEqual(binding['sourceDuration'],8.63)
             self.assertEqual(wav.profile(src)['TIT2'],'Dark Gothic TANGO [2708] 02')
             self.assertEqual(wav.verified_front(wav.read_id3(src)),cover.read_bytes())
             # Conflicting legacy material should not participate in direct ID binding.

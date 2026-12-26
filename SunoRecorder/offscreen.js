@@ -29,7 +29,7 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
    tracks.delete(key);
    if(t.bytes!==m.samples*4||!t.bytes||![44100,48000,96000,88200,32000].includes(m.rate))throw Error('録音データが不完全：受信 '+t.bytes+' byte／期待 '+(m.samples*4)+' byte、'+m.rate+' Hz');
    const cover=await coverFor(m.meta),blob=new Blob(wavParts(t.chunks,m.rate,m.meta,cover),{type:'audio/wav'}),url=URL.createObjectURL(blob),k=crypto.randomUUID();
-   urls.set(k,url);return {url,key:k,name:fileName(m.meta.title)};
+   urls.set(k,url);return {url,key:k,name:fileName(m.meta.title),recordedDuration:t.bytes/4/m.rate,sourceDuration:m.meta.duration};
   }
   throw Error('不明な処理');
  })().then(r=>reply({ok:true,...r}),e=>reply({ok:false,message:e.message}));return true;

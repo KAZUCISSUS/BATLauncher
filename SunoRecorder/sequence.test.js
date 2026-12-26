@@ -88,10 +88,23 @@ test('worker and offscreen deliver two WAVs and stop REC immediately; saved hist
  const send=m=>run(workerListener,m,{tab:{id:7},url:'https://suno.com/playlist/test'});
  const data=Buffer.alloc(48000*4,1).toString('base64');
  for(let i=0;i<2;i++){
-  const key='track'+i,meta={id:ids[i],title:'same name',playlist:ids[2],position:i+1,total:2,duration:1};
+  const key='track'+i,meta={id:ids[i],title:'same name',playlist:ids[2],position:i+1,total:2,duration:5.63};
   assert.ok((await send({kind:'begin',key})).ok);await send({kind:'audio',key});await send({kind:'identified',key,meta});await send({kind:'chunk',key,data});await send({kind:'ending',key,complete:true});
   assert.equal(badges.at(-1),'SAVE');assert.ok((await send({kind:'finish',key,meta,rate:48000,samples:48000})).ok);assert.equal(badges.at(-1),'OK');
  }
  await send({kind:'begin',key:'pause'});await send({kind:'audio',key:'pause'});assert.equal(badges.at(-1),'REC');await send({kind:'ending',key:'pause',complete:false});assert.notEqual(badges.at(-1),'REC');await send({kind:'discard',key:'pause',message:'途中停止'});
- const st=await send({kind:'status',tab:7});assert.equal(st.jobs.filter(j=>j.phase==='saved').length,2);assert.equal(st.jobs[0].phase,'stopped');assert.equal(files.length,2);assert.ok(files[0].includes(Buffer.from(ids[0])));assert.ok(files[1].includes(Buffer.from(ids[1])));
+ const st=await send({kind:'status',tab:7});assert.equal(st.jobs.filter(j=>j.phase==='saved').length,2);assert.equal(st.jobs[0].phase,'stopped');assert.equal(files.length,2);assert.ok(files[0].includes(Buffer.from(ids[0])));assert.ok(files[1].includes(Buffer.from(ids[1])));assert.ok(st.jobs.filter(j=>j.phase==='saved').every(j=>j.message.includes('録音 1.00秒（元曲 5.63秒）')));
+});
+test('167.37s actually captured from 172s source is saved unchanged and bound to the exact ID',()=>{
+ const {wavParts}=require('./payload.js'),rate=48000,samples=8033760;
+ const pcm=new Uint8Array(samples*4);pcm[0]=91;pcm[pcm.length-1]=27;
+ const meta={id:ids[0],title:'2704 Balkan Cabaret Rock',playlist:ids[2],position:1,duration:172};
+ const parts=wavParts([pcm],rate,meta,Uint8Array.of(255,216,255,217));
+ assert.equal(parts[1],pcm);assert.equal(parts[1].byteLength,samples*4);
+ assert.equal(new DataView(parts[0].buffer).getUint32(40,true),samples*4);
+ const tag=Buffer.from(parts[4]).toString('utf8');
+ assert.ok(tag.includes('"duration":167.37'));assert.ok(tag.includes('"sourceDuration":172'));assert.ok(tag.includes(ids[0]));
+ assert.throws(()=>wavParts([new Uint8Array(15)],rate,meta,Uint8Array.of(255,216,255,217)),/PCM/);
+ const snap={playlist:ids[2],ordered:true,total:1,rows:[{id:ids[0],title:meta.title,duration:172}]};
+ assert.equal(resolveRecordingIdentity(snap,ids[0],[],[],167.37,'',1).id,ids[0]);
 });
