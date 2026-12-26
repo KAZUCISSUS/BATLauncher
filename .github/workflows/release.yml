@@ -2,6 +2,9 @@ name: Build and publish BATLauncher
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "SunoRecorder/**"
+      - ".github/workflows/recorder-release.yml"
   workflow_dispatch:
 permissions:
   contents: write
