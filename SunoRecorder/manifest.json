@@ -1,14 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Suno 録音・曲ID紐付け",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minimum_chrome_version": "116",
-  "description": "自作曲のプレイリストを順番に録音し、曲ID・タイトル・表紙を曲ごとにWAVへ保存します。",
+  "description": "自作曲の通常再生から自動録音し、曲IDとジャケットをWAVに保存します。",
   "permissions": [
-    "tabCapture",
     "offscreen",
     "downloads",
-    "activeTab",
     "storage"
   ],
   "host_permissions": [
@@ -20,7 +18,7 @@
     "service_worker": "worker.js"
   },
   "action": {
-    "default_title": "自作曲専用：録音を開始／中止",
+    "default_title": "Suno 自動録音",
     "default_popup": "popup.html"
   },
   "content_scripts": [
@@ -39,6 +37,7 @@
         "https://suno.com/*"
       ],
       "js": [
+        "identity.js",
         "page.js"
       ],
       "run_at": "document_start"

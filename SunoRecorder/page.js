@@ -7,6 +7,7 @@ function visible(n){const r=n.getBoundingClientRect();return r.width>0&&r.height
 function linkID(a){try{const u=new URL(a.href,location.href),id=u.pathname.match(/^\/song\/([^/]+)\/?$/)?.[1];return u.origin===location.origin&&UUID.test(id||'')?id.toLowerCase():'';}catch{return '';}}
 function coverID(a){try{const u=new URL(a.currentSrc||a.src,location.href),id=u.pathname.match(/^\/image_(?:large_)?([0-9a-f-]+)\.(?:jpeg|jpg|png|webp)$/i)?.[1];return /^https:\/\/cdn[12]\.suno\.ai$/.test(u.origin)&&UUID.test(id||'')?id.toLowerCase():'';}catch{return '';}}
 function counts(t){return [...new Set([...t.matchAll(/(?:^|[\s•·・])([0-9][0-9,]*)\s*(?:songs?\b|tracks?\b|曲)(?=$|[\s•·・])/giu)].map(m=>Number(m[1].replace(/,/g,''))))];}
+function inPlayer(n){const r=n.getBoundingClientRect();return r.top>=innerHeight-92&&r.height<=80&&!!n.closest('footer,[role=contentinfo],[class*=fixed],[class*=sticky]');}
 function snapshot(){
  const playlist=location.pathname.match(/^\/playlist\/([0-9a-f-]+)\/?$/i)?.[1];
  if(!UUID.test(playlist||''))throw Error('録音対象のプレイリストを開いてください。');
@@ -14,10 +15,10 @@ function snapshot(){
  const header=(root.innerText||'').split(/\r?\n/).slice(0,50);
  const cut=header.findIndex(t=>/search for a song or style|曲やスタイルを検索|^\d{4,8}\s/i.test(t.trim()));
  const ns=counts(header.slice(0,cut<0?20:cut).join(' '));
- if(ns.length!==1||!ns[0])throw Error('プレイリストの曲数が確認できません。');
+ const total=ns.length===1?ns[0]:0;
  const found=new Map();let ambiguous=false;
  for(const a of root.querySelectorAll('a[href*="/song/"],img')){
-  const id=a.tagName==='IMG'?coverID(a):linkID(a);if(!id||!visible(a))continue;
+  const id=a.tagName==='IMG'?coverID(a):linkID(a);if(!id||!visible(a)||inPlayer(a))continue;
   for(let n=a;n&&n!==root;n=n.parentElement){
    if(!visible(n))continue;
    const other=[...n.querySelectorAll('a[href*="/song/"],img')].some(x=>{const k=x.tagName==='IMG'?coverID(x):linkID(x);return k&&k!==id&&visible(x);});if(other||counts(n.innerText||'').length)break;
@@ -25,7 +26,7 @@ function snapshot(){
    const durations=[...new Set([...lines.join(' ').matchAll(/(?:^|\s)(\d{1,3}):([0-5]\d)(?=\s|$)/g)].map(m=>Number(m[1])*60+Number(m[2])))];
    if(durations.length!==1||durations[0]===0)continue;
    const link=[...n.querySelectorAll('a[href*="/song/"]')].find(x=>linkID(x)===id&&x.innerText.trim());
-   const title=(link?.innerText.trim()||lines.find(x=>/^\d{4,8}\s+\S/.test(x))||lines.find(x=>!/^(?:\d{1,3}:\d{2}|play|remix|more)$/i.test(x))||'').replace(/\s+/g,' ');
+   const title=(link?.innerText.trim()||lines.find(x=>/^\d{4,8}\s+\S/.test(x))||lines.find(x=>!/^(?:\d{1,3}:\d{2}|play|remix|more)$/i.test(x))||'').replace(/\s+/g,' ').replace(/\s+V[0-9]+(?:[-.]\w+)*$/i,'');
    if(!title||title.length>180)continue;
    const y=n.getBoundingClientRect().top;
    const old=found.get(id);if(old&&Math.abs(old.y-y)>45)ambiguous=true;
@@ -34,40 +35,58 @@ function snapshot(){
   }
  }
  const rows=[...found.values()].sort((a,b)=>a.y-b.y).map(({y,...r})=>r);
- if(ambiguous||rows.length!==ns[0])throw Error('プレイリストの全曲を確認できません（'+rows.length+'/'+ns[0]+'）。絞り込みを解除してください。');
- return {playlist,rows};
+ return {playlist,rows,total,ordered:!ambiguous&&total>0&&rows.length===total};
 }
-const emit=(detail)=>window.dispatchEvent(new CustomEvent('suno-recorder-command',{detail:JSON.stringify(detail)}));
-chrome.runtime.onMessage.addListener((m,s,reply)=>{
- try{
-  if(m.kind==='snapshot'){reply({ok:true,...snapshot()});return;}
-  if(m.kind==='arm'){let ready=false;const ack=e=>{if(e.detail===m.token)ready=true;};window.addEventListener('suno-recorder-ready',ack);session=m.token;emit({kind:'arm',token:m.token,rows:m.rows});window.removeEventListener('suno-recorder-ready',ack);if(!ready){session=null;throw Error('Sunoページを再読み込みしてください。');}reply({ok:true});return;}
-  if(m.kind==='release'){if(session===m.token){emit({kind:'release',token:m.token});session=null;}reply({ok:true});}
- }catch(e){reply({ok:false,message:e.message});}
-});
-window.addEventListener('suno-recorder-event',async e=>{
- let m;try{m=JSON.parse(e.detail);}catch{return;}
- if(!session||m.token!==session)return;
- if(m.kind==='advance'){
-  // Fallback only when the normal playlist auto-next did not start.
-  const root=document.querySelector('main,[role=main]')||document.body;
-  const buttons=new Set();
-  for(const img of root.querySelectorAll('img')){
-   if(coverID(img)!==m.id||!visible(img))continue;
-   const b=img.closest('button,[role=button]');
-   if(b&&/^(?:play(?: song)?|再生)$/i.test((b.getAttribute('aria-label')||b.title||'').trim()))buttons.add(b);
-   for(let n=img.parentElement,i=0;n&&n!==root&&i<6;n=n.parentElement,i++){
-    if([...n.querySelectorAll('img')].some(x=>coverID(x)&&coverID(x)!==m.id))break;
-    for(const x of n.querySelectorAll('button,[role=button]'))if(/^(?:play(?: song)?|再生)$/i.test((x.getAttribute('aria-label')||x.title||'').trim())&&visible(x))buttons.add(x);
-   }
-  }
-  if(buttons.size===1)[...buttons][0].click();
+const emit=detail=>window.dispatchEvent(new CustomEvent('suno-recorder-command',{detail:JSON.stringify(detail)}));
+const tracks=new Map();let enabled=false,previous='',previousPlaylist='';
+async function configure(){const data=await chrome.storage.local.get('autoRecord');enabled=data.autoRecord===true;session??=crypto.randomUUID();emit({kind:'config',enabled,token:session});if(enabled)chrome.runtime.sendMessage({kind:'ready'}).catch(()=>{});}
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.autoRecord)configure().catch(()=>{});});
+configure().catch(()=>{});
+window.addEventListener('DOMContentLoaded',()=>configure().catch(()=>{}),{once:true});
+function idFromURL(url){
+ try{const u=new URL(url,location.href);if(u.protocol!=='https:'||!/(^|\.)suno\.ai$/i.test(u.hostname))return '';
+ const ids=[...new Set((decodeURIComponent(u.pathname).match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/ig)||[]).map(v=>v.toLowerCase()))];return ids.length===1?ids[0]:'';
+ }catch{return '';}
+}
+function identify(m,t){
+ const snap=snapshot();if('/playlist/'+snap.playlist!==t.playlist)return null;
+ const id=idFromURL(m.source),arts=[...new Set((m.artwork||[]).map(idFromURL).filter(Boolean))];
+ // The now-playing mini player can be outside main or not use a footer tag.
+ // Require its image to be at the left of the bottom player and have a small size.
+ const playerIDs=[...new Set([...document.querySelectorAll('img')].filter(img=>{
+  const r=img.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(img).visibility!=='hidden'&&r.top>=innerHeight-90&&r.left<Math.min(200,innerWidth*.20)&&r.width<=90&&r.height<=90;
+ }).map(coverID).filter(Boolean))];
+ return resolveRecordingIdentity(snap,id,arts,playerIDs,m.duration,previousPlaylist===t.playlist?previous:'',t.observations);
+}
+function enqueue(t,fn){t.queue=t.queue.then(fn).catch(e=>{t.error=e.message||String(e);});}
+async function request(m){const r=await chrome.runtime.sendMessage(m);if(!r?.ok)throw Error(r?.message||'録音処理失敗');return r;}
+function base64(bytes){const a=new Uint8Array(bytes);let s='';for(let i=0;i<a.length;i+=8192)s+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(s);}
+window.addEventListener('message',e=>{
+ if(e.source!==window||e.origin!==location.origin)return;
+ const m=e.data;if(!m||m.sunoRecorder!==session)return;
+ if(m.kind==='notice'){chrome.runtime.sendMessage({kind:'notice',message:m.message}).catch(()=>{});return;}
+ if(m.kind==='start'){if(!enabled)return;
+  if(!/^\/playlist\/[0-9a-f-]+$/i.test(m.playlist)||!UUID.test(m.key))return;
+  const t={key:m.key,playlist:m.playlist,queue:Promise.resolve(),observations:0,meta:null};
+  tracks.set(m.key,t);enqueue(t,()=>request({kind:'begin',key:m.key}));return;
+ }
+ const t=tracks.get(m.key);if(!t)return;
+ if(m.kind==='identify'){
+  if(t.meta)return;t.observations++;
+  try{const meta=identify(m,t);if(meta){t.meta=meta;previous=meta.id;previousPlaylist=t.playlist;emit({kind:'identified',token:session,key:m.key,position:meta.position,final:meta.total>0&&meta.position===meta.total});chrome.runtime.sendMessage({kind:'identified',key:m.key,meta}).catch(()=>{});}}catch{}
   return;
  }
- if(!['prepare','end','abort'].includes(m.kind))return;
- try{
-  const result=await chrome.runtime.sendMessage(m);
-  emit({kind:'reply',token:m.token,request:m.request,result});
- }catch(e){emit({kind:'reply',token:m.token,request:m.request,result:{ok:false,message:e.message}});}
+ if(m.kind==='pcm'&&m.bytes instanceof ArrayBuffer&&m.bytes.byteLength<=1048576){
+  const data=base64(m.bytes);enqueue(t,()=>request({kind:'chunk',key:m.key,data}));return;
+ }
+ if(m.kind==='finish'||m.kind==='discard'){
+  tracks.delete(m.key);
+  enqueue(t,async()=>{
+   if(m.kind==='discard'||t.error||!t.meta){await request({kind:'discard',key:m.key,message:t.error||m.message||'再生曲IDとジャケットを特定できなかったため保存しません。'});return;}
+   const meta={...t.meta,duration:m.duration};
+   const r=await request({kind:'finish',key:m.key,meta,rate:m.rate,samples:m.samples});
+   if(r.done)emit({kind:'playlistDone',token:session,playlist:t.playlist});
+  });
+ }
 });
 })();

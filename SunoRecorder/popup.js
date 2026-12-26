@@ -1,13 +1,5 @@
-const own=document.getElementById('own'),start=document.getElementById('start'),status=document.getElementById('status');let active=false,busy=false;
-function buttons(){start.disabled=busy||active||!own.checked;}
-own.onchange=buttons;
-async function send(kind){
- const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
- if(!tab?.url?.startsWith('https://suno.com/')){status.textContent='Sunoのタブを開いてください。';return;}
- busy=true;buttons();status.textContent='処理中…';
- try{const r=await chrome.runtime.sendMessage({kind,tab:tab.id,own:own.checked});status.textContent=r?.message||'状態を取得できません';}
- catch(e){status.textContent=e.message;}finally{busy=false;buttons();}
-}
-start.onclick=()=>send('start');document.getElementById('stop').onclick=()=>send('cancel');
-async function poll(){if(busy)return;try{const r=await chrome.runtime.sendMessage({kind:'status'});active=!!r.active;status.textContent=r.message;buttons();}catch{}}
+const auto=document.getElementById('auto'),status=document.getElementById('status');
+chrome.storage.local.get('autoRecord').then(d=>auto.checked=d.autoRecord===true);
+auto.onchange=async()=>{await chrome.storage.local.set({autoRecord:auto.checked});status.textContent=auto.checked?'自動録音ON：通常のPlayで開始':'自動録音OFF';};
+async function poll(){try{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});if(!auto.checked){status.textContent='自動録音OFF';return;}const r=await chrome.runtime.sendMessage({kind:'status',tab:tab.id});status.textContent=r.message;}catch{}}
 poll();setInterval(poll,800);
