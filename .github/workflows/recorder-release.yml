@@ -23,6 +23,7 @@ jobs:
         run: |
           for f in SunoRecorder/*.js; do node --check "$f" || exit 1; done
           node --test SunoRecorder/sequence.test.js
+          node SunoRecorder/browser.test.js
       - name: Publish separately from Launcher
         env:
           GH_TOKEN: ${{ github.token }}
@@ -30,5 +31,5 @@ jobs:
           version="$(node -p "require('./SunoRecorder/manifest.json').version")"
           tag="suno-recorder-v$version"
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          zip -r SunoRecorder.zip SunoRecorder -x '*/sequence.test.js'
+          zip -r SunoRecorder.zip SunoRecorder -x '*/sequence.test.js' '*/browser.test.js'
           gh release create "$tag" SunoRecorder.zip --target "$GITHUB_SHA" --title "Suno Recorder $version" --notes "Playlist recording, per-track WAV metadata, automatic end." --latest=false

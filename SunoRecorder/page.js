@@ -5,7 +5,7 @@ const ignored='footer,aside,nav,[role=dialog],[hidden],[aria-hidden=true]';
 let session=null;
 function visible(n){const r=n.getBoundingClientRect();return r.width>0&&r.height>0&&!n.closest(ignored)&&getComputedStyle(n).visibility!=='hidden';}
 function linkID(a){try{const u=new URL(a.href,location.href),id=u.pathname.match(/^\/song\/([^/]+)\/?$/)?.[1];return u.origin===location.origin&&UUID.test(id||'')?id.toLowerCase():'';}catch{return '';}}
-function coverID(a){try{const u=new URL(a.currentSrc||a.src,location.href),id=u.pathname.match(/^\/image_(?:large_)?([0-9a-f-]+)\.(?:jpeg|jpg|png|webp)$/i)?.[1];return /^https:\/\/cdn[12]\.suno\.ai$/.test(u.origin)&&UUID.test(id||'')?id.toLowerCase():'';}catch{return '';}}
+function coverID(a){try{const u=new URL(a.currentSrc||a.src,location.href),id=u.pathname.match(/(?:^|\/)image_(?:large_)?([0-9a-f-]+)\.(?:jpeg|jpg|png|webp)$/i)?.[1];return /^https:\/\/cdn[12]\.suno\.ai$/.test(u.origin)&&UUID.test(id||'')?id.toLowerCase():'';}catch{return '';}}
 function counts(t){return [...new Set([...t.matchAll(/(?:^|[\s•·・])([0-9][0-9,]*)\s*(?:songs?\b|tracks?\b|曲)(?=$|[\s•·・])/giu)].map(m=>Number(m[1].replace(/,/g,''))))];}
 function inPlayer(n){const r=n.getBoundingClientRect();return r.top>=innerHeight-92&&r.height<=80&&!!n.closest('footer,[role=contentinfo],[class*=fixed],[class*=sticky]');}
 function snapshot(){
@@ -49,16 +49,17 @@ function idFromURL(url){
  }catch{return '';}
 }
 function identify(m,t){
- const snap=snapshot();if('/playlist/'+snap.playlist!==t.playlist)return null;
+ const live=snapshot();if('/playlist/'+live.playlist.replace(/\/$/,'')!==t.playlist.replace(/\/$/,'') )return null;
+ if(!t.snapshot||live.rows.length>=t.snapshot.rows.length)t.snapshot=live;const snap=t.snapshot;
  const id=idFromURL(m.source),arts=[...new Set((m.artwork||[]).map(idFromURL).filter(Boolean))];
  // The now-playing mini player can be outside main or not use a footer tag.
  // Require its image to be at the left of the bottom player and have a small size.
  const playerIDs=[...new Set([...document.querySelectorAll('img')].filter(img=>{
   const r=img.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(img).visibility!=='hidden'&&r.top>=innerHeight-90&&r.left<Math.min(200,innerWidth*.20)&&r.width<=90&&r.height<=90;
  }).map(coverID).filter(Boolean))];
- return resolveRecordingIdentity(snap,id,arts,playerIDs,m.duration,previousPlaylist===t.playlist?previous:'',t.observations);
+ return resolveRecordingIdentity(snap,id,arts,playerIDs,m.duration,previousPlaylist===t.playlist?previous:'',t.observations,m.title);
 }
-function enqueue(t,fn){t.queue=t.queue.then(fn).catch(e=>{t.error=e.message||String(e);});}
+function enqueue(t,fn){t.queue=t.queue.then(fn).catch(e=>{t.error=e.message||String(e);chrome.runtime.sendMessage({kind:'error',key:t.key,message:t.error}).catch(()=>{});});}
 async function request(m){const r=await chrome.runtime.sendMessage(m);if(!r?.ok)throw Error(r?.message||'録音処理失敗');return r;}
 function base64(bytes){const a=new Uint8Array(bytes);let s='';for(let i=0;i<a.length;i+=8192)s+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(s);}
 window.addEventListener('message',e=>{
@@ -66,11 +67,13 @@ window.addEventListener('message',e=>{
  const m=e.data;if(!m||m.sunoRecorder!==session)return;
  if(m.kind==='notice'){chrome.runtime.sendMessage({kind:'notice',message:m.message}).catch(()=>{});return;}
  if(m.kind==='start'){if(!enabled)return;
-  if(!/^\/playlist\/[0-9a-f-]+$/i.test(m.playlist)||!UUID.test(m.key))return;
+  if(!/^\/playlist\/[0-9a-f-]+\/?$/i.test(m.playlist)||!UUID.test(m.key))return;
   const t={key:m.key,playlist:m.playlist,queue:Promise.resolve(),observations:0,meta:null};
   tracks.set(m.key,t);enqueue(t,()=>request({kind:'begin',key:m.key}));return;
  }
  const t=tracks.get(m.key);if(!t)return;
+ if(m.kind==='audio'){enqueue(t,()=>request({kind:'audio',key:m.key}));return;}
+ if(m.kind==='ending'){chrome.runtime.sendMessage({kind:'ending',key:m.key,complete:m.complete}).catch(()=>{});return;}
  if(m.kind==='identify'){
   if(t.meta)return;t.observations++;
   try{const meta=identify(m,t);if(meta){t.meta=meta;previous=meta.id;previousPlaylist=t.playlist;emit({kind:'identified',token:session,key:m.key,position:meta.position,final:meta.total>0&&meta.position===meta.total});chrome.runtime.sendMessage({kind:'identified',key:m.key,meta}).catch(()=>{});}}catch{}
