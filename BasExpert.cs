@@ -271,7 +271,7 @@ internal static class ImageLighting {
                 for(int col=0;col<10;col++){
                     var samples=new List<Color>();for(int x=col*6;x<col*6+6;x++)for(int y=0;y<30;y++)samples.Add(image.GetPixel(x,y));
                     var color=Color.FromArgb((int)samples.Average(c=>c.R),(int)samples.Average(c=>c.G),(int)samples.Average(c=>c.B));
-                    var rgb=RGB(color);columns.Add(new[]{rgb[0],rgb[1],rgb[2],samples.Average(Bright)});
+                    var rgb=RGB(color);columns.Add(new[]{rgb[0],rgb[1],rgb[2],samples.Select(c=>Bright(c)).Average()});
                 }
                 string name=Path.GetFileName(path),k=name.ToUpperInvariant();
                 string scene="IMAGE", layout="abstract";
@@ -284,7 +284,7 @@ internal static class ImageLighting {
                 else if(k.Contains("TAISHO")||k.Contains("大正")){scene="RETRO_TAISHO";layout="architecture";}
                 else if(k.Contains("SHOWA")||k.Contains("昭和")){scene="RETRO_SHOWA";layout="architecture";}
                 else if(pixels.Count(c=>c.G>c.R*1.15&&c.G>c.B*1.12)>pixels.Count*.22){layout="garden";}
-                else if(pixels.Average(Bright)<.24){layout="night";}
+                else if(pixels.Select(c=>Bright(c)).Average()<.24){layout="night";}
                 else if(pixels.Count(c=>c.GetSaturation()<.20)>pixels.Count*.55){layout="architecture";}
                 return new ImageLightPreset{Id="IMG_"+Hash(name),Name=name,Scene=scene,Layout=layout,P=RGB(primary),S=RGB(secondary),A=RGB(accent),Columns=columns.ToArray()};
             }
