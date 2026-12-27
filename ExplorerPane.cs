@@ -375,10 +375,10 @@ internal sealed class ExplorerPane:UserControl {
     }
     void RememberView(){
         if(loading||current==""||!Visible)return;
-        var tab=LocationTab;var state=CaptureView();Dictionary<string,ViewState> folders;
+        var tab=LocationTab;var folder=current;var state=CaptureView();if(loading||current!=folder||tab!=LocationTab)return;Dictionary<string,ViewState> folders;
         if(!views.TryGetValue(tab,out folders))views[tab]=folders=new Dictionary<string,ViewState>(StringComparer.OrdinalIgnoreCase);
-        folders[current]=state;
-        tab.CurrentFolder=current;tab.SelectedPaths=state.Selected;tab.TopPath=state.Top??"";tab.TopIndex=state.Index;
+        folders[folder]=state;
+        tab.CurrentFolder=folder;tab.SelectedPaths=state.Selected;tab.TopPath=state.Top??"";tab.TopIndex=state.Index;
     }
     internal void SaveCurrentView(bool persist=true){
         persistTimer.Stop();if(!applyingTab&&!loading)LocationTab.RememberName(current!=""?current:Destination(),search.Text);RememberView();if(persist)save();
@@ -526,26 +526,44 @@ internal sealed class ExplorerPane:UserControl {
         foreach(Control c in tabs.Controls.Cast<Control>().ToArray())c.Dispose();tabs.Controls.Clear();
         for(int i=0;i<settings.ExplorerLocations.Count;i++){int n=i;var b=Make(settings.ExplorerLocations[i].Name,delegate{SwitchTab(n);});b.Dock=DockStyle.None;b.Width=76;b.Height=LauncherSkin.Height(54);b.Margin=new Padding(2);b.BackColor=i==selectedTab?Accent:PanelBg;tabs.Controls.Add(b);}
     }
-    async void LoadFolder(string path){
+    void LoadFolder(string path){
         if(!loading&&current!="")LocationTab.RememberName(current,search.Text);
         RememberView();
         persistTimer.Stop();
         int id=++request;
         if(String.IsNullOrWhiteSpace(path)){loading=false;loadingTab=null;current="";entries=new ExplorerEntry[0];Render(false);list.Enabled=true;address.Text="";search.Enabled=false;info.Text="タブ設定でロケーションを指定してください。";return;}
         loading=true;loadingTab=LocationTab;search.Enabled=false;list.Enabled=false;mapAppearance.Visible=false;address.Text=path;info.Text="読み込み中…";current="";
-        try{
-            string p=Path.GetFullPath(path.Trim().Trim('"'));
-            var result=await Task.Run(()=>ExplorerFiles.Read(p));
-            if(id!=request||IsDisposed)return;
-            current=p;paths[LocationTab]=p;address.Text=p;entries=result;loading=false;loadingTab=null;
-            var tab=LocationTab;string query=tab.NameFor(p,filter);
-            applyingTab=true;try{search.Text=query;tab.RememberName(p,query);}finally{applyingTab=false;}
-            search.Enabled=true;
-            var view=SavedView(p);Render(false);RestoreView(view);list.Enabled=true;
-            if(!Visible){if(view==null)LocationTab.CurrentFolder=p;}
-            else RememberView();
-            ScheduleSave();
-        }catch(Exception ex){if(id==request&&!IsDisposed){loading=false;loadingTab=null;current="";entries=new ExplorerEntry[0];Render(false);search.Enabled=true;list.Enabled=true;info.Text="開けません: "+ex.Message;}}
+        string p;
+        try{p=Path.GetFullPath(path.Trim().Trim('"'));}catch(Exception ex){FolderError(id,ex);return;}
+        // Only disk enumeration is background work. Always dispatch results to the
+        // owning Windows Forms thread (including hosts without a SynchronizationContext).
+        Control owner=(Control)FindForm()??this;
+        if(!owner.IsHandleCreated){try{ApplyFolder(id,p,ExplorerFiles.Read(p));}catch(Exception ex){FolderError(id,ex);}return;}
+        Task.Run(()=>ExplorerFiles.Read(p)).ContinueWith(t=>{
+            Exception error=t.IsFaulted?t.Exception.GetBaseException():t.IsCanceled?new OperationCanceledException():null;
+            try{
+                if(owner.IsDisposed||!owner.IsHandleCreated)return;
+                owner.BeginInvoke((Action)delegate{
+                    if(IsDisposed||Disposing||id!=request)return;
+                    try{if(error!=null)FolderError(id,error);else ApplyFolder(id,p,t.Result);}catch(Exception ex){FolderError(id,ex);}
+                });
+            }catch(InvalidOperationException){} // window closed before the result was posted
+        },TaskScheduler.Default);
+    }
+    void ApplyFolder(int id,string p,ExplorerEntry[] result){
+        if(id!=request||IsDisposed||Disposing)return;
+        current=p;paths[LocationTab]=p;address.Text=p;entries=result;loading=false;loadingTab=null;
+        var tab=LocationTab;string query=tab.NameFor(p,filter);
+        applyingTab=true;try{search.Text=query;tab.RememberName(p,query);}finally{applyingTab=false;}
+        search.Enabled=true;
+        var view=SavedView(p);Render(false);RestoreView(view);list.Enabled=true;
+        if(!Visible){if(view==null)LocationTab.CurrentFolder=p;}
+        else RememberView();
+        ScheduleSave();
+    }
+    void FolderError(int id,Exception ex){
+        if(id!=request||IsDisposed||Disposing)return;
+        loading=false;loadingTab=null;current="";entries=new ExplorerEntry[0];Render(false);search.Enabled=true;list.Enabled=true;info.Text="開けません: "+ex.Message;
     }
     void Navigate(string path){
         if(loading)return;
