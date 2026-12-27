@@ -22,7 +22,8 @@ async function poll(){
     if(!r.ok)throw Error(r.message);await chrome.storage.local.remove('active');
   }
   const probe=await native(account,'probe');
-  if(probe.ok&&probe.probe){
+  if(!probe.ok)throw Error(probe.message||'BMAX共有キュー接続失敗');
+  if(probe.probe){
     const {id,handle}=probe.probe;
     try{
       const tabs=(await chrome.tabs.query({url:'https://suno.com/create*'})).filter(t=>!t.discarded);
@@ -35,7 +36,7 @@ async function poll(){
     }catch(e){await native(account,'points',{id,status:'error',message:String(e.message||e)})}
   }
   const next=await native(account,'poll');if(!next.ok)throw Error(next.message);job=next.job;
-  if(!job){await chrome.action.setBadgeText({text:'OK'});return}
+  if(!job){await chrome.storage.local.remove('lastError');await chrome.action.setBadgeText({text:'OK'});return}
   await chrome.storage.local.set({active:{account,id:job.id}});await chrome.action.setBadgeText({text:'RUN'});
   const tabs=(await chrome.tabs.query({url:'https://suno.com/create*'})).filter(t=>!t.discarded);
   if(tabs.length!==1)throw Error('このプロファイルのSuno Createタブを1つにしてください');

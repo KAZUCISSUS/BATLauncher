@@ -21,7 +21,12 @@ internal static class SunoGenerate {
     static void Write(string path,object value){
         string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         File.WriteAllText(tmp,Json().Serialize(value),new UTF8Encoding(false));
-        if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+        try{
+            for(int i=0;;i++){
+                try{if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);break;}
+                catch(IOException){if(i>=4)throw;Thread.Sleep(50);}
+            }
+        }finally{if(File.Exists(tmp))try{File.Delete(tmp);}catch{}}
     }
     static Dictionary<string,object> Read(string path){return Json().Deserialize<Dictionary<string,object>>(File.ReadAllText(path,Encoding.UTF8));}
     static string Txt(Dictionary<string,object> d,string key){object v;return d.TryGetValue(key,out v)?Convert.ToString(v):"";}
@@ -31,14 +36,44 @@ internal static class SunoGenerate {
             using(var dst=File.Create(path))src.CopyTo(dst);
         }
     }
-    static void Install(){
+    static void InstallHome(){
+        Directory.CreateDirectory(Root);
+        Resource("runner.py",Path.Combine(Root,"runner.py"));
+    }
+    internal static string SharedQueue(string parent){
+        parent=(parent??"").Trim().Trim('"');
+        if(!parent.StartsWith(@"\\")||parent.Split(new[]{'\\'},StringSplitOptions.RemoveEmptyEntries).Length<2)throw new IOException("BeatSage BMAXの既存共有キュー（UNC）が未設定です。");
+        return Path.Combine(parent,"suno-generation");
+    }
+    static string ReadyQueue(string parent){
+        string queue=SharedQueue(parent);
+        if(!Directory.Exists(Path.GetDirectoryName(queue)))throw new IOException("BMAX共有キューにアクセスできません。既存のBeatSage接続を確認してください。");
+        Directory.CreateDirectory(queue);return queue;
+    }
+    static string AgentQueue(){
+        string path=Path.Combine(Path.GetDirectoryName(Root),"BMAX","config.json");
+        if(!File.Exists(path))throw new IOException("BMAXの既存config.jsonがありません。BMAX上で導入してください。");
+        return ReadyQueue(Txt(Read(path),"queue"));
+    }
+    internal static int SetupBmax(){
+        try{
+            AgentQueue();
+            if(Accounts.Any(a=>File.Exists(Path.Combine(Root,"queue",a,"request.json"))))throw new IOException("BMAXの旧ローカルキューに未解決ジョブがあります。重複生成防止のため確認が必要です。");
+            InstallAgent();
+            string ext=Path.Combine(Root,"extension");Clipboard.SetText(ext);
+            MessageBox.Show("BMAX共有キュー接続済み。Chromeの各プロファイルで以下を展開して読み込み、アカウント区分を選択してください。既存の拡張機能は同じフォルダから再読み込みしてください。\n\n"+ext+"\n\n拡張機能フォルダをコピー済み。Google認可はHOMEのみ。","Suno BMAX セットアップ");
+            return 0;
+        }catch(Exception ex){MessageBox.Show(ex.Message,"Suno BMAX セットアップ",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
+    }
+    static void InstallAgent(){
         Directory.CreateDirectory(Root);
         string ext=Path.Combine(Root,"extension");Directory.CreateDirectory(ext);
         foreach(string file in new[]{"manifest.json","worker.js","popup.html","popup.js","page.js"})Resource(file,Path.Combine(ext,file));
-        Resource("runner.py",Path.Combine(Root,"runner.py"));
+        string exe=Path.Combine(Root,"BMAXSunoHost.exe");
+        if(!String.Equals(Application.ExecutablePath,exe,StringComparison.OrdinalIgnoreCase))File.Copy(Application.ExecutablePath,exe,true);
         string manifest=Path.Combine(Root,"native-host.json");
-        Write(manifest,new{name=Host,description="BATLauncher Suno private queue",path=Application.ExecutablePath,type="stdio",allowed_origins=new[]{Origin}});
-        foreach(string key in new[]{@"Software\Google\Chrome\NativeMessagingHosts\",@"Software\Microsoft\Edge\NativeMessagingHosts\"}){
+        Write(manifest,new{name=Host,description="BATLauncher Suno private queue",path=exe,type="stdio",allowed_origins=new[]{Origin}});
+        foreach(string key in new[]{@"Software\Google\Chrome\NativeMessagingHosts\"}){
             using(var reg=Registry.CurrentUser.CreateSubKey(key+Host))reg.SetValue("",manifest,RegistryValueKind.String);
         }
     }
@@ -47,7 +82,7 @@ internal static class SunoGenerate {
         args.AddRange(new[]{"-X","utf8","-u",Path.Combine(Root,"runner.py"),mode,Root});if(request!=null)args.Add(request);
         return new ProcessStartInfo{FileName=python,Arguments=String.Join(" ",args.Select(AudioNormalizer.Quote)),UseShellExecute=false,CreateNoWindow=!console,RedirectStandardOutput=!console,RedirectStandardError=!console,StandardOutputEncoding=console?null:Encoding.UTF8,StandardErrorEncoding=console?null:Encoding.UTF8};
     }
-    internal static void Configure(IWin32Window owner){
+    internal static void Configure(IWin32Window owner,string bmaxQueue){
         using(var d=new Form{Text="Suno生成 初回設定",Width=610,Height=650,StartPosition=FormStartPosition.CenterParent,Font=new Font("Yu Gothic UI",10),AutoScroll=true}){
             var body=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(12)};d.Controls.Add(body);
             var prior=File.Exists(Config)?Read(Config):new Dictionary<string,object>();
@@ -57,15 +92,36 @@ internal static class SunoGenerate {
             var client=field("Google OAuth デスクトップ クライアント JSON（PC内）",Txt(prior,"clientFile"));
             var browse=new Button{Text="JSONを選択",AutoSize=true};browse.Click+=(s,e)=>{using(var f=new System.Windows.Forms.OpenFileDialog{Filter="JSON|*.json"})if(f.ShowDialog(d)==DialogResult.OK)client.Text=f.FileName;};body.Controls.Add(browse);
             var boxes=Accounts.ToDictionary(a=>a,a=>field(a+"：Suno @アカウント名",handles==null?"":Txt(handles,a)));
-            body.Controls.Add(new Label{Text="初回のみGoogleの認可が必要。各Chromeプロファイルに専用拡張を読み込み、アカウント区分を選択。認証設定はPC内に保存し、GitHubには含めません。生成開始前に該当するSuno Createタブを開く。",AutoSize=true,MaximumSize=new Size(530,0)});
-            Action save=()=>{Install();Write(Config,new{sheet=sheet.Text.Trim(),clientFile=client.Text.Trim(),handles=boxes.ToDictionary(k=>k.Key,k=>k.Value.Text.Trim())});};
-            var install=new Button{Text="保存・拡張機能のフォルダを開く",AutoSize=true};install.Click+=(s,e)=>{try{save();string ext=Path.Combine(Root,"extension");Clipboard.SetText(ext);Process.Start("explorer.exe",ext);MessageBox.Show(d,"Chrome の各プロファイルで展開して読み込むフォルダをコピーしました。");}catch(Exception ex){MessageBox.Show(d,ex.Message);}};body.Controls.Add(install);
-            var auth=new Button{Text="Google認可を開始（初回のみ）",AutoSize=true};auth.Click+=(s,e)=>{try{if(!File.Exists(client.Text)||String.IsNullOrWhiteSpace(sheet.Text))throw new IOException("スプレッドシートとOAuth JSONを指定してください。");save();Process.Start(Start("--authorize",null,true));}catch(Exception ex){MessageBox.Show(d,ex.Message);}};body.Controls.Add(auth);
+            body.Controls.Add(new Label{Text="HOME：Google認可。BMAX：専用Chrome拡張を各プロファイルに読み込み、区分を選択。既存BeatSage共有キューを使用します。認証情報はHOME内のみ。生成前にSuno Createタブを開く。",AutoSize=true,MaximumSize=new Size(530,0)});
+            Action save=()=>{InstallHome();Write(Config,new{sheet=sheet.Text.Trim(),clientFile=client.Text.Trim(),handles=boxes.ToDictionary(k=>k.Key,k=>k.Value.Text.Trim())});};
+            var install=new Button{Text="保存・BMAX導入ファイルを共有",AutoSize=true};install.Click+=(s,e)=>{try{
+                save();string queue=ReadyQueue(bmaxQueue);string setup=Path.Combine(queue,"SunoBMAXSetup.exe");
+                File.Copy(Application.ExecutablePath,setup,true);Clipboard.SetText(setup);
+                MessageBox.Show(d,"BMAX上で次のファイルを実行してください（パスをコピー済み）。\n\n"+setup+"\n\nGoogle認可はHOMEだけで行います。");
+            }catch(Exception ex){MessageBox.Show(d,ex.Message);}};body.Controls.Add(install);
+            var auth=new Button{Text="Google認可を開始",AutoSize=true};body.Controls.Add(auth);
+            var authStatus=new Label{Text=File.Exists(Path.Combine(Root,"token.json"))?"トークン保存済み（接続は未確認）":"未認可",AutoSize=true,MaximumSize=new Size(530,0)};body.Controls.Add(authStatus);
+            d.FormClosing+=(s,e)=>{if(!auth.Enabled){e.Cancel=true;authStatus.Text="Google認可処理中。ブラウザで認可またはキャンセルしてください。";}};
+            auth.Click+=async(s,e)=>{
+                try{
+                    if(!File.Exists(client.Text.Trim())||String.IsNullOrWhiteSpace(sheet.Text))throw new IOException("スプレッドシートとOAuth JSONを指定してください。");
+                    save();auth.Enabled=false;install.Enabled=false;authStatus.Text="Google認可中… ブラウザで操作してください。";
+                    using(var proc=Process.Start(Start("--authorize"))){
+                        var output=proc.StandardOutput.ReadToEndAsync();var errors=proc.StandardError.ReadToEndAsync();
+                        await System.Threading.Tasks.Task.Run(()=>proc.WaitForExit());
+                        string details=(await output).Trim();string err=(await errors).Trim();
+                        if(d.IsDisposed)return;
+                        if(proc.ExitCode!=0||!File.Exists(Path.Combine(Root,"token.json")))throw new IOException(String.IsNullOrWhiteSpace(details)?(String.IsNullOrWhiteSpace(err)?"トークン保存を確認できません。":err):details);
+                        authStatus.Text=details;MessageBox.Show(d,details,"Google Sheets 認可");
+                    }
+                }catch(Exception ex){if(!d.IsDisposed){authStatus.Text=ex.Message;MessageBox.Show(d,ex.Message,"Google認可エラー",MessageBoxButtons.OK,MessageBoxIcon.Error);}}
+                finally{if(!d.IsDisposed){auth.Enabled=true;install.Enabled=true;}}
+            };
             var close=new Button{Text="保存して閉じる",AutoSize=true};close.Click+=(s,e)=>{try{save();d.DialogResult=DialogResult.OK;}catch(Exception ex){MessageBox.Show(d,ex.Message);}};body.Controls.Add(close);
             d.ShowDialog(owner);
         }
     }
-    internal static Preset Choose(IWin32Window owner,Preset preset){
+    internal static Preset Choose(IWin32Window owner,Preset preset,string bmaxQueue){
         if(!File.Exists(Config)){MessageBox.Show(owner,"先に「設定」からChrome拡張の導入・アカウント登録をしてください。");return null;}
         using(var d=new Form{Text="Suno 楽曲生成（試験運用）",Width=550,Height=690,StartPosition=FormStartPosition.CenterParent,Font=new Font("Yu Gothic UI",10)}){
             var body=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(12)};d.Controls.Add(body);
@@ -73,11 +129,11 @@ internal static class SunoGenerate {
             body.Controls.Add(points);
             var pointDetails=new Label{Text="確認のみ・曲生成なし",AutoSize=true,MaximumSize=new Size(460,0)};body.Controls.Add(pointDetails);
             using(var timer=new System.Windows.Forms.Timer{Interval=1000}){
-            string probeId="";DateTime deadline=DateTime.MinValue;
+            string probeId="",queue="";DateTime deadline=DateTime.MinValue;
             var expected=new HashSet<string>();
             Func<string,string> resultText=a=>{
                 if(!expected.Contains(a))return "未設定";
-                string path=Path.Combine(Root,"queue",a,"points-result.json");
+                string path=Path.Combine(queue,a,"points-result.json");
                 try{
                     if(File.Exists(path)){var r=Read(path);if(Txt(r,"id")==probeId){
                         if(Txt(r,"status")=="ok")return Txt(r,"credits")+" pt";
@@ -93,18 +149,18 @@ internal static class SunoGenerate {
                 if(!waiting){
                     timer.Stop();var errors=new List<string>();
                     foreach(string a in Accounts.Where(x=>values[x]=="確認不可")){
-                        try{var r=Read(Path.Combine(Root,"queue",a,"points-result.json"));if(Txt(r,"id")==probeId)errors.Add(a+"："+Txt(r,"message"));}catch{}
+                        try{var r=Read(Path.Combine(queue,a,"points-result.json"));if(Txt(r,"id")==probeId)errors.Add(a+"："+Txt(r,"message"));}catch{}
                     }
-                    pointDetails.Text=errors.Count==0?"確認のみ・曲生成なし / 未接続はChrome拡張を確認":String.Join(" / ",errors);
+                    pointDetails.Text=errors.Count==0?"確認のみ・曲生成なし / 未接続はBMAX共有キュー・Chrome拡張を確認":String.Join(" / ",errors);
                 }
             };
             points.Click+=(s,e)=>{
                 try{
                     var config=Read(Config);object v;var handles=config.TryGetValue("handles",out v)?v as Dictionary<string,object>:null;
-                    expected.Clear();probeId=Guid.NewGuid().ToString("N");deadline=DateTime.UtcNow.AddSeconds(65);
+                    queue=ReadyQueue(bmaxQueue);expected.Clear();probeId=Guid.NewGuid().ToString("N");deadline=DateTime.UtcNow.AddSeconds(65);
                     foreach(string a in Accounts){
                         if(handles==null||String.IsNullOrWhiteSpace(Txt(handles,a)))continue;
-                        string dir=Path.Combine(Root,"queue",a);Directory.CreateDirectory(dir);Write(Path.Combine(dir,"points-request.json"),new{id=probeId});expected.Add(a);
+                        string dir=Path.Combine(queue,a);Directory.CreateDirectory(dir);Write(Path.Combine(dir,"points-request.json"),new{id=probeId,handle=Txt(handles,a).Trim().TrimStart('@')});expected.Add(a);
                     }
                     display();if(expected.Count>0){pointDetails.Text="各Chromeプロファイルに確認を要求中（最大65秒）";timer.Start();}
                 }catch(Exception ex){points.Enabled=true;timer.Stop();pointDetails.Text=ex.Message;}
@@ -126,6 +182,7 @@ internal static class SunoGenerate {
             var start=new Button{Text="生成開始（試験運用）",Width=250,Height=40};body.Controls.Add(start);
             Preset result=null;start.Click+=(s,e)=>{
                 if(!File.Exists(Path.Combine(Root,"token.json"))){MessageBox.Show(d,"先に設定からGoogle認可を済ませてください。残ポイント確認だけなら不要です。");return;}
+                try{ReadyQueue(bmaxQueue);}catch(Exception ex){MessageBox.Show(d,ex.Message);return;}
                 var accounts=Accounts.Where(a=>boxes[a].Checked).ToArray();
                 if(accounts.Length==0||accounts.Any(a=>!Regex.IsMatch(serials[a].Text,@"^[0-9]{4}$"))){MessageBox.Show(d,"アカウントと4桁連番を指定してください。");return;}
                 int requested=count.SelectedIndex==1?1:5;
@@ -137,12 +194,14 @@ internal static class SunoGenerate {
             }
         }
     }
-    internal static int Run(Preset p,Action<string> log,Func<bool> stop,Action<int,int> progress){
+    internal static int Run(Preset p,string bmaxQueue,Action<string> log,Func<bool> stop,Action<int,int> progress){
         if(!File.Exists(Config))throw new IOException("Suno生成の初回設定が必要です。");
+        string queue=ReadyQueue(bmaxQueue);
+        if(Accounts.Any(a=>File.Exists(Path.Combine(Root,"queue",a,"request.json"))))throw new IOException("旧ローカルキューに未解決ジョブがあります。重複生成防止のため確認が必要です。");
         Resource("runner.py",Path.Combine(Root,"runner.py"));
         string folder=Path.Combine(Root,"run-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
         string request=Path.Combine(folder,"request.json"),marker=Path.Combine(folder,"stop");
-        Write(request,new{accounts=p.SunoAccounts.Split(','),category=p.SunoCategory,count=p.SunoCount,serials=Json().Deserialize<Dictionary<string,string>>(p.SunoSerials),@event=p.SunoEvent,stop=marker});
+        Write(request,new{accounts=p.SunoAccounts.Split(','),category=p.SunoCategory,count=p.SunoCount,serials=Json().Deserialize<Dictionary<string,string>>(p.SunoSerials),@event=p.SunoEvent,stop=marker,queue=queue});
         using(var process=new Process{StartInfo=Start("--run",request)}){
             process.OutputDataReceived+=(s,e)=>{if(e.Data==null)return;var m=Regex.Match(e.Data,@"^\[S_PROGRESS\] (\d+) (\d+)$");if(m.Success)progress(Int32.Parse(m.Groups[1].Value),Int32.Parse(m.Groups[2].Value));else log(e.Data);};
             process.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)log("[ERROR] "+e.Data);};
@@ -151,10 +210,11 @@ internal static class SunoGenerate {
             process.WaitForExit();return process.ExitCode;
         }
     }
-    static object Dispatch(Dictionary<string,object> msg){
+    static object Dispatch(Dictionary<string,object> msg){return DispatchAt(AgentQueue(),msg);}
+    internal static object DispatchAt(string queue,Dictionary<string,object> msg){
         string account=Txt(msg,"account"),op=Txt(msg,"op");
         if(!Accounts.Contains(account))throw new IOException("invalid account");
-        string dir=Path.Combine(Root,"queue",account);Directory.CreateDirectory(dir);
+        string dir=Path.Combine(queue,account);Directory.CreateDirectory(dir);
         using(var gate=new Mutex(false,"Local\\BATLauncher.Suno."+Array.IndexOf(Accounts,account))){
             bool acquired=false;
             try{
@@ -164,12 +224,11 @@ internal static class SunoGenerate {
                 // Point probes are independent of generation requests; never enqueue or click Create.
                 string pointRequest=Path.Combine(dir,"points-request.json"),pointResult=Path.Combine(dir,"points-result.json");
                 if(op=="probe"){
-                    if(!File.Exists(pointRequest)||!File.Exists(Config))return new{ok=true,probe=(object)null};
-                    string id=Txt(Read(pointRequest),"id");
+                    if(!File.Exists(pointRequest))return new{ok=true,probe=(object)null};
+                    var probe=Read(pointRequest);string id=Txt(probe,"id");
                     if(File.Exists(pointResult)&&Txt(Read(pointResult),"id")==id)return new{ok=true,probe=(object)null};
-                    var config=Read(Config);object value;var handles=config.TryGetValue("handles",out value)?value as Dictionary<string,object>:null;
-                    string handle=handles==null?"":Txt(handles,account).TrimStart('@');
-                    if(String.IsNullOrWhiteSpace(handle))return new{ok=true,probe=(object)null};
+                    string handle=Txt(probe,"handle");
+                    if(!Regex.IsMatch(handle,@"^[\w.-]{1,80}$"))return new{ok=true,probe=(object)null};
                     return new{ok=true,probe=new{id=id,handle=handle}};
                 }
                 if(op=="points"){

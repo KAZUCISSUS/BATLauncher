@@ -1,5 +1,5 @@
 """Local Suno generation scheduler. Google Sheets REST only; never calls Suno API."""
-import base64, concurrent.futures, datetime, hashlib, http.server, json, os, re, secrets, sys, threading, time, urllib.parse, urllib.request, webbrowser
+import base64, concurrent.futures, datetime, hashlib, html, http.server, json, os, re, secrets, sys, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser
 from pathlib import Path
 SCOPES="https://www.googleapis.com/auth/spreadsheets"
 ACCOUNTS=("春","夏","秋","冬","補")
@@ -21,34 +21,70 @@ def req(url,data=None,token=None,form=False):
     # HTTPS fixed Google endpoints only; no downloaded music or Suno endpoint.
     try:
         with urllib.request.urlopen(urllib.request.Request(url,data,headers),timeout=45) as r: return json.load(r)
+    except urllib.error.HTTPError as exc:
+        # Never expose authorization codes, access/refresh tokens or response bodies.
+        try:
+            value=json.loads(exc.read(16384)).get("error")
+            status=value.get("status","") if isinstance(value,dict) else value
+            status=status if isinstance(status,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",status) else ""
+        except Exception: status=""
+        raise Failure(f"Google HTTP {exc.code}"+(" / "+status if status else "")) from None
     except Exception as exc:
-        raise Failure("Google Sheets 通信失敗: "+str(exc)) from None
+        raise Failure("Google 通信失敗: "+type(exc).__name__) from None
 def client(root):
     c=read(Path(read(root/"config.json")["clientFile"])).get("installed")
     if not c or not c.get("client_id") or not c.get("client_secret"):raise Failure("デスクトップ OAuth クライアント JSON が必要")
     return c
+def complete_authorization(root,c,code,verifier,redirect):
+    try:
+        token=req("https://oauth2.googleapis.com/token",{"client_id":c["client_id"],"client_secret":c["client_secret"],"code":code,"code_verifier":verifier,"redirect_uri":redirect,"grant_type":"authorization_code"},form=True)
+    except Failure as exc:
+        raise Failure("更新トークン取得失敗: "+str(exc)) from None
+    refresh=token.get("refresh_token")
+    if not isinstance(refresh,str) or not refresh:raise Failure("更新トークンが取得できません")
+    try:
+        write(root/"token.json",{"refresh_token":refresh})
+        if read(root/"token.json").get("refresh_token")!=refresh:raise OSError("readback mismatch")
+    except Exception as exc:
+        raise Failure("token.json 保存・読み戻し失敗: "+type(exc).__name__) from None
+    # Read only, and report distinguishable errors after successful token persistence.
+    try:
+        Sheet(root).get("'生成管理'!A1:A1")
+    except Exception as exc:
+        raise Failure("トークン保存成功 / 管理シート読み取り失敗: "+str(exc)) from None
 def authorize(root):
     c=client(root);verifier=secrets.token_urlsafe(64);state=secrets.token_urlsafe(32);result={}
     challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             q=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            if q.get("state",[""])[0]!=state or not q.get("code"):
+            if q.get("state",[""])[0]!=state:
                 self.send_error(400);return
-            result["code"]=q["code"][0];self.send_response(200);self.end_headers()
-            self.wfile.write(b"Authorization complete. You can close this tab.")
+            if q.get("code"):
+                try:
+                    complete_authorization(root,c,q["code"][0],verifier,redirect)
+                    result["ok"]=True
+                    title="Google Sheets 認可完了"
+                    message="トークン保存と管理シートの読み取りを確認しました。このタブを閉じてください。"
+                except Exception as exc:
+                    result["error"]=str(exc);title="Google認可エラー";message=str(exc)
+            else:
+                result["error"]="Google認可が拒否または中止されました";title="Google認可エラー";message=result["error"]
+            body=("<!doctype html><html lang='ja'><meta charset='utf-8'><title>"+html.escape(title)+"</title><h1>"+html.escape(title)+"</h1><p>"+html.escape(message)+"</p></html>").encode("utf-8")
+            self.send_response(200 if result.get("ok") else 400)
+            self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Cache-Control","no-store");self.end_headers()
+            try:self.wfile.write(body)
+            except OSError:pass
         def log_message(self,*args):pass
     with http.server.HTTPServer(("127.0.0.1",0),Handler) as server:
         redirect="http://127.0.0.1:"+str(server.server_port);server.timeout=1
         query={"client_id":c["client_id"],"redirect_uri":redirect,"response_type":"code","scope":SCOPES,"access_type":"offline","prompt":"consent","state":state,"code_challenge":challenge,"code_challenge_method":"S256"}
-        webbrowser.open("https://accounts.google.com/o/oauth2/v2/auth?"+urllib.parse.urlencode(query))
+        if not webbrowser.open("https://accounts.google.com/o/oauth2/v2/auth?"+urllib.parse.urlencode(query)):raise Failure("Google認可ブラウザを開けません")
         deadline=time.monotonic()+180
         while not result and time.monotonic()<deadline:server.handle_request()
     if not result:raise Failure("Google認可がタイムアウト")
-    token=req("https://oauth2.googleapis.com/token",{"client_id":c["client_id"],"client_secret":c["client_secret"],"code":result["code"],"code_verifier":verifier,"redirect_uri":redirect,"grant_type":"authorization_code"},form=True)
-    if not token.get("refresh_token"):raise Failure("更新トークンが取得できません")
-    write(root/"token.json",{"refresh_token":token["refresh_token"]})
-    print("Google Sheets 認可完了",flush=True)
+    if not result.get("ok"):raise Failure(result["error"])
+    print("Google Sheets 認可完了：トークン保存・管理シート読み取り成功",flush=True)
 class Sheet:
     def __init__(self,root):
         c=client(root);config=read(root/"config.json");value=config["sheet"].strip()
@@ -124,11 +160,13 @@ def plan(settings,plans,styles,stock,config):
     if len({items[0]["handle"].casefold() for items in out.values()})!=len(out):raise Failure("同一Sunoアカウント重複")
     return out
 def run(root,manifest):
-    settings=read(manifest);sheet=Sheet(root);config=read(root/"config.json")
+    settings=read(manifest);queue=Path(settings["queue"])
+    if not queue.is_dir():raise Failure("Suno BMAX共有キューにアクセスできません")
+    sheet=Sheet(root);config=read(root/"config.json")
     # Always retrieve current spreadsheet values; no browser or local stale export.
     if not sheet.get("'歌詞ルール'!A1:E30"):raise Failure("歌詞ルールを確認できません")
     jobs=plan(settings,sheet.get("'生成管理'!A1:Z1000"),sheet.get("'スタイル管理'!A1:Z1000"),sheet.get("'歌詞ストック'!A1:K1000"),config)
-    queue=root/"queue";queue.mkdir(exist_ok=True);stop=Path(settings["stop"]);total=sum(map(len,jobs.values()));done=0;lock=threading.Lock();failed=threading.Event()
+    stop=Path(settings["stop"]);total=sum(map(len,jobs.values()));done=0;lock=threading.Lock();failed=threading.Event()
     for account in jobs:
         if (queue/account/"request.json").exists():raise Failure(account+"：未解決の前回ジョブがあります。曲ID・歌詞状態を確認してください")
         heartbeat=queue/account/"heartbeat.json"
