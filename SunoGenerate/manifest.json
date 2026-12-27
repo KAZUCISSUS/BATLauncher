@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "BAT Launcher Suno 生成",
+  "version": "0.1.1",
+  "description": "Launcherの許可した生成ジョブをSunoの通常画面で処理",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu0Zmp/4LB8aRsrpSbmLLLjaMkkksbP1R57P1SHbsO/GqDed33F1sSSxTxx8ptjmRlT7U47Y1sebqO7L8p3bTlNVIOXM3NkMwVTwCJJJXehRSXpLyKvXkTm7UoH0acMrnexfFc+E8ql00baYKGxWfDm1sdg1+GuN1MuE3qpH4mhVvfOsiqJ9QgnyHHPIimU6Na9RKTuks7Fwe1L2JKqE9lN6RObIt6rd1kVkcQfd8vEykGQkKhn0x6o3GnTnrk+7PiyNDuRqWHEWtTFxwYDN4g/c9BMcUD/SO21n/yLcFPJXrlQwKCKuOwl5Ci8L5K473G0HuTGjCTjIi9LsAPZ1DhwIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "alarms",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://suno.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

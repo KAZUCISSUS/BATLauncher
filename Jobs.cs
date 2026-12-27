@@ -66,6 +66,7 @@ internal static class PresetTargets {
     internal static bool Matches(Preset p,string f){
         // The existing project BAT accepts PNG/JPEG as theme-registration
         // inputs. Do not change other presets or their saved extensions.
+        if(p.GenerateSuno)return true;
         if(p.Bmax)return BmaxClient.IsSource(f);
         if(p.ArtworkKind!=0)return IsProjectImage(f)||(!Directory.Exists(f)&&Path.GetExtension(f).Equals(".mp3",StringComparison.OrdinalIgnoreCase));
         if(IsAviProject(p)&&IsProjectImage(f))return false;
@@ -81,6 +82,7 @@ internal static class PresetTargets {
 }
 internal static class JobScheduling {
     internal static string ConflictReason(LauncherJob a,LauncherJob b){
+        if(a.Preset.GenerateSuno&&b.Preset.GenerateSuno)return "Suno共有管理シート・キュー";
         if(a.Preset.Bmax&&b.Preset.Bmax){
             // The agent already serializes songs globally. Serialize only the
             // publication of queue jobs so a later job cannot overtake a copy.
@@ -229,7 +231,7 @@ internal sealed class LauncherJob {
     internal volatile string QueueFolder;
     internal ConsolePanel Console;
     internal System.Diagnostics.Process Process;
-    internal bool CanSafeStop {get{return !Stop&&(Waiting||Running&&(Preset.PerFile||Preset.Bmax||Preset.NormalizeAudio||Preset.ConvertM4a||Preset.ConvertWav||Preset.NativeInitial||Preset.NativeExpert));}}
+    internal bool CanSafeStop {get{return !Stop&&(Waiting||Running&&(Preset.PerFile||Preset.Bmax||Preset.NormalizeAudio||Preset.ConvertM4a||Preset.ConvertWav||Preset.NativeInitial||Preset.NativeExpert||Preset.GenerateSuno));}}
     internal bool CanForceStop {get{try{return !Stop&&Running&&Process!=null&&!Process.HasExited;}catch{return false;}}}
     internal bool CanStop {get{return CanSafeStop||CanForceStop;}}
     public override string ToString(){return "#"+Id+"  "+Preset.Name+"  |  "+Status;}
@@ -551,7 +553,7 @@ internal sealed class LocalBatLease:IDisposable {
     readonly bool created;
     LocalBatLease(string path,byte[] payload,bool created){this.path=path;this.payload=payload;this.created=created;}
     internal static bool Supported(Preset p){
-        return !p.Bmax&&!p.NativeInitial&&!p.NormalizeAudio&&!p.ConvertWav&&!p.ConvertM4a&&!p.Cinema&&p.ArtworkKind==0;
+        return !p.GenerateSuno&&!p.Bmax&&!p.NativeInitial&&!p.NormalizeAudio&&!p.ConvertWav&&!p.ConvertM4a&&!p.Cinema&&p.ArtworkKind==0;
     }
     internal static bool HasCopy(Preset p){return !String.IsNullOrEmpty(p.BatPayload)&&String.Equals(p.Bat,p.BatPayloadPath,StringComparison.OrdinalIgnoreCase);}
     internal static bool Available(Preset p){return File.Exists(p.Bat)||HasCopy(p);}

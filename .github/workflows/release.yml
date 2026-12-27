@@ -111,17 +111,17 @@ jobs:
             $wpfRefs += "/reference:$p"
           }
           New-Item -ItemType Directory -Force dist | Out-Null
-          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BATLauncher.exe BATLauncher.cs RemoteControl.cs LauncherSkin.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs VrKeyboard.cs MapAppearance.cs BasInitial.cs BasExpert.cs "/resource:BasInitial.ps1,BasInitial.ps1" "/resource:BasExpertHost.ps1,BasExpertHost.ps1" "/resource:CinemaProject.py,CinemaProject.py" "/resource:WavMp3.py,WavMp3.py"
+          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BATLauncher.exe BATLauncher.cs RemoteControl.cs LauncherSkin.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs VrKeyboard.cs MapAppearance.cs BasInitial.cs BasExpert.cs SunoGenerate.cs "/resource:BasInitial.ps1,BasInitial.ps1" "/resource:BasExpertHost.ps1,BasExpertHost.ps1" "/resource:CinemaProject.py,CinemaProject.py" "/resource:WavMp3.py,WavMp3.py" /resource:SunoGenerate/runner.py,SunoGenerate.runner.py /resource:SunoGenerate/manifest.json,SunoGenerate.manifest.json /resource:SunoGenerate/worker.js,SunoGenerate.worker.js /resource:SunoGenerate/page.js,SunoGenerate.page.js /resource:SunoGenerate/popup.html,SunoGenerate.popup.html /resource:SunoGenerate/popup.js,SunoGenerate.popup.js
           if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed' }
           & $csc /nologo /target:exe /codepage:65001 /reference:System.dll /reference:System.Windows.Forms.dll /out:dist/OnlineUpdateTests.exe OnlineUpdate.cs OnlineUpdateTests.cs
           if ($LASTEXITCODE -ne 0) { throw 'C# test compilation failed' }
           & dist/OnlineUpdateTests.exe
           if ($LASTEXITCODE -ne 0) { throw 'Update manifest test failed' }
-          & $csc /nologo /target:exe /main:BmaxQueueTests /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BmaxQueueTests.exe BATLauncher.cs RemoteControl.cs LauncherSkin.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs VrKeyboard.cs MapAppearance.cs BasInitial.cs BasExpert.cs "/resource:BasInitial.ps1,BasInitial.ps1" "/resource:BasExpertHost.ps1,BasExpertHost.ps1" "/resource:CinemaProject.py,CinemaProject.py" "/resource:WavMp3.py,WavMp3.py" BmaxQueueTests.cs
+          & $csc /nologo /target:exe /main:BmaxQueueTests /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BmaxQueueTests.exe BATLauncher.cs RemoteControl.cs LauncherSkin.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs VrKeyboard.cs MapAppearance.cs BasInitial.cs BasExpert.cs SunoGenerate.cs "/resource:BasInitial.ps1,BasInitial.ps1" "/resource:BasExpertHost.ps1,BasExpertHost.ps1" "/resource:CinemaProject.py,CinemaProject.py" "/resource:WavMp3.py,WavMp3.py" /resource:SunoGenerate/runner.py,SunoGenerate.runner.py /resource:SunoGenerate/manifest.json,SunoGenerate.manifest.json /resource:SunoGenerate/worker.js,SunoGenerate.worker.js /resource:SunoGenerate/page.js,SunoGenerate.page.js /resource:SunoGenerate/popup.html,SunoGenerate.popup.html /resource:SunoGenerate/popup.js,SunoGenerate.popup.js BmaxQueueTests.cs
           if ($LASTEXITCODE -ne 0) { throw 'BMAX queue test compilation failed' }
           & dist/BmaxQueueTests.exe
           if ($LASTEXITCODE -ne 0) { throw 'BMAX queue test failed' }
-          python -m unittest test_cinema_project test_wav_mp3
+          python -m unittest test_cinema_project test_wav_mp3 test_suno_generate
           if ($LASTEXITCODE -ne 0) { throw 'Cinema project test failed' }
           python -m pip install playwright
           if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
@@ -137,11 +137,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'BMAX Edge Setup compile failed' }
           python BMAX/test_edge_native_exe.py dist/BMAXEdgeSetup.exe
           if ($LASTEXITCODE -ne 0) { throw 'Native messaging executable test failed' }
-          foreach ($script in Get-ChildItem SunoRecorder/*.js) {
+          foreach ($script in Get-ChildItem SunoRecorder/*.js, SunoGenerate/*.js) {
             node --check $script.FullName
             if ($LASTEXITCODE -ne 0) { throw 'Suno recorder syntax check failed' }
           }
           Compress-Archive -Path SunoRecorder -DestinationPath dist/SunoRecorder.zip
+          node SunoGenerate/test_points.js
+          if ($LASTEXITCODE -ne 0) { throw 'Suno read-only points test failed' }
           node --check BMAX/edge/worker.js
           if ($LASTEXITCODE -ne 0) { throw 'Extension syntax check failed' }
           $files = @('agent.py','update_agent.py','Setup.bat','Probe.bat','StartAgent.bat','InstallStartup.bat','RemoveStartup.bat','UpdateAgent.bat','README.txt','version.txt','test_agent.py','test_checkbox.py','test_browser_fixture.py','test_update_agent.py')
