@@ -1,0 +1,81 @@
+name: Suno generation beta tests
+on:
+  push:
+    branches: [suno-generation-beta]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content BMAX/version.txt -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
+          if ((Get-Content OnlineUpdate.cs -Raw) -notmatch ('CurrentVersion = "' + [regex]::Escape($version) + '"')) { throw 'Version mismatch' }
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (!(Test-Path $csc)) { throw 'C# compiler not found' }
+          $wpfRefs = @()
+          foreach ($assembly in @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll','WindowsFormsIntegration.dll','System.Xaml.dll')) {
+            $p = Join-Path (Split-Path $csc) $assembly
+            if (!(Test-Path $p)) { $p = Join-Path (Join-Path (Split-Path $csc) 'WPF') $assembly }
+            if (!(Test-Path $p)) { throw "Missing framework assembly $assembly" }
+            $wpfRefs += "/reference:$p"
+          }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BATLauncher.exe BATLauncher.cs RemoteControl.cs LauncherSkin.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs VrKeyboard.cs MapAppearance.cs BasInitial.cs BasExpert.cs SunoGenerate.cs "/resource:BasInitial.ps1,BasInitial.ps1" "/resource:BasExpertHost.ps1,BasExpertHost.ps1" "/resource:CinemaProject.py,CinemaProject.py" "/resource:WavMp3.py,WavMp3.py" /resource:SunoGenerate/runner.py,SunoGenerate.runner.py /resource:SunoGenerate/manifest.json,SunoGenerate.manifest.json /resource:SunoGenerate/worker.js,SunoGenerate.worker.js /resource:SunoGenerate/page.js,SunoGenerate.page.js /resource:SunoGenerate/popup.html,SunoGenerate.popup.html /resource:SunoGenerate/popup.js,SunoGenerate.popup.js
+          if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed' }
+          & $csc /nologo /target:exe /codepage:65001 /reference:System.dll /reference:System.Windows.Forms.dll /out:dist/OnlineUpdateTests.exe OnlineUpdate.cs OnlineUpdateTests.cs
+          if ($LASTEXITCODE -ne 0) { throw 'C# test compilation failed' }
+          & dist/OnlineUpdateTests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Update manifest test failed' }
+          & $csc /nologo /target:exe /main:BmaxQueueTests /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll @wpfRefs /out:dist/BmaxQueueTests.exe BATLauncher.cs RemoteControl.cs LauncherSkin.cs ConsolePanel.cs Jobs.cs OnlineUpdate.cs ExplorerPane.cs ExplorerPreview.cs Mp3MapStatus.cs AudioNormalize.cs CinemaProject.cs VrKeyboard.cs MapAppearance.cs BasInitial.cs BasExpert.cs SunoGenerate.cs "/resource:BasInitial.ps1,BasInitial.ps1" "/resource:BasExpertHost.ps1,BasExpertHost.ps1" "/resource:CinemaProject.py,CinemaProject.py" "/resource:WavMp3.py,WavMp3.py" /resource:SunoGenerate/runner.py,SunoGenerate.runner.py /resource:SunoGenerate/manifest.json,SunoGenerate.manifest.json /resource:SunoGenerate/worker.js,SunoGenerate.worker.js /resource:SunoGenerate/page.js,SunoGenerate.page.js /resource:SunoGenerate/popup.html,SunoGenerate.popup.html /resource:SunoGenerate/popup.js,SunoGenerate.popup.js BmaxQueueTests.cs
+          if ($LASTEXITCODE -ne 0) { throw 'BMAX queue test compilation failed' }
+          & dist/BmaxQueueTests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'BMAX queue test failed' }
+          python -m unittest test_cinema_project test_wav_mp3 test_suno_generate
+          if ($LASTEXITCODE -ne 0) { throw 'Cinema project test failed' }
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
+          python -m unittest discover -s BMAX -p 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { throw 'Python tests failed' }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed' }
+          python BMAX/test_browser_fixture.py
+          if ($LASTEXITCODE -ne 0) { throw 'Browser fixture failed' }
+          python BMAX/test_edge_browser.py
+          if ($LASTEXITCODE -ne 0) { throw 'Edge extension browser test failed' }
+          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /out:dist/BMAXEdgeSetup.exe (Join-Path $PWD "BMAX\BMAXEdgeSetup.cs") "/resource:BMAX\agent.py,agent.py" "/resource:BMAX\edge_host.py,edge_host.py" "/resource:BMAX\version.txt,version.txt" "/resource:BMAX\edge\manifest.json,manifest.json" "/resource:BMAX\edge\worker.js,worker.js"
+          if ($LASTEXITCODE -ne 0) { throw 'BMAX Edge Setup compile failed' }
+          python BMAX/test_edge_native_exe.py dist/BMAXEdgeSetup.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native messaging executable test failed' }
+          foreach ($script in Get-ChildItem SunoGenerate/*.js, SunoRecorder/*.js) {
+            node --check $script.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Suno recorder syntax check failed' }
+          }
+          Compress-Archive -Path SunoRecorder -DestinationPath dist/SunoRecorder.zip
+          node --check BMAX/edge/worker.js
+          if ($LASTEXITCODE -ne 0) { throw 'Extension syntax check failed' }
+          $files = @('agent.py','update_agent.py','Setup.bat','Probe.bat','StartAgent.bat','InstallStartup.bat','RemoveStartup.bat','UpdateAgent.bat','README.txt','version.txt','test_agent.py','test_checkbox.py','test_browser_fixture.py','test_update_agent.py')
+          Compress-Archive -Path ($files | ForEach-Object { "BMAX/$_" }) -DestinationPath dist/BMAX.zip
+          $launcher = (Get-FileHash dist/BATLauncher.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $agent = (Get-FileHash dist/BMAX.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("version=$version","launcher=$launcher","agent=$agent") | Set-Content dist/update-manifest.txt -Encoding ascii
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: batlauncher-windows
+          path: |
+            dist/BATLauncher.exe
+            dist/BMAX.zip
+            dist/BMAXEdgeSetup.exe
+            dist/SunoRecorder.zip
+            dist/update-manifest.txt
+          if-no-files-found: error

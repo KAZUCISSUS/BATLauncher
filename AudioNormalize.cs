@@ -197,7 +197,7 @@ internal static class WavMp3Converter {
     internal static bool IsPreset(Preset p){
         if(p==null)return false;
         if(p.ConvertWav)return true;
-        if(p.Cinema||p.ArtworkKind!=0||p.Bmax||p.NormalizeAudio||p.ConvertM4a||p.NativeInitial||p.NativeExpert)return false;
+        if(p.GenerateSuno||p.Cinema||p.ArtworkKind!=0||p.Bmax||p.NormalizeAudio||p.ConvertM4a||p.NativeInitial||p.NativeExpert)return false;
         string name=(p.Name??"").Normalize(NormalizationForm.FormKC);
         name=Regex.Replace(name,@"\s+","").ToUpperInvariant();
         name=Regex.Replace(name,@"(?:\[(?:BAT保存|内蔵|共通BAT内蔵|未設定)\]|[（(]内蔵[）)])+$","");
