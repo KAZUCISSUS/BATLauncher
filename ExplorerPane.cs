@@ -323,7 +323,6 @@ internal sealed class ExplorerPane:UserControl {
     readonly Dictionary<ExplorerLocation,string> paths=new Dictionary<ExplorerLocation,string>();
     readonly Dictionary<ExplorerLocation,Stack<string>> back=new Dictionary<ExplorerLocation,Stack<string>>();
     readonly ListView list=new ListView();
-    readonly ToolTip scrollTips=new ToolTip();
     [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Auto)]
     static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
     internal static int ScrollTarget(int count,int top,int page,int direction){
@@ -427,7 +426,8 @@ internal sealed class ExplorerPane:UserControl {
         selectedTab=Math.Max(0,Math.Min(settings.ExplorerTab,settings.ExplorerLocations.Count-1));
         var frame=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Padding=new Padding(5),Margin=new Padding(0)};
         frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));frame.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,96));
-        var content=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=new Padding(0)};
+        var content=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=6,Margin=new Padding(0)};
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,LauncherSkin.Height(54)));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,38));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,114));
@@ -439,10 +439,10 @@ internal sealed class ExplorerPane:UserControl {
         nav.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));nav.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,54));
         nav.Controls.Add(Make("←",Back),0,0);nav.Controls.Add(Make("↑",Up),1,0);nav.Controls.Add(Make("↻",delegate{LoadFolder(address.Text);}),2,0);
         StyleText(address);address.Dock=DockStyle.Fill;address.Margin=new Padding(3,6,3,3);address.KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Navigate(address.Text);}};
-        nav.Controls.Add(address,3,0);nav.Controls.Add(Make("移動",delegate{Navigate(address.Text);}),4,0);content.Controls.Add(nav,0,0);
+        nav.Controls.Add(address,3,0);nav.Controls.Add(Make("移動",delegate{Navigate(address.Text);}),4,0);content.Controls.Add(nav,0,0);content.SetColumnSpan(nav,2);
         var find=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0)};
         find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,85));find.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));find.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,68));
-        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Name="NameFilter";search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{if(!applyingTab&&!loading){LocationTab.RememberName(current!=""?current:Destination(),search.Text);Render();ScheduleSave();}};find.Controls.Add(search,1,0);var clearSearch=Make("クリア",delegate{search.Clear();LocationTab.RememberName(current,filter,"");save();});var clearMenu=new ContextMenuStrip();clearMenu.Items.Add("このタブの絞り込み履歴を全削除",null,delegate{if(loading||!Confirm("このタブに保存した名前絞り込みをすべて削除しますか？"))return;LocationTab.FolderNameFilters.Clear();LocationTab.NameFilter="";search.Clear();save();});clearSearch.ContextMenuStrip=clearMenu;find.Controls.Add(clearSearch,2,0);content.Controls.Add(find,0,1);
+        find.Controls.Add(new Label{Text="名前絞り込み",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);StyleText(search);search.Name="NameFilter";search.Dock=DockStyle.Fill;search.Margin=new Padding(3,5,3,3);search.TextChanged+=delegate{if(!applyingTab&&!loading){LocationTab.RememberName(current!=""?current:Destination(),search.Text);Render();ScheduleSave();}};find.Controls.Add(search,1,0);var clearSearch=Make("クリア",delegate{search.Clear();LocationTab.RememberName(current,filter,"");save();});var clearMenu=new ContextMenuStrip();clearMenu.Items.Add("このタブの絞り込み履歴を全削除",null,delegate{if(loading||!Confirm("このタブに保存した名前絞り込みをすべて削除しますか？"))return;LocationTab.FolderNameFilters.Clear();LocationTab.NameFilter="";search.Clear();save();});clearSearch.ContextMenuStrip=clearMenu;find.Controls.Add(clearSearch,2,0);content.Controls.Add(find,0,1);content.SetColumnSpan(find,2);
         var tools=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=3,Margin=new Padding(0)};
         for(int i=0;i<5;i++)tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
         for(int i=0;i<3;i++)tools.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));
@@ -452,7 +452,7 @@ internal sealed class ExplorerPane:UserControl {
         var editBat=Make("BAT編集",EditBat);tools.Controls.Add(editBat,0,2);tools.SetColumnSpan(editBat,2);
         mapAppearance=Make("Expert譜面設定",EditMapAppearance);tools.Controls.Add(mapAppearance,2,2);tools.SetColumnSpan(mapAppearance,3);mapAppearance.Visible=false;
         list.SelectedIndexChanged+=delegate{UpdateMapAppearance();};list.ItemChecked+=delegate{UpdateMapAppearance();};
-        content.Controls.Add(tools,0,2);
+        content.Controls.Add(tools,0,2);content.SetColumnSpan(tools,2);
         list.Dock=DockStyle.Fill;list.View=View.Details;list.BackColor=PanelBg;list.ForeColor=Fg;list.FullRowSelect=true;list.HideSelection=false;list.MultiSelect=true;list.BorderStyle=BorderStyle.FixedSingle;
         list.Columns.Add("名前",260);list.Columns.Add("譜面状態",95);list.Columns.Add("更新日時",131);list.Columns.Add("種類",80);list.Columns.Add("サイズ",78);
         icons.ImageSize=new Size(22,28);icons.ColorDepth=ColorDepth.Depth32Bit;
@@ -484,34 +484,28 @@ internal sealed class ExplorerPane:UserControl {
             else{sort.Column=e.Column;sort.Descending=false;}
             UpdateHeaders();Render();ScheduleSave();
         };
-        var listHost=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0)};
-        listHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        listHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,LauncherSkin.Height(54)));
-        listHost.Controls.Add(list,0,0);
-        var scrollBar=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Margin=new Padding(0),Name="ExplorerPageNavigation"};
-        scrollBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var scrollBar=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0),Name="ExplorerPageNavigation"};
         string[] labels={"最上段","頁 ↑","頁 ↓","最下段"};
         string[] tips={"最上段へ移動","ページアップ（表示1ページ分）","ページダウン（表示1ページ分）","最下段へ移動"};
         int[] directions={-2,-1,1,2};
-        for(int i=0;i<4;i++){
-            int direction=directions[i];scrollBar.RowStyles.Add(new RowStyle(SizeType.Absolute,LauncherSkin.Height(42)));
+        for(int i=3;i>=0;i--){
+            int direction=directions[i];
             var button=Make(labels[i],delegate{ScrollList(direction);});button.Name="ExplorerScroll"+i;button.AccessibleName=tips[i];button.TabStop=false;
-            scrollTips.SetToolTip(button,tips[i]);scrollBar.Controls.Add(button,0,i);
+            button.Dock=DockStyle.Top;button.Height=LauncherSkin.Height(42);scrollBar.Controls.Add(button);
         }
-        scrollBar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        listHost.Controls.Add(scrollBar,1,0);content.Controls.Add(listHost,0,3);
+        content.Controls.Add(list,0,3);content.Controls.Add(scrollBar,1,3);
         var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=4,RowCount=2,Margin=new Padding(0)};
         for(int i=0;i<4;i++)row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));row.RowStyles.Add(new RowStyle(SizeType.Percent,50));row.RowStyles.Add(new RowStyle(SizeType.Percent,50));
         string[] names={"MP3のみ","MP4のみ","フォルダのみ","テキストのみ","画像のみ","M4Aのみ","WAVのみ"};
         for(int i=0;i<names.Length;i++){int n=i;filters[i]=Make(names[i],delegate{if(loading)return;LocationTab.RememberName(current,filter,search.Text);filter=ExplorerFiles.ToggleFilter(filter,1<<n);LocationTab.FilterMask=filter;applyingTab=true;try{search.Text=LocationTab.NameFor(current,filter);}finally{applyingTab=false;}UpdateHeaders();Render();ScheduleSave();});row.Controls.Add(filters[i],i%4,i/4);}
-        content.Controls.Add(row,0,4);info.Dock=DockStyle.Fill;info.TextAlign=ContentAlignment.MiddleLeft;info.AutoEllipsis=true;content.Controls.Add(info,0,5);
+        content.Controls.Add(row,0,4);content.SetColumnSpan(row,2);info.Dock=DockStyle.Fill;info.TextAlign=ContentAlignment.MiddleLeft;info.AutoEllipsis=true;content.Controls.Add(info,0,5);content.SetColumnSpan(info,2);
         var right=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(3,0,0,0)};
         right.RowStyles.Add(new RowStyle(SizeType.Percent,100));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));right.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         tabs.Dock=DockStyle.Fill;tabs.FlowDirection=FlowDirection.TopDown;tabs.WrapContents=false;tabs.AutoScroll=true;
         right.Controls.Add(tabs,0,0);right.Controls.Add(Make("＋ タブ",delegate{EditLocation(true);}),0,1);right.Controls.Add(Make("タブ設定",delegate{EditLocation(false);}),0,2);
         frame.Controls.Add(content,0,0);frame.Controls.Add(right,1,0);Controls.Add(frame);ApplyTab();RebuildTabs();Render();
         persistTimer.Tick+=delegate{SaveCurrentView();};
-        Disposed+=delegate{persistTimer.Stop();persistTimer.Dispose();scrollTips.Dispose();ClosePreviews(null);icons.Dispose();};
+        Disposed+=delegate{persistTimer.Stop();persistTimer.Dispose();ClosePreviews(null);icons.Dispose();};
     }
     static void StyleText(TextBox b){b.BackColor=PanelBg;b.ForeColor=Fg;b.BorderStyle=BorderStyle.FixedSingle;}
     Button Make(string text,Action click){var b=new SkinButton{Text=text,Dock=DockStyle.Fill,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;b.Click+=delegate{if(!working)click();};return b;}
