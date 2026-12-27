@@ -25,7 +25,7 @@ internal static class BmaxQueueTests {
             if(File.ReadAllText(Path.Combine(sources,"000001","song-a.mp3"))!="first audio")return 6;
             if(File.ReadAllText(Path.Combine(sources,"000002","song-b.mp3"))!="second audio")return 7;
             Console.WriteLine("BMAX queue: one MP3 copy per song, eight attempts per song: PASS");
-            TestSunoSharedQueue(root);
+            TestRetiredSunoPreset();
             TestMapAppearance(root);
             TestMapColorPalettes();
             TestBasInitial(root);
@@ -59,25 +59,15 @@ internal static class BmaxQueueTests {
     }
 
 
-    static void TestSunoSharedQueue(string root){
-        Check(SunoGenerate.SharedQueue(@"\\host\share\queue")==@"\\host\share\queue\suno-generation","Suno queue derives from BeatSage UNC");
-        bool rejected=false;try{SunoGenerate.SharedQueue(@"C:\local");}catch(IOException){rejected=true;}Check(rejected,"Suno does not fall back to local queue");
-        string queue=Path.Combine(root,"suno-shared"),folder=Path.Combine(queue,"春");Directory.CreateDirectory(folder);
-        var json=new System.Web.Script.Serialization.JavaScriptSerializer();
-        Func<string,Dictionary<string,object>,Dictionary<string,object>> call=(op,fields)=>{
-            fields["op"]=op;fields["account"]="春";
-            return json.Deserialize<Dictionary<string,object>>(json.Serialize(SunoGenerate.DispatchAt(queue,fields)));
-        };
-        File.WriteAllText(Path.Combine(folder,"points-request.json"),json.Serialize(new{id="probe",handle="fixture"}));
-        var data=call("probe",new Dictionary<string,object>());
-        var probe=(Dictionary<string,object>)data["probe"];
-        Check((string)probe["handle"]=="fixture"&&(string)probe["id"]=="probe","BMAX probe reads HOME handle without local OAuth config");
-        Check(!(bool)call("points",new Dictionary<string,object>{{"id","old"},{"status","ok"},{"credits",50}})["ok"],"Stale points rejected");
-        Check((bool)call("points",new Dictionary<string,object>{{"id","probe"},{"status","ok"},{"credits",50}})["ok"],"Points return to shared queue");
-        Check(data.ContainsKey("probe")&&File.Exists(Path.Combine(folder,"points-result.json"))&&!File.Exists(Path.Combine(folder,"request.json")),"Read-only probe does not generate");
-        Check(call("probe",new Dictionary<string,object>())["probe"]==null,"Same request not repeated");
-        Check(call("poll",new Dictionary<string,object>())["job"]==null&&File.Exists(Path.Combine(folder,"heartbeat.json")),"Read-only heartbeat");
-        Console.WriteLine("Suno shared queue / points: PASS");
+    static void TestRetiredSunoPreset(){
+        var xml=new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+        var old="<Settings><Presets><Preset><Name>old</Name><GenerateSuno>true</GenerateSuno></Preset><Preset><Name>custom</Name><GenerateSuno>false</GenerateSuno><Bat>custom.bat</Bat></Preset><Preset><Name>BeatSage</Name><Bmax>true</Bmax></Preset></Presets></Settings>";
+        Settings settings;using(var reader=new StringReader(old))settings=(Settings)xml.Deserialize(reader);
+        Check(settings.RemoveRetiredPresets()==1&&settings.Presets.Count==2,"Retired Suno preset is removed from existing settings");
+        Check(settings.Presets[0].Bat=="custom.bat"&&settings.Presets[1].Bmax,"Unrelated presets unchanged");
+        Check(settings.RemoveRetiredPresets()==0,"Retirement is idempotent");
+        using(var sw=new StringWriter()){xml.Serialize(sw,settings);Check(!sw.ToString().Contains("GenerateSuno"),"Retired fields no longer serialized");}
+        Console.WriteLine("Retired Suno preset migration: PASS");
     }
 
     static void TestBasInitial(string root){
