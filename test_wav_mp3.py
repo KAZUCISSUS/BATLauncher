@@ -9,7 +9,38 @@ class WavTests(unittest.TestCase):
             self.assertEqual(wav._launcher_embedded_fields(f)['TPE2'],'春夏秋冬')
         with self.assertRaises(ValueError): wav.profile(pathlib.Path("2026_09_11 夏 (9).wav"))
         f=wav.profile(pathlib.Path('2702 SPRING.wav'))
-        self.assertEqual(f['TIT2'],'FOUR SEASONS [2702] 01 1-SPRING')
+        self.assertEqual(f['TIT2'],'FOUR SEASONS [2702] 1-SPRING 01')
+    def test_season_tags(self):
+        for i, (season, (ja, _)) in enumerate(wav.SEASONS.items(), 1):
+            for code, year in [('2601','2026'),('27002','2027'),('20270008','2027')]:
+                expected=f'FOUR SEASONS [{code}] {i}-{season} 10'
+                f=wav.profile(pathlib.Path(f'{code} {season} (9).wav'))
+                self.assertEqual(f['TIT2'],expected)
+                self.assertEqual(wav.profile(pathlib.Path(expected+'.mp3')),f)
+                self.assertEqual(wav.profile(pathlib.Path(f'FOUR SEASONS [{code}] 10 {i}-{season}.mp3')),f)
+                embedded=wav._launcher_embedded_fields(f)
+                self.assertEqual(embedded['TALB'],f'FOUR SEASONS {year} <{season}>')
+                self.assertEqual(embedded['TCON'],f'{i}-{season}')
+                self.assertEqual(embedded['TPE1'],f'春夏秋冬 BAND [{ja}]')
+                self.assertEqual(embedded['TRCK'],'10')
+                self.assertEqual(wav._launcher_custom_fields(f),{'NUMBER':f'[{code}]','ALBUM_KZ':'FOUR SEASONS'})
+        with tempfile.TemporaryDirectory() as tmp:
+            src=pathlib.Path(tmp)/'2601 AUTUMN.wav'
+            def chunk(kind,data):
+                return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+            picture=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+b'\xff\0\0'*2)*2))+chunk(b'IEND',b'')
+            src.with_suffix('.png').write_bytes(picture)
+            f=wav.profile(src)
+            tag,cover=wav.update_tag(b"",f,src,src.with_suffix('.mp3'))
+            wav.verify_id3(tag,f,picture)
+            custom=dict(v for v in (wav._launcher_custom_frame(raw) for _,raw in wav.split_id3(tag)[1]) if v)
+            self.assertEqual(custom['ALBUM_KZ'],'FOUR SEASONS')
+            tail=wav.trailing_tags(tag,f,cover)
+            self.assertIn(b'ALBUM_KZ\0FOUR SEASONS',tail)
+            self.assertIn(b'ALBUM\0FOUR SEASONS 2026 <AUTUMN>',tail)
+        f=wav.profile(pathlib.Path('2709 Dark Gothic TANGO.wav'))
+        self.assertEqual(wav._launcher_embedded_fields(f)['TALB'],'Dark Gothic TANGO')
+        self.assertEqual(wav._launcher_custom_fields(f),{'NUMBER':'[2709]'})
     @unittest.skipUnless(shutil.which('node') and shutil.which('ffmpeg') and shutil.which('ffprobe'),'Node and FFmpeg required')
     def test_recorder_binding(self):
         with tempfile.TemporaryDirectory() as temp:

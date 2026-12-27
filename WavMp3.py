@@ -38,6 +38,8 @@ INPUT = re.compile(r"(?P<code>" + NUMBER + r")(?![0-9])\s*(?P<label>\S.*)")
 
 FINISHED = re.compile(r"(.+?) +\[(" + NUMBER + r")\] +([0-9]{1,2})(?: +(.+))?")
 
+SEASON_FINISHED = re.compile(r"FOUR SEASONS +\[(" + NUMBER + r")\] +(0?[1-4]-(?:SPRING|SUMMER|AUTUMN|WINTER)) +([0-9]{1,2})", re.I)
+
 SEASON_RX = re.compile(r"(?:FOUR SEASONS[ _-]+)?(?:0?([1-4])[-_ ]+)?(SPRING|SUMMER|AUTUMN|WINTER)", re.I)
 
 def source_number(path):
@@ -75,15 +77,21 @@ def _launcher_original_profile(path):
         code, label = m.groups()
     else:
         # タイトルでリネーム済みのWAVにも対応。
+        season_match = SEASON_FINISHED.fullmatch(path.stem)
         m = FINISHED.fullmatch(path.stem)
-        if not m:
-            return None
-        label, code, index, season = m.groups()
-        track = int(index)
-        if season:
-            if label.upper() != 'FOUR SEASONS':
-                return None
+        if season_match:
+            code, season, index = season_match.groups()
             label = 'FOUR SEASONS ' + season
+            track = int(index)
+        elif not m:
+            return None
+        else:
+            label, code, index, season = m.groups()
+            track = int(index)
+            if season:
+                if label.upper() != 'FOUR SEASONS':
+                    return None
+                label = 'FOUR SEASONS ' + season
     genre = None
     sm = SEASON_RX.fullmatch(label)
     if sm:
@@ -103,7 +111,7 @@ def _launcher_original_profile(path):
         return None
     num = f"{track:02d}"
     aa = "[" + code + "]"
-    title = " ".join([album, aa, num] + ([genre.lstrip('0')] if genre else []))
+    title = " ".join([album, aa] + ([genre.lstrip('0')] if genre else []) + [num])
     fields = {'TALB': album, 'TPE1': (f"{COMPOSER} BAND [{artist}]" if artist else f"{COMPOSER} BAND"),
               'TPE2': aa, 'TCOM': COMPOSER, 'TRCK': num, 'TIT2': title}
     if genre:
@@ -510,11 +518,26 @@ def _launcher_embedded_fields(fields):
     _launcher_number(fields)
     result['TPE2'] = result['TCOM']
     genre = result.get('TCON', '')
-    if re.fullmatch(r'0?[1-4]-(?:SPRING|SUMMER|AUTUMN|WINTER)', genre):
+    if result.get('TALB') == 'FOUR SEASONS' and re.fullmatch(r'0?[1-4]-(?:SPRING|SUMMER|AUTUMN|WINTER)', genre):
         result['TCON'] = genre.lstrip('0')
-        if result.get('TIT2', '').endswith(' ' + genre):
-            result['TIT2'] = result['TIT2'][:-len(genre)] + result['TCON']
+        code = _launcher_number(fields)[1:-1]
+        year = code[:4] if len(code) == 8 else '20' + code[:2]
+        season = genre.split('-', 1)[1]
+        result['TALB'] = f"FOUR SEASONS {year} <{season}>"
+        result['TIT2'] = f"FOUR SEASONS [{code}] {result['TCON']} {result['TRCK']}"
     return result
+
+def _launcher_custom_fields(fields):
+    result = {'NUMBER': _launcher_number(fields)}
+    if fields.get('TALB') == 'FOUR SEASONS' and fields.get('TCON'):
+        result['ALBUM_KZ'] = 'FOUR SEASONS'
+    return result
+
+def _launcher_custom_frame(raw):
+    if raw[:4] != b'TXXX' or raw[8:10] != b'\0\0':
+        return None
+    desc, value = take_string(raw[11:], raw[10])
+    return desc.upper(), decode_text(value, raw[10])
 
 def _launcher_number_frame(raw):
     if raw[:4] != b'TXXX':
@@ -525,12 +548,13 @@ def _launcher_number_frame(raw):
     return decode_text(value, raw[10]) if desc.casefold() == 'number' else None
 
 def update_tag(old, fields, source, output, item=None):
-    number = _launcher_number(fields)
+    custom = _launcher_custom_fields(fields)
     fields = _launcher_embedded_fields(fields)
     version, original = split_id3(old)
     kept, pictures = [], []
     for key, raw in original:
-        if _launcher_number_frame(raw) is not None:
+        defined = _launcher_custom_frame(raw)
+        if defined and defined[0] in custom:
             continue
         if key == 'TXXX' and take_string(raw[11:],raw[10])[0]=='SUNO_RECORDING':
             continue
@@ -586,12 +610,12 @@ def update_tag(old, fields, source, output, item=None):
     else:
         raise ValueError("ジャケット未取得。タグ・画像なしMP3を作成せず元WAVを保持します")
     new = [frame(k, make_text(v, k == 'TRCK'), version) for k, v in fields.items()]
-    new.append(frame('TXXX', b'\0NUMBER\0' + number.encode('ascii'), version))
+    new.extend(frame('TXXX', b'\0' + key.encode('ascii') + b'\0' + value.encode('ascii'), version) for key, value in custom.items())
     body = b''.join(new + kept) + bytes(2048)
     return b'ID3' + bytes([version, 0, 0]) + as_size(len(body)) + body, picture
 
 def verify_id3(tag, fields, picture):
-    number = _launcher_number(fields)
+    custom = _launcher_custom_fields(fields)
     fields = _launcher_embedded_fields(fields)
     _, frames = split_id3(tag)
     seen = {}
@@ -605,8 +629,9 @@ def verify_id3(tag, fields, picture):
             pic = front_image(raw[10:])
             if pic is not None:
                 covers.append(pic)
-    if [v for v in (_launcher_number_frame(raw) for _, raw in frames) if v is not None] != [number]:
-        raise ValueError("NUMBERタグの検証に失敗しました")
+    defined = [v for v in (_launcher_custom_frame(raw) for _, raw in frames) if v and v[0] in custom]
+    if len(defined) != len(custom) or dict(defined) != custom:
+        raise ValueError("NUMBER / ALBUM_KZタグの検証に失敗しました")
     if seen != fields or covers != ([] if picture is None else [picture]):
         raise ValueError("ID3 tag verification failed")
 
@@ -617,7 +642,7 @@ APE_FIELDS = {
 }
 
 def trailing_tags(tag, fields, picture):
-    number = _launcher_number(fields)
+    custom = _launcher_custom_fields(fields)
     fields = _launcher_embedded_fields(fields)
     """実例に合わせてAPEv2とID3v1.1を付加。ID3v2を正本とする。"""
     entries = {}
@@ -640,7 +665,7 @@ def trailing_tags(tag, fields, picture):
         except (UnicodeError, ValueError, IndexError):
             # 未知の既存フレームは、元のID3v2のバイト列を維持する。
             continue
-    entries['NUMBER'] = number
+    entries.update(custom)
     items = []
     for key, value in entries.items():
         b = value.encode('utf-8')

@@ -116,7 +116,18 @@ def _launcher_original_profile(path):"""
     return source.replace(header, helper, 1)
 
 def compatible_source(source):
-    return numbered_wav_guard(tag_compat(series_compat(source)))
+    result = numbered_wav_guard(tag_compat(series_compat(source)))
+    anchor = "def project_profile(path):"
+    if anchor in result and "def _launcher_legacy_project_profile(path):" not in result:
+        result = result.replace(anchor, r"""def project_profile(path):
+    match = re.fullmatch(r"FOUR SEASONS +\[(" + """ + repr(SERIES_NUMBER) + r""" + r")\] +(0?[1-4]-(?:SPRING|SUMMER|AUTUMN|WINTER)) +([0-9]{1,2})", path.stem, re.I)
+    if match:
+        code, genre, track = match.groups()
+        return _launcher_legacy_project_profile(path.with_name(f"FOUR SEASONS [{code}] {track} {genre.upper()}" + path.suffix))
+    return _launcher_legacy_project_profile(path)
+
+def _launcher_legacy_project_profile(path):""", 1)
+    return result
 
 def read_batch_source(bat):
     data = bat.read_bytes()
@@ -182,6 +193,9 @@ def normalize_theme(name):
     # Older project BATs don't expose theme_key. Keep the matching rule here.
     stem = " ".join(unicodedata.normalize("NFKC", name).split())
     stem = re.sub(r" *\[ *(\d{4}|\d{5}|\d{8}) *\] *", r" [\1] ", stem).strip()
+    season = re.fullmatch(r"FOUR SEASONS +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\] +(?:[0-9]{1,2} +(0?[1-4]-(?:SPRING|SUMMER|AUTUMN|WINTER))|(0?[1-4]-(?:SPRING|SUMMER|AUTUMN|WINTER)) +[0-9]{1,2})", stem, re.I)
+    if season:
+        return "FOUR SEASONS " + (season[1] or season[2])
     match = re.fullmatch(r"(.+?) +\[(?:[0-9]{4}|[0-9]{5}|[0-9]{8})\] +[0-9]{1,2}", stem)
     if match:
         return match[1].strip()

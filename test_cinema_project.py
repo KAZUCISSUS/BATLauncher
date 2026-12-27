@@ -297,4 +297,14 @@ class ArtworkTests(unittest.TestCase):
         track=self.root/"Dark Tango [12345] 01.mp3";track.touch()
         with self.assertRaises(ValueError):c.background(self.ns,track)
 
+class SeasonFirstCompatibility(unittest.TestCase):
+    def test_season_first_legacy_project_adapter(self):
+        ns={"Path":Path,"re":__import__("re")}
+        source="def project_profile(path):\n    return path.stem\n"
+        exec(c.compatible_source(source),ns)
+        for code in ("2601","27002","20270008"):
+            new=Path(f"FOUR SEASONS [{code}] 3-AUTUMN 01.mp3")
+            self.assertEqual(ns["project_profile"](new),f"FOUR SEASONS [{code}] 01 3-AUTUMN")
+            self.assertEqual(c.normalize_theme(new.stem),"FOUR SEASONS 3-AUTUMN")
+
 if __name__=="__main__":unittest.main()

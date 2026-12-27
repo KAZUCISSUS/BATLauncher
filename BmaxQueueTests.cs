@@ -878,6 +878,20 @@ Process-BASLightingFolder
             find.Text="2700x";panel.SaveCurrentView();
             Check(settings.ExplorerLocations[0].NameFilter=="2700x","Edited search persisted");
             Check(Descendants(panel).OfType<Button>().Any(x=>x.Text=="BAT編集"),"BAT edit action exists");
+            Check(ExplorerPane.ScrollTarget(100,40,15,-2)==0&&ExplorerPane.ScrollTarget(100,40,15,-1)==25&&ExplorerPane.ScrollTarget(100,40,15,1)==55&&ExplorerPane.ScrollTarget(100,40,15,2)==85,"Explorer page navigation clamp");
+            Check(ExplorerPane.ScrollTarget(5,0,15,2)==0&&ExplorerPane.ScrollTarget(100,80,15,1)==85,"Short and partial last page");
+            var pageButtons=Descendants(panel).OfType<Button>().Where(x=>x.Name.StartsWith("ExplorerScroll")).OrderBy(x=>x.Name).ToArray();
+            Check(pageButtons.Length==4&&pageButtons.All(x=>x.Visible)&&pageButtons.Select(x=>x.Top).Distinct().Count()==4,"Four vertical explorer page buttons");
+            // Fill the actual ListView with harmless fixture entries. Scroll without selecting or unchecking.
+            list.Items.Clear();for(int i=0;i<100;i++)list.Items.Add(new ListViewItem("row "+i){Tag="fixture-"+i});
+            list.Items[6].Selected=true;list.Items[8].Selected=true;
+            pageButtons[3].PerformClick();Application.DoEvents();Check(list.TopItem.Index>0&&list.Items[99].Bounds.Top<list.ClientSize.Height,"Scroll to final row");
+            pageButtons[0].PerformClick();Application.DoEvents();Check(list.TopItem.Index==0,"Scroll to first row");
+            pageButtons[2].PerformClick();Application.DoEvents();Check(list.TopItem.Index>0,"Page down");
+            pageButtons[1].PerformClick();Application.DoEvents();Check(list.TopItem.Index==0,"Page up");
+            Check(list.SelectedItems.Cast<ListViewItem>().Select(x=>x.Index).SequenceEqual(new[]{6,8}),"Scrolling preserves selection");
+            find.Text="2700x ";find.Text="2700x";
+
             Check(Descendants(host).OfType<AudioMiniPlayer>().Count()==1&&!Descendants(panel).OfType<AudioMiniPlayer>().Any(),"Player lives outside folding explorer");
             var repeat=Descendants(audio).OfType<Button>().Single(x=>x.Text=="1回再生");repeat.PerformClick();Check(repeat.Text=="リピート","Repeat mode");repeat.PerformClick();Check(repeat.Text=="1回再生","Single mode");
             Check(list.Columns[0].Width==315&&list.Columns[1].Text.EndsWith("▼"),"First tab controls restored");

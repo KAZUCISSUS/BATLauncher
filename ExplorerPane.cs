@@ -323,6 +323,23 @@ internal sealed class ExplorerPane:UserControl {
     readonly Dictionary<ExplorerLocation,string> paths=new Dictionary<ExplorerLocation,string>();
     readonly Dictionary<ExplorerLocation,Stack<string>> back=new Dictionary<ExplorerLocation,Stack<string>>();
     readonly ListView list=new ListView();
+    readonly ToolTip scrollTips=new ToolTip();
+    [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Auto)]
+    static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+    internal static int ScrollTarget(int count,int top,int page,int direction){
+        page=Math.Max(1,page);int last=Math.Max(0,count-page);
+        if(direction==-2)return 0;
+        if(direction==2)return last;
+        return Math.Max(0,Math.Min(last,top+direction*page));
+    }
+    void ScrollList(int direction){
+        if(loading||!list.IsHandleCreated||list.Items.Count==0)return;
+        int page=Math.Max(1,SendMessage(list.Handle,0x1028,IntPtr.Zero,IntPtr.Zero).ToInt32());
+        int index=ScrollTarget(list.Items.Count,list.TopItem==null?0:list.TopItem.Index,page,direction);
+        list.TopItem=list.Items[index];
+        if(direction==2)list.Items[list.Items.Count-1].EnsureVisible();
+        RememberView();ScheduleSave();
+    }
     readonly TextBox address=new TextBox(),search=new TextBox();
     readonly Label info=new Label();
     readonly FlowLayoutPanel tabs=new FlowLayoutPanel();
@@ -467,7 +484,22 @@ internal sealed class ExplorerPane:UserControl {
             else{sort.Column=e.Column;sort.Descending=false;}
             UpdateHeaders();Render();ScheduleSave();
         };
-        content.Controls.Add(list,0,3);
+        var listHost=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0)};
+        listHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        listHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,LauncherSkin.Height(54)));
+        listHost.Controls.Add(list,0,0);
+        var scrollBar=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Margin=new Padding(0),Name="ExplorerPageNavigation"};
+        scrollBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        string[] labels={"最上段","頁 ↑","頁 ↓","最下段"};
+        string[] tips={"最上段へ移動","ページアップ（表示1ページ分）","ページダウン（表示1ページ分）","最下段へ移動"};
+        int[] directions={-2,-1,1,2};
+        for(int i=0;i<4;i++){
+            int direction=directions[i];scrollBar.RowStyles.Add(new RowStyle(SizeType.Absolute,LauncherSkin.Height(42)));
+            var button=Make(labels[i],delegate{ScrollList(direction);});button.Name="ExplorerScroll"+i;button.AccessibleName=tips[i];button.TabStop=false;
+            scrollTips.SetToolTip(button,tips[i]);scrollBar.Controls.Add(button,0,i);
+        }
+        scrollBar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        listHost.Controls.Add(scrollBar,1,0);content.Controls.Add(listHost,0,3);
         var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=4,RowCount=2,Margin=new Padding(0)};
         for(int i=0;i<4;i++)row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));row.RowStyles.Add(new RowStyle(SizeType.Percent,50));row.RowStyles.Add(new RowStyle(SizeType.Percent,50));
         string[] names={"MP3のみ","MP4のみ","フォルダのみ","テキストのみ","画像のみ","M4Aのみ","WAVのみ"};
@@ -479,7 +511,7 @@ internal sealed class ExplorerPane:UserControl {
         right.Controls.Add(tabs,0,0);right.Controls.Add(Make("＋ タブ",delegate{EditLocation(true);}),0,1);right.Controls.Add(Make("タブ設定",delegate{EditLocation(false);}),0,2);
         frame.Controls.Add(content,0,0);frame.Controls.Add(right,1,0);Controls.Add(frame);ApplyTab();RebuildTabs();Render();
         persistTimer.Tick+=delegate{SaveCurrentView();};
-        Disposed+=delegate{persistTimer.Stop();persistTimer.Dispose();ClosePreviews(null);icons.Dispose();};
+        Disposed+=delegate{persistTimer.Stop();persistTimer.Dispose();scrollTips.Dispose();ClosePreviews(null);icons.Dispose();};
     }
     static void StyleText(TextBox b){b.BackColor=PanelBg;b.ForeColor=Fg;b.BorderStyle=BorderStyle.FixedSingle;}
     Button Make(string text,Action click){var b=new SkinButton{Text=text,Dock=DockStyle.Fill,Margin=new Padding(2),FlatStyle=FlatStyle.Flat,BackColor=PanelBg,ForeColor=Fg,Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=LauncherSkin.Palette.Border;b.Click+=delegate{if(!working)click();};return b;}
