@@ -597,7 +597,7 @@ Process-BASLightingFolder
         try{WavMp3Converter.CheckTools();ffmpeg=AudioNormalizer.FindTool("ffmpeg");ffprobe=AudioNormalizer.FindTool("ffprobe");}
         catch(FileNotFoundException){Console.WriteLine("Native WAV codec integration: tools missing, skipping");return;}
         string source=Path.Combine(dir,"2708 Dark Gothic TANGO (9).wav"),mp3=Path.Combine(dir,"Dark Gothic TANGO [2708] 10.mp3");
-        AudioNormalizer.RunTool(ffmpeg,new[]{"-v","error","-f","lavfi","-i","anullsrc=r=44100:cl=stereo","-t","1",source},System.Threading.CancellationToken.None);
+        AudioNormalizer.RunTool(ffmpeg,new[]{"-v","error","-f","lavfi","-i","sine=frequency=1000:sample_rate=44100","-ac","2","-t","3",source},System.Threading.CancellationToken.None);
         using(var image=new System.Drawing.Bitmap(32,32)){using(var g=System.Drawing.Graphics.FromImage(image))g.Clear(System.Drawing.Color.Orange);image.Save(Path.ChangeExtension(source,".jpg"),System.Drawing.Imaging.ImageFormat.Jpeg);}
         int done=0;
         int rc=WavMp3Converter.Run(new[]{source},Console.WriteLine,()=>false,(n,total)=>done=n,dir);
