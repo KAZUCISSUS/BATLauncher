@@ -56,9 +56,9 @@ internal static class SunoGenerate {
             Func<string,string,TextBox> field=(name,value)=>{body.Controls.Add(new Label{Text=name,AutoSize=true});var box=new TextBox{Width=530,Text=value};body.Controls.Add(box);return box;};
             var sheet=field("Google スプレッドシート URL またはID",Txt(prior,"sheet"));
             var client=field("Google OAuth デスクトップ クライアント JSON（PC内）",Txt(prior,"clientFile"));
-            var browse=new Button{Text="JSONを選択",AutoSize=true};browse.Click+=(s,e)=>{using(var f=new OpenFileDialog{Filter="JSON|*.json"})if(f.ShowDialog(d)==DialogResult.OK)client.Text=f.FileName;};body.Controls.Add(browse);
+            var browse=new Button{Text="JSONを選択",AutoSize=true};browse.Click+=(s,e)=>{using(var f=new System.Windows.Forms.OpenFileDialog{Filter="JSON|*.json"})if(f.ShowDialog(d)==DialogResult.OK)client.Text=f.FileName;};body.Controls.Add(browse);
             var boxes=Accounts.ToDictionary(a=>a,a=>field(a+"：Suno @アカウント名",handles==null?"":Txt(handles,a)));
-            body.Controls.Add(new Label{Text="初回のみGoogleの認可が必要。各Chromeプロファイルに専用拡張を読み込み、アカウント区分を選択。秘密情報はPC外へ送信しません。生成開始前に該当するSuno Createタブを開く。",AutoSize=true,MaximumSize=new Size(530,0)});
+            body.Controls.Add(new Label{Text="初回のみGoogleの認可が必要。各Chromeプロファイルに専用拡張を読み込み、アカウント区分を選択。認証設定はPC内に保存し、GitHubには含めません。生成開始前に該当するSuno Createタブを開く。",AutoSize=true,MaximumSize=new Size(530,0)});
             Action save=()=>{if(!File.Exists(client.Text)||String.IsNullOrWhiteSpace(sheet.Text))throw new IOException("スプレッドシートとOAuth JSONを指定してください。");Install();Write(Config,new{sheet=sheet.Text.Trim(),clientFile=client.Text.Trim(),handles=boxes.ToDictionary(k=>k.Key,k=>k.Value.Text.Trim())});};
             var install=new Button{Text="保存・拡張機能のフォルダを開く",AutoSize=true};install.Click+=(s,e)=>{try{save();string ext=Path.Combine(Root,"extension");Clipboard.SetText(ext);Process.Start("explorer.exe",ext);MessageBox.Show(d,"Chrome の各プロファイルで展開して読み込むフォルダをコピーしました。");}catch(Exception ex){MessageBox.Show(d,ex.Message);}};body.Controls.Add(install);
             var auth=new Button{Text="Google認可を開始（初回のみ）",AutoSize=true};auth.Click+=(s,e)=>{try{save();Process.Start(Start("--authorize",null,true));}catch(Exception ex){MessageBox.Show(d,ex.Message);}};body.Controls.Add(auth);

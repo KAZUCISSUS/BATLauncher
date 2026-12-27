@@ -322,7 +322,13 @@ internal sealed class ExplorerPane:UserControl {
     readonly Action<string,string> changed;
     readonly Dictionary<ExplorerLocation,string> paths=new Dictionary<ExplorerLocation,string>();
     readonly Dictionary<ExplorerLocation,Stack<string>> back=new Dictionary<ExplorerLocation,Stack<string>>();
-    readonly ListView list=new ListView();
+    sealed class ExplorerList : ListView {
+        internal bool CreatingNativeHandle{get;private set;}
+        protected override void CreateHandle(){
+            CreatingNativeHandle=true;try{base.CreateHandle();}finally{CreatingNativeHandle=false;}
+        }
+    }
+    readonly ExplorerList list=new ExplorerList();
     [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Auto)]
     static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
     internal static int ScrollTarget(int count,int top,int page,int direction){
@@ -332,7 +338,7 @@ internal sealed class ExplorerPane:UserControl {
         return Math.Max(0,Math.Min(last,top+direction*page));
     }
     void ScrollList(int direction){
-        if(loading||!list.IsHandleCreated||list.Items.Count==0)return;
+        if(loading||list.CreatingNativeHandle||!list.IsHandleCreated||list.Items.Count==0)return;
         int page=Math.Max(1,SendMessage(list.Handle,0x1028,IntPtr.Zero,IntPtr.Zero).ToInt32());
         int index=ScrollTarget(list.Items.Count,list.TopItem==null?0:list.TopItem.Index,page,direction);
         list.TopItem=list.Items[index];
@@ -405,7 +411,7 @@ internal sealed class ExplorerPane:UserControl {
             if(!preview.IsDisposed&&(affected==null||affected.Any(p=>JobPaths.Overlap(p,preview.SourcePath))))preview.Close();
     }
     ViewState CaptureView(){
-        var t=list.IsHandleCreated&&list.Items.Count>0?list.TopItem:null;
+        var t=!list.CreatingNativeHandle&&list.IsHandleCreated&&list.Items.Count>0?list.TopItem:null;
         return new ViewState{Selected=Selection(),Top=t==null?null:(string)t.Tag,Index=t==null?0:t.Index};
     }
     void RestoreView(ViewState view){
@@ -416,7 +422,7 @@ internal sealed class ExplorerPane:UserControl {
             if(checkMode)item.Checked=selected.Contains((string)item.Tag);else item.Selected=selected.Contains((string)item.Tag);
             if(String.Equals((string)item.Tag,view.Top,StringComparison.OrdinalIgnoreCase))top=item;
         }
-        if(list.IsHandleCreated&&list.Items.Count>0)list.TopItem=top??list.Items[Math.Max(0,Math.Min(view.Index,list.Items.Count-1))];
+        if(!list.CreatingNativeHandle&&list.IsHandleCreated&&list.Items.Count>0)list.TopItem=top??list.Items[Math.Max(0,Math.Min(view.Index,list.Items.Count-1))];
     }
     internal ExplorerPane(Settings config,Action persist,Action<IEnumerable<string>> append,Func<string[],bool> canChange,Func<string,bool> canChangeMapStatus,Action<bool> busy,Action<string,string> onChange,AudioMiniPlayer player){
         settings=config;save=persist;add=append;approve=canChange;approveMapStatus=canChangeMapStatus;workState=busy;changed=onChange;audio=player;
@@ -474,7 +480,7 @@ internal sealed class ExplorerPane:UserControl {
         list.ItemDrag+=delegate{var rows=Selection();if(rows.Length>0){var d=new DataObject(DataFormats.FileDrop,rows);list.DoDragDrop(d,DragDropEffects.Copy);}};
         list.KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.F2){e.SuppressKeyPress=true;Rename();}else if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;OpenSelected();}else if(e.Control&&e.KeyCode==Keys.C){CopySelect(false);e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.X){CopySelect(true);e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.V){Paste();e.SuppressKeyPress=true;}};
         list.ColumnWidthChanged+=delegate(object s,ColumnWidthChangedEventArgs e){
-            if(applyingTab||!Visible||IsDisposed)return;
+            if(applyingTab||list.CreatingNativeHandle||!Visible||IsDisposed||e.ColumnIndex<0||e.ColumnIndex>=list.Columns.Count||e.ColumnIndex>=LocationTab.ColumnWidths.Length)return;
             LocationTab.ColumnWidths[e.ColumnIndex]=list.Columns[e.ColumnIndex].Width;ScheduleSave();
         };
         list.ColumnClick+=delegate(object s,ColumnClickEventArgs e){
@@ -609,7 +615,7 @@ internal sealed class ExplorerPane:UserControl {
         }else System.Diagnostics.Process.Start(a[0]);
     }catch(Exception e){Fail(e);}}
     void UpdateMapAppearance(){
-        if(loading||rendering||IsDisposed)return;
+        if(loading||rendering||IsDisposed||Disposing||list.CreatingNativeHandle)return;
         int count=MapAppearance.TryForExplorer(current,Selection()).Select(m=>m.InfoPath).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         mapAppearance.Visible=count>0;mapAppearance.Text=count>1?"Expert譜面設定（"+count+"）":"Expert譜面設定";
     }
