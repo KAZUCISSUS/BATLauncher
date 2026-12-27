@@ -218,7 +218,15 @@ internal static class WavMp3Converter {
         return changed;
     }
     internal static string Python(){
-        try{return AudioNormalizer.FindTool("py");}catch{return AudioNormalizer.FindTool("python");}
+        // Resolve the real interpreter: a modern py.exe may already be a Python executable, not the legacy launcher.
+        foreach(string name in new[]{"python","py"}){
+            try{
+                string candidate=AudioNormalizer.FindTool(name);
+                string real=AudioNormalizer.RunTool(candidate,new[]{"-c","import sys; assert sys.version_info >= (3, 10); print(sys.executable)"},CancellationToken.None).Trim();
+                if(File.Exists(real))return real;
+            }catch(Exception){}
+        }
+        throw new FileNotFoundException("Python 3.10 以上の実行環境が見つかりません。");
     }
     internal static void CheckTools(){Python();AudioNormalizer.FindTool("ffmpeg");AudioNormalizer.FindTool("ffprobe");}
     internal static int Run(string[] inputs,Action<string> log,Func<bool> stop,Action<int,int> progress,string outputRoot=null){
@@ -236,7 +244,6 @@ internal static class WavMp3Converter {
             }
             File.WriteAllText(manifest,new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new{inputs=inputs,media=media,stop=marker}),new UTF8Encoding(false));
             var args=new List<string>();
-            if(String.Equals(Path.GetFileName(python),"py.exe",StringComparison.OrdinalIgnoreCase))args.Add("-3");
             args.AddRange(new[]{"-X","utf8","-u",script,manifest});
             var start=new ProcessStartInfo{FileName=python,Arguments=String.Join(" ",args.Select(AudioNormalizer.Quote)),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
             start.EnvironmentVariables["PATH"]=Path.GetDirectoryName(ffmpeg)+Path.PathSeparator+Path.GetDirectoryName(ffprobe)+Path.PathSeparator+(Environment.GetEnvironmentVariable("PATH")??"");
