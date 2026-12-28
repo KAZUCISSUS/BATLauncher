@@ -215,7 +215,24 @@ internal sealed class LauncherJob {
     readonly object errorSync=new object();
     readonly List<string> errors=new List<string>();
     internal string ErrorDetail {get{lock(errorSync)return String.Join(Environment.NewLine,errors.ToArray());}}
-    internal string ErrorPreview {get{lock(errorSync)return errors.Count==0?"":errors[0];}}
+    internal string ErrorPreview {get{lock(errorSync)return errors.FirstOrDefault(x=>x.Contains(" / 対処:"))??(errors.Count==0?"":errors[0]);}}
+    static string ErrorField(string message,string name){
+        int i=message.IndexOf(name+": ",StringComparison.Ordinal);if(i<0)return "";
+        i+=name.Length+2;int end=message.IndexOf(" / ",i,StringComparison.Ordinal);return end<0?message.Substring(i):message.Substring(i,end-i);
+    }
+    internal string ErrorCardReason {get{
+        string raw=ErrorPreview,stage=ErrorField(raw,"工程"),reason=ErrorField(raw,"原因");
+        return stage.Length==0?raw:stage+(reason.Length==0?"":"： "+reason);
+    }}
+    internal string ErrorCardAction {get{
+        string raw=ErrorPreview,action=ErrorField(raw,"対処");
+        if(action.Length>0)return action;
+        if(raw.Contains("WinError 6")||raw.Contains("ハンドルが無効"))return "Launcherを再起動。再発時は処理名・エラー詳細を確認";
+        if(raw.Contains("ジャケット未取得")||raw.Contains("表紙がありません"))return "対応曲の正しいジャケット素材を確認";
+        if(raw.Contains("アクセス拒否")||raw.Contains("Access is denied")||raw.Contains("使用中"))return "対象を開いているアプリと書込権限を確認";
+        if(raw.Contains("見つかりません")||raw.Contains("存在しません"))return "詳細にあるファイル・フォルダのパスを確認";
+        return "ダブルクリックで詳細を確認・コピー";
+    }}
     internal void RecordError(string message){
         if(String.IsNullOrWhiteSpace(message))return;
         message=message.Trim();if(message.Length>4000)message=message.Substring(0,4000);
@@ -238,6 +255,7 @@ internal sealed class LauncherJob {
 internal sealed class JobCardList:ListBox {
     readonly bool compact;
     int animation;
+    bool hasErrorRows;
     readonly ToolTip errorTip=new ToolTip{AutoPopDelay=18000,InitialDelay=350,ReshowDelay=150,ShowAlways=true};
     LauncherJob hovered;
     string hoverMessage="";
@@ -261,6 +279,7 @@ internal sealed class JobCardList:ListBox {
     internal void SelectJob(LauncherJob job){if(job!=null&&Items.Contains(job))SelectedItem=job;}
     internal void RefreshJobs(IList<LauncherJob> jobs,int tick){
         animation=tick;
+        bool errors=jobs.Any(j=>PhaseOf(j,j.Progress)==WorkPhase.Error);if(errors!=hasErrorRows){hasErrorRows=errors;AdjustHeight();}
         // Append without rebuilding: selection, focus and scroll survive progress updates.
         if(Items.Count<jobs.Count){
             bool follow=SelectedIndex<0||SelectedIndex==Items.Count-1;
@@ -280,7 +299,7 @@ internal sealed class JobCardList:ListBox {
         AdjustHeight();Invalidate();
     }
     void AdjustHeight(){
-        int target=Math.Max(Font.Height*3+19,LauncherSkin.Height(compact?72:88));
+        int target=Math.Max(Font.Height*(hasErrorRows?4:3)+19,LauncherSkin.Height(hasErrorRows?(compact?96:106):(compact?72:88)));
         if(compact&&ClientSize.Height>0)target=Math.Min(target,Math.Max(Font.Height+12,ClientSize.Height));
         if(ItemHeight!=target)ItemHeight=target;
     }
@@ -373,10 +392,13 @@ internal sealed class JobCardList:ListBox {
                 phase==WorkPhase.Complete?"完了":phase==WorkPhase.Working?"進捗計測不可":"";
             string msg=String.IsNullOrEmpty(p.Label)?j.Status:p.Label;
             if(phase==WorkPhase.Error){
-                string error=j.ErrorPreview;if(String.IsNullOrEmpty(error))error=j.Status;
+                string error=j.ErrorCardReason;if(String.IsNullOrEmpty(error))error=j.Status;
                 if(String.IsNullOrWhiteSpace(error))error="詳細なし（ジョブの終了状態を確認）";
                 int available=barY-y-line-1;
-                TextRenderer.DrawText(g,error,Font,new Rectangle(x,y+line,w,Math.Max(0,available)),accent,TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
+                if(available>=2*line){
+                    TextRenderer.DrawText(g,error,Font,new Rectangle(x,y+line,w,line),accent,flags);
+                    TextRenderer.DrawText(g,"対処: "+j.ErrorCardAction,Font,new Rectangle(x,y+2*line,w,Math.Max(0,available-line)),ink,TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
+                }else TextRenderer.DrawText(g,error+" / "+j.ErrorCardAction,Font,new Rectangle(x,y+line,w,Math.Max(0,available)),accent,TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
             }else{
             if(!String.IsNullOrEmpty(units)&&!(msg??"").Contains(units))msg=(msg??"")+"   "+units;
             TextRenderer.DrawText(g,msg??"",Font,new Rectangle(x,y+line,w,line),ink,flags);
@@ -406,6 +428,7 @@ internal sealed class JobWindow:Form {
     readonly Button openConsole=new SkinButton{Text="操作パネル",AutoSize=true};
     readonly Button stop=new SkinButton{Text="停止",AutoSize=true};
     readonly Button folder=new SkinButton{Text="キューを開く",AutoSize=true};
+    readonly Button copy=new SkinButton{Text="詳細コピー",AutoSize=true};
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=120};
     int tick;
     internal JobWindow(List<LauncherJob> source,Action<LauncherJob> onChanged){
@@ -413,12 +436,13 @@ internal sealed class JobWindow:Form {
         body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(8)};
         body.RowStyles.Add(new RowStyle(SizeType.Percent,65));body.RowStyles.Add(new RowStyle(SizeType.Percent,35));body.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
         body.Controls.Add(list,0,0);
-        detail.Dock=DockStyle.Fill;detail.Multiline=true;detail.ReadOnly=true;detail.ScrollBars=ScrollBars.Both;detail.WordWrap=false;body.Controls.Add(detail,0,1);
-        var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};bar.Controls.Add(openConsole);bar.Controls.Add(stop);bar.Controls.Add(folder);body.Controls.Add(bar,0,2);Controls.Add(body);
+        detail.Dock=DockStyle.Fill;detail.Multiline=true;detail.ReadOnly=true;detail.ScrollBars=ScrollBars.Vertical;detail.WordWrap=true;body.Controls.Add(detail,0,1);
+        var bar=new FlowLayoutPanel{Dock=DockStyle.Fill};bar.Controls.Add(openConsole);bar.Controls.Add(stop);bar.Controls.Add(folder);bar.Controls.Add(copy);body.Controls.Add(bar,0,2);Controls.Add(body);
         list.SelectedIndexChanged+=delegate{UpdateDetails();};
         openConsole.Click+=delegate{var j=Selected();if(j!=null&&j.Console!=null&&!j.Console.IsDisposed){j.Console.Show();j.Console.WindowState=FormWindowState.Normal;j.Console.Activate();}};
         stop.Click+=delegate{var j=Selected();if(j!=null&&stop.Enabled){changed(j);RefreshRows();}};
         folder.Click+=delegate{var j=Selected();if(j!=null&&!String.IsNullOrEmpty(j.QueueFolder))try{System.Diagnostics.Process.Start("explorer.exe","\""+j.QueueFolder+"\"");}catch(Exception ex){MessageBox.Show(ex.Message);}};
+        copy.Click+=delegate{if(!String.IsNullOrWhiteSpace(detail.Text))try{Clipboard.SetText(detail.Text);}catch(Exception ex){MessageBox.Show(ex.Message);}};
         timer.Tick+=delegate{RefreshRows();};timer.Start();FormClosed+=delegate{timer.Dispose();};RefreshRows();RefreshSkin();
     }
     internal void RefreshSkin(){
@@ -426,7 +450,7 @@ internal sealed class JobWindow:Form {
         BackColor=palette.Background;ForeColor=palette.Text;
         Font=LauncherSkin.FontFor(LauncherSkin.Current.FontSize,FontStyle.Regular);
         detail.BackColor=palette.Panel;detail.ForeColor=LauncherSkin.Ink(palette.Panel,palette.Text);
-        foreach(var button in new[]{openConsole,stop,folder}){
+        foreach(var button in new[]{openConsole,stop,folder,copy}){
             button.BackColor=palette.Panel;button.ForeColor=LauncherSkin.Ink(palette.Panel,palette.Text);
             button.FlatStyle=FlatStyle.Flat;button.FlatAppearance.BorderColor=palette.Border;
         }
@@ -443,7 +467,7 @@ internal sealed class JobWindow:Form {
         if(detail.Text!=value)detail.Text=value;
         openConsole.Enabled=j!=null&&j.Console!=null&&!j.Console.IsDisposed;
         stop.Enabled=j!=null&&j.CanStop;
-        folder.Enabled=j!=null&&!String.IsNullOrEmpty(j.QueueFolder);
+        folder.Enabled=j!=null&&!String.IsNullOrEmpty(j.QueueFolder);copy.Enabled=j!=null;
     }
 }
 internal static class BmaxClient {

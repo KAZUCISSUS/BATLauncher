@@ -1,6 +1,45 @@
-import math, json, pathlib, shutil, struct, subprocess, sys, tempfile, unittest, wave, zlib
+import math, json, pathlib, shutil, struct, subprocess, sys, tempfile, unittest, wave, zlib, os
+from unittest.mock import patch
 import WavMp3 as wav
 class WavTests(unittest.TestCase):
+    def test_media_handles_and_actionable_error(self):
+        with patch.object(wav.subprocess, "run", return_value=subprocess.CompletedProcess([],0,b"ok",b"")) as mock:
+            self.assertEqual(wav.media_run("音声情報取得",["ffprobe"]).stdout,b"ok")
+            self.assertEqual(mock.call_args.kwargs["stdin"],subprocess.DEVNULL)
+            self.assertEqual(mock.call_args.kwargs["stderr"],subprocess.PIPE)
+            self.assertEqual(mock.call_args.kwargs["stdout"],subprocess.PIPE)
+            wav.media_run("画像",["ffmpeg"],input=b"data")
+            self.assertNotIn("stdin",mock.call_args.kwargs)
+            self.assertEqual(mock.call_args.kwargs["input"],b"data")
+        err=OSError("invalid handle");err.winerror=6
+        with patch.object(wav.subprocess,"run",side_effect=err):
+            with self.assertRaises(wav.ConversionIssue) as cm:
+                wav.media_run("音声情報取得",["ffprobe"])
+        line=wav.error_line("fixture.wav",cm.exception,"unknown")
+        for text in ("工程: 音声情報取得","ffprobe","WinError 6","対処: Launcher","fixture.wav","元WAV保持"):
+            self.assertIn(text,line)
+        with patch.object(wav.subprocess,"run",return_value=subprocess.CompletedProcess([],1,b"",b"Unknown encoder libmp3lame")):
+            with self.assertRaises(wav.ConversionIssue) as cm:
+                wav.media_run("MP3変換",["ffmpeg"])
+        line=wav.error_line("fixture.wav",cm.exception,"unknown")
+        self.assertIn("終了コード 1",line);self.assertIn("Unknown encoder",line);self.assertIn("libmp3lameとloudnorm対応",line)
+    @unittest.skipUnless(os.name=="nt","Windows invalid standard handle regression")
+    def test_windows_invalid_parent_stdin(self):
+        # Replicate GUI launches with invalid STD_INPUT_HANDLE.
+        script = """
+import ctypes,sys,subprocess
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import WavMp3 as wav
+kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+kernel.SetStdHandle.argtypes=[ctypes.c_ulong,ctypes.c_void_p]
+kernel.SetStdHandle.restype=ctypes.c_int
+assert kernel.SetStdHandle(0xfffffff6,ctypes.c_void_p(-1))
+r=wav.media_run("test",[sys.executable,"-c","print('explicit handles ok')"])
+assert r.stdout.strip()==b"explicit handles ok"
+"""
+        result=subprocess.run([sys.executable,"-c",script,str(pathlib.Path(wav.__file__).parent)],capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr.decode("utf-8","replace"))
     def test_profiles(self):
         for code in ('2708','27008','20270008'):
             f=wav.profile(pathlib.Path(code+' Dark Gothic TANGO (9).wav'))
@@ -91,6 +130,8 @@ try{w.wavParts([new Uint8Array(15)],rate,meta,fs.readFileSync(process.argv[2]));
             out=p/'Dark Gothic TANGO [2708] 10.mp3'
             fail=subprocess.run(command,capture_output=True)
             self.assertNotEqual(fail.returncode,0)
+            diagnostic=fail.stdout.decode("utf-8","replace")
+            self.assertIn("工程:",diagnostic);self.assertIn("対処:",diagnostic);self.assertIn("ジャケット",diagnostic)
             self.assertFalse(out.exists())
             self.assertTrue(src.exists())
             def chunk(kind,data):

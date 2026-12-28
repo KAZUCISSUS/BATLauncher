@@ -516,6 +516,8 @@ Process-BASLightingFolder
         a.ObserveLog("SUCCESS 0 SKIPPED 0 FAILED 1");
         a.ObserveLog("終了コード 1");
         Check(a.ErrorPreview.Contains("ジャケット未取得")&&a.ErrorDetail.Contains("終了コード")&&!a.ErrorDetail.Contains("SUCCESS"),"Card error reason retained rather than generic summary");
+        a.ObserveLog("[ERROR] 工程: 音声情報取得 / 原因: ffprobe WinError 6 / 対処: Launcher再起動 / 対象: fixture.wav / 詳細: invalid handle");
+        Check(a.ErrorCardReason.Contains("音声情報取得")&&a.ErrorCardReason.Contains("WinError 6")&&a.ErrorCardAction=="Launcher再起動"&&a.ErrorDetail.Contains("fixture.wav"),"Actionable card diagnostics prioritize structured error");
         Check(JobCardList.FillWidth(a.Progress,WorkPhase.Working,80)==30,"Card uses actual completed count");
         Check(JobCardList.FillWidth(new WorkProgress(WorkPhase.Working),WorkPhase.Working,80)==0,"Unknown card has no invented percent");
         Check(JobCardList.FillWidth(new WorkProgress(WorkPhase.Complete),WorkPhase.Complete,80)==80,"Completion fills card");

@@ -4,6 +4,95 @@ from pathlib import Path
 from functools import lru_cache
 
 
+class ConversionIssue(Exception):
+    def __init__(self, stage, reason, action, detail=""):
+        self.stage, self.reason, self.action, self.detail = stage, reason, action, detail
+        super().__init__(reason)
+
+def one_line(value, limit=1600):
+    return " ".join(str(value).split())[:limit]
+
+def failure(exc, stage):
+    if isinstance(exc, ConversionIssue):
+        return exc
+    message = one_line(exc) or type(exc).__name__
+    win = getattr(exc, "winerror", None)
+    if win == 6:
+        reason = "Windows入出力ハンドル異常 (WinError 6)"
+        action = "Launcherを再起動して再実行。再発時は詳細の工程とツール名を確認"
+    elif win in (32, 33) or isinstance(exc, PermissionError):
+        reason = "ファイル使用中・アクセス拒否"
+        action = "対象ファイルをプレイヤー・Mp3tag等で閉じ、保存先の書込権限を確認"
+    elif win == 112 or getattr(exc, "errno", None) == 28:
+        reason, action = "保存先の空き容量不足", "出力先ドライブの空き容量を確保"
+    elif isinstance(exc, FileNotFoundError):
+        reason, action = "必要なファイルが見つからない", "詳細のパスが存在するか確認し、再選択"
+    elif "既存MP3" in message or "上書き" in message:
+        reason, action = message, "既存MP3を確認し、必要なら別フォルダへ退避して再実行"
+    elif "複数" in message and ("表紙" in message or "ジャケット" in message):
+        reason, action = message, "該当する画像を確認して、正しい1枚だけを検索対象に残す（他は別フォルダへ退避）"
+    elif "ジャケット" in message or "表紙" in message or "COVER" in message:
+        reason, action = message, "正しい曲のJPEG/PNGまたはWebPをWAVと同名で同じフォルダに置く。曲ID指定の場合は該当曲の素材を再取得"
+    elif any(x in message for x in ("曲長", "曲ID", "曲順", "PCM", "録音", "リスト", "ID3", "RIFF", "WAV chunk")):
+        reason, action = message, "元WAVを再生確認し、必要なら正しいプレイリストの曲順・ジャケットを再取得または再録音"
+    elif any(x in message for x in ("管理番号", "日付形式", "出力名", "名前", "連番")):
+        reason, action = message, "元WAV名と連番を確認。例: 2711 Dark Gothic TANGO (1).wav。出力重複の場合は対象を分ける"
+    elif any(x in message for x in ("無音", "音量", "duration", "channel", "sample rate", "320 kbps", "decode", "Encoded", "Audio stream")):
+        reason, action = message, "元WAVを正常に再生できるか確認し、音量・長さ・形式が異常なら再録音"
+    else:
+        reason, action = message, "詳細の工程・対象ファイル・元エラーを確認。入力や保存先を確認してから再実行"
+    return ConversionIssue(stage, reason, action, type(exc).__name__ + ": " + message)
+
+def error_line(source, exc, stage):
+    issue = failure(exc, stage)
+    return "[ERROR] 工程: " + one_line(issue.stage) + " / 原因: " + one_line(issue.reason, 260) + " / 対処: " + one_line(issue.action, 350) + " / 対象: " + str(source) + " / 詳細: " + one_line(issue.detail) + " / 元WAV保持"
+
+def checked(stage, fn, *args):
+    try:
+        return fn(*args)
+    except ConversionIssue:
+        raise
+    except Exception as exc:
+        raise failure(exc, stage) from exc
+
+def media_run(stage, command, *, input=None, stdout=subprocess.PIPE, text=False):
+    # BATLauncher is a GUI process: never inherit its possibly invalid stdin,
+    # stdout or stderr. -nostdin alone does not fix CreateProcess handle setup.
+    tool = str(command[0])
+    options = dict(stdout=stdout, stderr=subprocess.PIPE,
+                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    if input is None:
+        options["stdin"] = subprocess.DEVNULL
+    else:
+        options["input"] = input
+    if text:
+        options.update(text=True, encoding="utf-8", errors="replace")
+    try:
+        result = subprocess.run(command, **options)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 6:
+            raise ConversionIssue(stage, tool + " 起動時の入出力ハンドル異常 (WinError 6)",
+                "Launcherを再起動して再実行。再発時はFFmpeg/ffprobeの実行ファイルを確認",
+                type(exc).__name__ + ": " + one_line(exc)) from exc
+        if isinstance(exc, FileNotFoundError):
+            raise ConversionIssue(stage, tool + " が見つかりません",
+                "FFmpeg一式をLauncherフォルダまたはPATHに配置", one_line(exc)) from exc
+        raise failure(exc, stage) from exc
+    if result.returncode:
+        detail = result.stderr.decode("utf-8", "replace") if isinstance(result.stderr, bytes) else (result.stderr or "")
+        short = one_line(detail, 350)
+        if "no space left" in short.lower():
+            action = "出力先ドライブの空き容量を確保"
+        elif "permission denied" in short.lower() or "access is denied" in short.lower():
+            action = "対象ファイルを閉じ、保存先の書込権限を確認"
+        elif "unknown encoder" in short.lower() or "no such filter" in short.lower():
+            action = "libmp3lameとloudnorm対応のFFmpegに入れ替え"
+        else:
+            action = "詳細のツール出力を確認。元WAVまたは指定画像を正常に開けるか確認"
+        raise ConversionIssue(stage, f"{tool} 終了コード {result.returncode}", action,
+                              one_line(detail) or "ツールのエラー出力なし")
+    return result
+
 DELETE_AFTER_VERIFY = False
 
 BITRATE = "320k"
@@ -405,10 +494,10 @@ def cover_file(source, output):
     p = matches[0]
     data = p.read_bytes()
     if p.suffix.lower() == '.webp':
-        data = subprocess.run(
+        data = media_run("WebPジャケット変換",
             ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0",
              "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"],
-            input=data, stdout=subprocess.PIPE, check=True).stdout
+            input=data).stdout
     print("[COVER] " + p.name)
     return data
 
@@ -422,10 +511,10 @@ def picture_type(data):
 def check_picture(data):
     picture_type(data)
     # 画像として実際にデコードできることを検証。元のJPEG・PNGは再圧縮しない。
-    r = subprocess.run(
+    r = media_run("ジャケット画像検証",
         ["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", "pipe:0",
          "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24",
-         "-f", "rawvideo", "pipe:1"], input=data, stdout=subprocess.PIPE, check=True)
+         "-f", "rawvideo", "pipe:1"], input=data)
     if len(r.stdout) != 3:
         raise ValueError("表紙の読み込みに失敗しました")
 
@@ -846,7 +935,7 @@ def recording_binding(path, original_id3=None):
 
 def probe(path):
 
-    result = subprocess.run(
+    result = media_run("音声情報取得 (ffprobe)",
         [
             "ffprobe",
             "-v", "error",
@@ -855,11 +944,7 @@ def probe(path):
             "-of", "json",
             str(path)
         ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True
+        text=True
     )
 
     return json.loads(result.stdout)
@@ -888,9 +973,9 @@ def get_audio_info(path):
     raise RuntimeError("Audio stream not found")
 
 def normalize_measure(path):
-    result = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-xerror", "-i", str(path),
+    result = media_run("音量測定 (-13 LUFS)", ["ffmpeg", "-hide_banner", "-nostdin", "-xerror", "-i", str(path),
         "-map", "0:a:0", "-af", "loudnorm=I=-13:TP=-1:LRA=50:print_format=json",
-        "-f", "null", "-"], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, check=True)
+        "-f", "null", "-"], stdout=subprocess.DEVNULL)
     report = result.stderr.decode("utf-8", "replace")
     match = re.search(r'\{\s*"input_i".*?\}', report, re.S)
     if not match:
@@ -952,10 +1037,10 @@ def convert(source, fields, output, test_mode):
         return "skip"
 
     original_stat = source.stat()
-    original_info = get_audio_info(source)
-    original_id3 = read_id3(source)
-    recording_binding(source, original_id3)
-    item = identify_track(source, fields, original_info['duration'], original_id3)
+    original_info = checked("元WAV音声情報", get_audio_info, source)
+    original_id3 = checked("元WAVタグ読取", read_id3, source)
+    checked("録音メタデータ検証", recording_binding, source, original_id3)
+    item = checked("曲ID・曲順照合", identify_track, source, fields, original_info['duration'], original_id3)
     if item:
         apply_account_artist(fields, source.parent, item[0])
     if fields:
@@ -976,7 +1061,7 @@ def convert(source, fields, output, test_mode):
             command += ["-map_metadata", "-1", "-id3v2_version", "0"]
         else:
             command += ["-map_metadata", "0", "-id3v2_version", "3"]
-        subprocess.run(command + [str(encoded)], check=True)
+        media_run("MP3 320kbps変換", command + [str(encoded)], stdout=subprocess.DEVNULL)
         if not encoded.is_file() or not encoded.stat().st_size:
             raise RuntimeError("Encoded file missing or empty")
 
@@ -986,14 +1071,14 @@ def convert(source, fields, output, test_mode):
             baseline = take_encoder_tag(src)
             tag = original_id3 if original_id3 is not None else baseline
             if fields:
-                tag, picture = update_tag(tag, fields, source, output, item)
+                tag, picture = checked("タグ・ジャケット埋め込み", update_tag, tag, fields, source, output, item)
                 verify_id3(tag, fields, picture)
                 if item and [x[10:].rstrip(bytes(1)) for k,x in split_id3(tag)[1] if k == 'WOAF'] != [
                         ('https://suno.com/song/' + item[0]).encode('ascii')]:
                     raise ValueError('Suno URL verification failed')
                 tail = trailing_tags(tag, fields, picture)
             else:
-                tag, picture = preserve_with_cover(tag, source, output)
+                tag, picture = checked("ジャケット取得", preserve_with_cover, tag, source, output)
             expected_length = encoded.stat().st_size - src.tell() + len(tag or b'') + len(tail)
             with partial.open("xb") as dst:
                 dst.write(tag or b'')
@@ -1033,11 +1118,11 @@ def convert(source, fields, output, test_mode):
         if not math.isfinite(loudness) or abs(loudness + 13) > 1.0:
             raise ValueError(f"目標音量と不一致: {loudness:.2f} LUFS")
         print(f"[LOUDNESS] 検証 {loudness:.2f} LUFS")
-        result = subprocess.run([
+        result = media_run("完成MP3デコード検証", [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
             "-nostats", "-progress", "pipe:1",
             "-i", str(partial), "-map", "0:a:0", "-f", "null", "-"
-        ], check=True, stdout=subprocess.PIPE)
+        ])
         times = re.findall(rb"(?m)^out_time_(?:us|ms)=([0-9]+)", result.stdout)
         if not times or b"progress=end" not in result.stdout:
             raise RuntimeError("Failed to verify decoded audio length")
@@ -1048,7 +1133,7 @@ def convert(source, fields, output, test_mode):
         ensure_same(source, original_stat)
         os.utime(partial, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
         verified_stat = partial.stat()
-        publish(partial, output)
+        checked("完成MP3保存", publish, partial, output)
         verify_bytes(output, tag, tail, expected_length)
         ensure_same(output, verified_stat)
         print(f"[OK] {output}  {original_stat.st_size/1048576:.2f} -> {expected_length/1048576:.2f} MB")
@@ -1100,18 +1185,18 @@ def main():
             if f and not recording_binding(src):
                 groups.setdefault((src.parent, recording_key(f)), []).append(src)
         except Exception as exc:
-            blocked[src] = str(exc)
+            blocked[src] = failure(exc, "ファイル名・録音タグ解析")
     for (_, title), group in groups.items():
         if stop.exists(): return 130
         try:
             resolve_group(group, title)
         except Exception as exc:
-            for src in group: blocked[src] = str(exc)
+            for src in group: blocked[src] = failure(exc, "曲順・曲ID照合")
     plan, counts = [], {}
     failed = success = skipped = 0
     for src in files:
         try:
-            if src in blocked: raise ValueError(blocked[src])
+            if src in blocked: raise blocked[src]
             fields = profile(src)
             if not fields and looks_numbered(src):
                 raise ValueError('管理番号付き曲の名前を認識できません')
@@ -1121,7 +1206,7 @@ def main():
             plan.append((src, fields, output, key))
         except Exception as exc:
             failed += 1
-            print('[ERROR]', src.name, exc)
+            print(error_line(src, exc, '変換前のファイル名・タグ確認'))
     print(f'[WAV_PROGRESS] {failed} {len(files)}')
     for index, (source, fields, output, key) in enumerate(plan, 1):
         if stop.exists(): return 130
@@ -1135,7 +1220,7 @@ def main():
                 skipped += 1
         except Exception as exc:
             failed += 1
-            print('[ERROR]', source.name, exc, '/ 元WAV保持')
+            print(error_line(source, exc, 'MP3変換・タグ検証・保存'))
         print(f'[WAV_PROGRESS] {len(files)-len(plan)+index} {len(files)}')
     print(f'SUCCESS {success}  SKIPPED {skipped}  FAILED {failed}  TOTAL {len(files)}')
     return 1 if failed else 0
@@ -1144,5 +1229,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except Exception as exc:
-        print('[ERROR]', exc)
+        print(error_line('入力・保存先設定', exc, '起動準備'))
         sys.exit(1)

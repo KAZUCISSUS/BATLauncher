@@ -274,7 +274,8 @@ class Launcher : Form {
         var logMenu=new ContextMenuStrip();logMenu.Items.Add("カード / 詳細ログ切替",null,delegate{ToggleLog();});
         jobCards.RequestStop=RequestJobStop;
         var stopItem=logMenu.Items.Add("選択ジョブを停止",null,delegate{if(jobCards.SelectedJob!=null)RequestJobStop(jobCards.SelectedJob);});
-        logMenu.Opening+=delegate{stopItem.Enabled=!textLogVisible&&jobCards.SelectedJob!=null&&jobCards.SelectedJob.CanStop;};
+        var copyErrorItem=logMenu.Items.Add("エラー詳細をコピー",null,delegate{var j=jobCards.SelectedJob;if(j!=null&&!String.IsNullOrEmpty(j.ErrorDetail))try{Clipboard.SetText("#"+j.Id+" "+j.Preset.Name+Environment.NewLine+j.ErrorDetail);}catch(Exception ex){MessageBox.Show(this,ex.Message);}});
+        logMenu.Opening+=delegate{stopItem.Enabled=!textLogVisible&&jobCards.SelectedJob!=null&&jobCards.SelectedJob.CanStop;copyErrorItem.Enabled=!textLogVisible&&jobCards.SelectedJob!=null&&!String.IsNullOrEmpty(jobCards.SelectedJob.ErrorDetail);};
         jobCards.ContextMenuStrip=logMenu;log.ContextMenuStrip=logMenu;FormClosed+=delegate{logMenu.Dispose();};
         jobCards.DoubleClick+=delegate{if(jobCards.SelectedJob!=null)ShowJobs(jobCards.SelectedJob);};
         jobCards.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Enter&&jobCards.SelectedJob!=null){ShowJobs(jobCards.SelectedJob);e.Handled=true;e.SuppressKeyPress=true;}else if(e.KeyCode==Keys.Delete&&jobCards.SelectedJob!=null){RequestJobStop(jobCards.SelectedJob);e.Handled=true;e.SuppressKeyPress=true;}};

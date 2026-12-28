@@ -25,8 +25,8 @@ internal static class AudioNormalizer {
     }
     internal static string RunTool(string tool,IEnumerable<string> args,CancellationToken token){
         token.ThrowIfCancellationRequested();
-        using(var proc=new Process{StartInfo=new ProcessStartInfo{FileName=tool,Arguments=String.Join(" ",args.Select(Quote)),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8}}){
-            proc.Start();
+        using(var proc=new Process{StartInfo=new ProcessStartInfo{FileName=tool,Arguments=String.Join(" ",args.Select(Quote)),UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8}}){
+            proc.Start();proc.StandardInput.Close();
             using(token.Register(delegate{try{if(!proc.HasExited)proc.Kill();}catch{}})){
                 var stdout=proc.StandardOutput.ReadToEndAsync();string stderr=proc.StandardError.ReadToEnd();
                 proc.WaitForExit();string output=stdout.GetAwaiter().GetResult();token.ThrowIfCancellationRequested();
@@ -245,13 +245,14 @@ internal static class WavMp3Converter {
             File.WriteAllText(manifest,new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new{inputs=inputs,media=media,stop=marker}),new UTF8Encoding(false));
             var args=new List<string>();
             args.AddRange(new[]{"-X","utf8","-u",script,manifest});
-            var start=new ProcessStartInfo{FileName=python,Arguments=String.Join(" ",args.Select(AudioNormalizer.Quote)),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+            var start=new ProcessStartInfo{FileName=python,Arguments=String.Join(" ",args.Select(AudioNormalizer.Quote)),UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
             start.EnvironmentVariables["PATH"]=Path.GetDirectoryName(ffmpeg)+Path.PathSeparator+Path.GetDirectoryName(ffprobe)+Path.PathSeparator+(Environment.GetEnvironmentVariable("PATH")??"");
             log("[Launcher] WAV → MP3 内蔵専用処理 / BAT起動・登録なし");
             using(var process=new Process{StartInfo=start}){
                 process.OutputDataReceived+=(s,e)=>{if(e.Data!=null){var m=Regex.Match(e.Data,@"^\[WAV_PROGRESS\] (\d+) (\d+)$");if(m.Success)progress(int.Parse(m.Groups[1].Value),int.Parse(m.Groups[2].Value));else log(e.Data);}};
                 process.ErrorDataReceived+=(s,e)=>{if(!String.IsNullOrWhiteSpace(e.Data))log(e.Data);};
-                process.Start();process.BeginOutputReadLine();process.BeginErrorReadLine();
+                try{process.Start();process.StandardInput.Close();}catch(System.ComponentModel.Win32Exception ex){throw new IOException("工程: 内蔵Python起動 / 原因: Win32 "+ex.NativeErrorCode+" / 対処: Launcherを再起動し、Python実行ファイルを確認 / 詳細: "+python+" / "+ex.Message,ex);}
+                process.BeginOutputReadLine();process.BeginErrorReadLine();
                 bool requested=false;
                 while(!process.WaitForExit(100)){if(!requested&&stop()){File.WriteAllText(marker,"stop");requested=true;}}
                 process.WaitForExit();return process.ExitCode;
