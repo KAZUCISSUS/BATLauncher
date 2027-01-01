@@ -14,28 +14,36 @@ function harness(enabled=true){
  }
  const noop=()=>({connect(){},disconnect(){}});
  class AudioContext{
-  constructor(){this.sampleRate=48000;this.destination={};}
+  constructor(){this.sampleRate=48000;this.destination={};this.audioWorklet={addModule:async()=>{}};}
   resume(){return Promise.resolve();}
   createMediaStreamSource(){return noop();}
-  createScriptProcessor(){const node=noop();nodes.push(node);return node;}
   createGain(){return {...noop(),gain:{value:1}};}
  }
+ class AudioWorkletNode{
+  constructor(){Object.assign(this,noop());nodes.push(this);this.frames=0;this.seq=0;this.active=false;this.port={close(){},onmessage:null,postMessage:m=>{
+   if(m.kind==='start')this.active=true;
+   else if(m.kind==='stop'){this.active=false;queueMicrotask(()=>this.port.onmessage?.({data:{kind:'done',frames:this.frames,chunks:this.seq,gapFrames:this.gapFrames||0,gaps:this.gapFrames?[{at:128,length:this.gapFrames}]:[]}}));}
+  }};}
+  sample(){const frames=4096,bytes=new Int16Array(frames*2).fill(1000).buffer;if(!this.active)return;
+   this.port.onmessage?.({data:{kind:'audio'}});
+   this.port.onmessage?.({data:{kind:'pcm',seq:this.seq++,start:this.frames,frames,bytes}});this.frames+=frames;}
+ }
  const send=m=>window.dispatchEvent(new CustomEvent('suno-recorder-command',{detail:JSON.stringify(m)}));
- const context={window,document,HTMLMediaElement:Media,AudioContext,CustomEvent,AbortController,URL,location,navigator:{mediaSession:null},crypto:require('node:crypto').webcrypto,setInterval:(fn,t)=>{const h=setInterval(fn,t);h.unref();timers.add(h);return h;},clearInterval};
+ const context={window,document,HTMLMediaElement:Media,AudioContext,AudioWorkletNode,ArrayBuffer,CustomEvent,AbortController,URL,location,DOMException,setTimeout,clearTimeout,navigator:{mediaSession:null},crypto:require('node:crypto').webcrypto,setInterval:(fn,t)=>{const h=setInterval(fn,t);h.unref();timers.add(h);return h;},clearInterval};
  vm.runInNewContext(fs.readFileSync(__dirname+'/player.js','utf8'),context);
- send({kind:'config',token:'test',enabled});
- function sample(){const data=Float32Array.from({length:4096},()=>.2);nodes.at(-1).onaudioprocess({inputBuffer:{numberOfChannels:2,getChannelData:()=>data}});}
+ send({kind:'config',token:'test',enabled,moduleURL:'https://suno.com/worklet.js'});
+ function sample(){nodes.at(-1).sample();}
  return {Media,events,send,sample,nodes,close:()=>{for(const t of timers)clearInterval(t);}};
 }
 test('ordinary play starts each track automatically, independent of order',async()=>{
- const h=harness();try{for(const id of [ids[2],ids[0],ids[1]]){const a=new h.Media(id);await a.play();h.sample();a.end();}
+ const h=harness();try{for(const id of [ids[2],ids[0],ids[1]]){const a=new h.Media(id);await a.play();h.sample();a.end();await Promise.resolve();}
  assert.equal(h.events.filter(m=>m.kind==='start').length,3);assert.equal(h.events.filter(m=>m.kind==='finish').length,3);
  assert.deepEqual(h.events.filter(m=>m.kind==='finish').map(m=>m.source),[ids[2],ids[0],ids[1]].map(x=>'https://cdn1.suno.ai/'+x+'.mp3'));
  }finally{h.close();}
 });
 test('off does not record and native playback continues',async()=>{const h=harness(false);try{const a=new h.Media(ids[0]);await a.play();assert.equal(a.paused,false);assert.equal(h.events.length,0);}finally{h.close();}});
 test('seek discards and leaves playback alone',async()=>{const h=harness();try{const a=new h.Media(ids[0]);await a.play();a.currentTime=.5;a.dispatchEvent(new Event('seeking'));assert.equal(a.paused,false);assert.ok(h.events.some(m=>m.kind==='discard'));assert.ok(!h.events.some(m=>m.kind==='finish'));}finally{h.close();}});
-test('last track stops recording repeat, not the player',async()=>{const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();const key=h.events.find(m=>m.kind==='start').key;h.send({kind:'identified',token:'test',key,position:10,final:true});a.end();const b=new h.Media(ids[1]);await b.play();assert.equal(b.paused,false);assert.equal(h.events.filter(m=>m.kind==='start').length,1);}finally{h.close();}});
+test('last track stops recording repeat, not the player',async()=>{const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();const key=h.events.find(m=>m.kind==='start').key;h.send({kind:'identified',token:'test',key,position:10,final:true});a.end();await Promise.resolve();const b=new h.Media(ids[1]);await b.play();assert.equal(b.paused,false);assert.equal(h.events.filter(m=>m.kind==='start').length,1);}finally{h.close();}});
 const {resolveRecordingIdentity}=require('./identity.js');
 test('same-name songs resolved by UUID even when order differs',()=>{
  const snap={playlist:ids[0],ordered:true,total:3,rows:ids.map(id=>({id,title:'2704 Balkan Cabaret Rock',duration:172}))};
@@ -46,20 +54,20 @@ test('same-name songs resolved by UUID even when order differs',()=>{
 });
 test('explicit pause terminates capture, even without ended',async()=>{
  const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();a.currentTime=.4;a.pause();
- assert.equal(h.nodes.at(-1).onaudioprocess,null);
+ assert.equal(h.nodes.at(-1).port.onmessage,null);
  assert.ok(h.events.some(m=>m.kind==='ending'&&!m.complete));
  assert.ok(h.events.some(m=>m.kind==='discard'));assert.ok(!h.events.some(m=>m.kind==='finish'));
  }finally{h.close();}
 });
 test('same media element advances without ended: previous complete song is sealed',async()=>{
  const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();a.currentTime=.995;a.dispatchEvent(new Event('timeupdate'));
- a.src='https://cdn1.suno.ai/'+ids[1]+'.mp3';a.currentTime=0;a.dispatchEvent(new Event('emptied'));await a.play();h.sample();a.end();
+ a.src='https://cdn1.suno.ai/'+ids[1]+'.mp3';a.currentTime=0;a.dispatchEvent(new Event('emptied'));await a.play();h.sample();a.end();await Promise.resolve();
  assert.equal(h.events.filter(m=>m.kind==='finish').length,2);
  assert.deepEqual(h.events.filter(m=>m.kind==='finish').map(m=>m.source),ids.slice(0,2).map(id=>'https://cdn1.suno.ai/'+id+'.mp3'));
  }finally{h.close();}
 });
 test('pause event without calling pause() still tears down capture',async()=>{
- const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();a.currentTime=.4;a.paused=true;a.dispatchEvent(new Event('pause'));assert.equal(h.nodes.at(-1).onaudioprocess,null);assert.ok(h.events.some(m=>m.kind==='discard'));}finally{h.close();}
+ const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();a.currentTime=.4;a.paused=true;a.dispatchEvent(new Event('pause'));assert.equal(h.nodes.at(-1).port.onmessage,null);assert.ok(h.events.some(m=>m.kind==='discard'));}finally{h.close();}
 });
 test('real PCM bytes create tagged WAV; each song gets its own ID',()=>{
  const {wavParts}=require('./payload.js'),rate=48000,chunk=new Uint8Array(rate*4);chunk[0]=1;
@@ -89,9 +97,10 @@ test('worker and offscreen deliver two WAVs and stop REC immediately; saved hist
  const data=Buffer.alloc(48000*4,1).toString('base64');
  for(let i=0;i<2;i++){
   const key='track'+i,meta={id:ids[i],title:'same name',playlist:ids[2],position:i+1,total:2,duration:5.63};
-  assert.ok((await send({kind:'begin',key})).ok);await send({kind:'audio',key});await send({kind:'identified',key,meta});await send({kind:'chunk',key,data});await send({kind:'ending',key,complete:true});
-  assert.equal(badges.at(-1),'SAVE');assert.ok((await send({kind:'finish',key,meta,rate:48000,samples:48000})).ok);assert.equal(badges.at(-1),'OK');
+  assert.ok((await send({kind:'begin',key})).ok);await send({kind:'audio',key});await send({kind:'identified',key,meta});assert.ok((await run(offListener,{target:'recorder',kind:'chunk',key,data,seq:0,start:0},{tab:{id:7},url:'https://suno.com/playlist/test'})).ok);await send({kind:'ending',key,complete:true});
+  assert.equal(badges.at(-1),'SAVE');assert.ok((await send({kind:'finish',key,meta,rate:48000,samples:48000,chunks:1})).ok);assert.equal(badges.at(-1),'⚠');
  }
+ await send({kind:'begin',key:'gap'});const bad=await run(offListener,{target:'recorder',kind:'chunk',key:'gap',data,seq:1,start:0},{tab:{id:7},url:'https://suno.com/playlist/test'});assert.equal(bad.ok,false);await send({kind:'discard',key:'gap',message:bad.message});
  await send({kind:'begin',key:'pause'});await send({kind:'audio',key:'pause'});assert.equal(badges.at(-1),'REC');await send({kind:'ending',key:'pause',complete:false});assert.notEqual(badges.at(-1),'REC');await send({kind:'discard',key:'pause',message:'途中停止'});
  const st=await send({kind:'status',tab:7});assert.equal(st.jobs.filter(j=>j.phase==='saved').length,2);assert.equal(st.jobs[0].phase,'stopped');assert.equal(files.length,2);assert.ok(files[0].includes(Buffer.from(ids[0])));assert.ok(files[1].includes(Buffer.from(ids[1])));assert.ok(st.jobs.filter(j=>j.phase==='saved').every(j=>j.message.includes('録音 1.00秒（元曲 5.63秒）')));
 });
@@ -107,4 +116,45 @@ test('167.37s actually captured from 172s source is saved unchanged and bound to
  assert.throws(()=>wavParts([new Uint8Array(15)],rate,meta,Uint8Array.of(255,216,255,217)),/PCM/);
  const snap={playlist:ids[2],ordered:true,total:1,rows:[{id:ids[0],title:meta.title,duration:172}]};
  assert.equal(resolveRecordingIdentity(snap,ids[0],[],[],167.37,'',1).id,ids[0]);
+});
+
+
+test('recording flush waits for worklet acknowledgement and detects frame gaps',async()=>{
+ const h=harness();try{
+  const a=new h.Media(ids[0]);await a.play();h.sample();a.end();
+  assert.equal(h.events.filter(m=>m.kind==='finish').length,0);
+  await Promise.resolve();assert.equal(h.events.filter(m=>m.kind==='finish').length,1);
+  const b=new h.Media(ids[1]);await b.play();h.sample();h.nodes.at(-1).gapFrames=4800;b.end();await Promise.resolve();
+  assert.equal(h.events.filter(m=>m.kind==='finish').length,1);
+  assert.ok(h.events.some(m=>m.kind==='discard'&&m.message.includes('0.100秒')));
+ }finally{h.close();}
+});
+test('actual worklet preserves stereo, partial final block, and reports input-frame gaps',()=>{
+ const messages=[];let PCM;
+ const context={AudioWorkletProcessor:class{constructor(){this.port={postMessage:m=>messages.push(m)};}},registerProcessor:(_,klass)=>PCM=klass,Int16Array,Float32Array,currentFrame:0};
+ vm.createContext(context);vm.runInContext(fs.readFileSync(__dirname+'/pcm-worklet.js','utf8'),context);
+ const p=new PCM();p.port.onmessage({data:{kind:'start'}});
+ const a=new Float32Array(128).fill(.25),b=new Float32Array(128).fill(-.5);
+ p.process([[a,b]],[]);
+ context.currentFrame=128;p.process([[]],[]);
+ context.currentFrame=256;p.process([[a,b]],[]);
+ p.port.onmessage({data:{kind:'stop'}});
+ const chunk=messages.find(m=>m.kind==='pcm'),done=messages.find(m=>m.kind==='done');
+ assert.equal(chunk.seq,0);assert.equal(chunk.start,0);assert.equal(chunk.frames,256);
+ assert.deepEqual([...new Int16Array(chunk.bytes).slice(0,4)],[8192,-16384,8192,-16384]);
+ assert.equal(done.frames,256);assert.equal(done.chunks,1);assert.equal(done.gapFrames,128);assert.equal(done.gaps[0].at,128);
+});
+
+test('actual worklet batches full 1MiB plus partial final block in order',()=>{
+ const out=[];let PCM;
+ const context={AudioWorkletProcessor:class{constructor(){this.port={postMessage:m=>out.push(m)};}},registerProcessor:(_,klass)=>PCM=klass,Int16Array,Float32Array,currentFrame:0};
+ vm.createContext(context);vm.runInContext(fs.readFileSync(__dirname+'/pcm-worklet.js','utf8'),context);
+ const p=new PCM();p.port.onmessage({data:{kind:'start'}});
+ const a=new Float32Array(128).fill(.1);
+ for(let i=0;i<2049;i++){context.currentFrame=i*128;p.process([[a]],[]);}
+ context.currentFrame+=128;p.process([[]],[]); // trailing empty input is not an interior gap
+ p.port.onmessage({data:{kind:'stop'}});
+ const chunks=out.filter(m=>m.kind==='pcm'),done=out.find(m=>m.kind==='done');
+ assert.deepEqual(chunks.map(c=>[c.seq,c.start,c.bytes.byteLength]),[[0,0,1048576],[1,262144,512]]);
+ assert.equal(done.frames,262272);assert.equal(done.gapFrames,0);
 });

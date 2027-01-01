@@ -39,7 +39,7 @@ function snapshot(){
 }
 const emit=detail=>window.dispatchEvent(new CustomEvent('suno-recorder-command',{detail:JSON.stringify(detail)}));
 const tracks=new Map();let enabled=false,previous='',previousPlaylist='';
-async function configure(){const data=await chrome.storage.local.get('autoRecord');enabled=data.autoRecord===true;session??=crypto.randomUUID();emit({kind:'config',enabled,token:session});if(enabled)chrome.runtime.sendMessage({kind:'ready'}).catch(()=>{});}
+async function configure(){const data=await chrome.storage.local.get('autoRecord');enabled=data.autoRecord===true;session??=crypto.randomUUID();emit({kind:'config',enabled,token:session,moduleURL:chrome.runtime.getURL('pcm-worklet.js')});if(enabled)chrome.runtime.sendMessage({kind:'ready'}).catch(()=>{});}
 chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.autoRecord)configure().catch(()=>{});});
 configure().catch(()=>{});
 window.addEventListener('DOMContentLoaded',()=>configure().catch(()=>{}),{once:true});
@@ -61,7 +61,7 @@ function identify(m,t){
 }
 function enqueue(t,fn){t.queue=t.queue.then(fn).catch(e=>{t.error=e.message||String(e);chrome.runtime.sendMessage({kind:'error',key:t.key,message:t.error}).catch(()=>{});});}
 async function request(m){const r=await chrome.runtime.sendMessage(m);if(!r?.ok)throw Error(r?.message||'録音処理失敗');return r;}
-function base64(bytes){const a=new Uint8Array(bytes);let s='';for(let i=0;i<a.length;i+=8192)s+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(s);}
+function base64(bytes){const a=new Uint8Array(bytes);if(typeof a.toBase64==='function')return a.toBase64();let s='';for(let i=0;i<a.length;i+=8192)s+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(s);}
 window.addEventListener('message',e=>{
  if(e.source!==window||e.origin!==location.origin)return;
  const m=e.data;if(!m||m.sunoRecorder!==session)return;
@@ -79,17 +79,20 @@ window.addEventListener('message',e=>{
   try{const meta=identify(m,t);if(meta){t.meta=meta;previous=meta.id;previousPlaylist=t.playlist;emit({kind:'identified',token:session,key:m.key,position:meta.position,final:meta.total>0&&meta.position===meta.total});chrome.runtime.sendMessage({kind:'identified',key:m.key,meta}).catch(()=>{});}}catch{}
   return;
  }
- if(m.kind==='pcm'&&m.bytes instanceof ArrayBuffer&&m.bytes.byteLength<=1048576){
-  const data=base64(m.bytes);enqueue(t,()=>request({kind:'chunk',key:m.key,data}));return;
+ if(m.kind==='pcm'){
+  if(!(m.bytes instanceof ArrayBuffer)||!m.bytes.byteLength||m.bytes.byteLength>1048576){t.error='録音PCM転送サイズ不正';return;}
+  // begin has already prepared the offscreen document; send PCM directly.
+  enqueue(t,()=>request({target:'recorder',kind:'chunk',key:m.key,data:base64(m.bytes),seq:m.seq,start:m.start}));return;
  }
  if(m.kind==='finish'||m.kind==='discard'){
   tracks.delete(m.key);
   enqueue(t,async()=>{
    if(m.kind==='discard'||t.error||!t.meta){await request({kind:'discard',key:m.key,message:t.error||m.message||'再生曲IDとジャケットを特定できなかったため保存しません。'});return;}
    const meta={...t.meta,duration:m.duration};
-   const r=await request({kind:'finish',key:m.key,meta,rate:m.rate,samples:m.samples});
+   const r=await request({kind:'finish',key:m.key,meta,rate:m.rate,samples:m.samples,chunks:m.chunks});
    if(r.done)emit({kind:'playlistDone',token:session,playlist:t.playlist});
   });
  }
 });
 })();
+

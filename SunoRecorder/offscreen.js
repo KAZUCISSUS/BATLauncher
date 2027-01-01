@@ -16,6 +16,8 @@ async function coverFor(meta){
 chrome.runtime.onMessage.addListener((m,s,reply)=>{
  if(m.target!=='recorder')return;
  (async()=>{
+  // Content scripts send only PCM directly; lifecycle messages come from the worker.
+  if(s.tab){if(m.kind!=='chunk'||!s.url?.startsWith('https://suno.com/')||!Number.isInteger(s.tab.id))throw Error('対象タブではありません');m={...m,tab:s.tab.id};}
   const key=keyFor(m);
   if(m.kind==='begin'){tracks.set(key,{chunks:[],bytes:0});return {};}
   if(m.kind==='clearTab'){for(const k of tracks.keys())if(k.startsWith(m.tab+':'))tracks.delete(k);return {};}
@@ -23,14 +25,17 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   if(m.kind==='revoke'){const u=urls.get(m.key);if(u){URL.revokeObjectURL(u);urls.delete(m.key);}return {};}
   const t=tracks.get(key);if(!t)throw Error('録音データなし');
   if(m.kind==='chunk'){
-   const raw=atob(m.data);const a=Uint8Array.from(raw,c=>c.charCodeAt(0));t.bytes+=a.length;if(t.bytes>192*1024*1024){tracks.delete(key);throw Error('録音サイズ上限');}t.chunks.push(a);return {};
+   if(m.seq!==t.chunks.length||m.start!==t.bytes/4)throw Error('録音PCMの順序または連続性エラー');
+   let a;if(typeof Uint8Array.fromBase64==='function')a=Uint8Array.fromBase64(m.data);else{const raw=atob(m.data);a=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)a[i]=raw.charCodeAt(i);}
+   if(!a.length||a.length%4)throw Error('録音PCMサイズ不正');t.bytes+=a.length;if(t.bytes>192*1024*1024){tracks.delete(key);throw Error('録音サイズ上限');}t.chunks.push(a);return {};
   }
   if(m.kind==='finish'){
    tracks.delete(key);
-   if(t.bytes!==m.samples*4||!t.bytes||![44100,48000,96000,88200,32000].includes(m.rate))throw Error('録音データが不完全：受信 '+t.bytes+' byte／期待 '+(m.samples*4)+' byte、'+m.rate+' Hz');
+   if(t.chunks.length!==m.chunks||t.bytes!==m.samples*4||!t.bytes||![44100,48000,96000,88200,32000].includes(m.rate))throw Error('録音データが不完全：受信 '+t.bytes+' byte／期待 '+(m.samples*4)+' byte、'+m.rate+' Hz');
    const cover=await coverFor(m.meta),blob=new Blob(wavParts(t.chunks,m.rate,m.meta,cover),{type:'audio/wav'}),url=URL.createObjectURL(blob),k=crypto.randomUUID();
    urls.set(k,url);return {url,key:k,name:fileName(m.meta.title),recordedDuration:t.bytes/4/m.rate,sourceDuration:m.meta.duration};
   }
   throw Error('不明な処理');
  })().then(r=>reply({ok:true,...r}),e=>reply({ok:false,message:e.message}));return true;
 });
+

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Suno 録音・曲ID紐付け",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "minimum_chrome_version": "116",
   "description": "自作曲の通常再生から自動録音し、曲IDとジャケットをWAVに保存します。",
   "permissions": [
@@ -41,6 +41,16 @@
         "page.js"
       ],
       "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "pcm-worklet.js"
+      ],
+      "matches": [
+        "https://suno.com/*"
+      ]
     }
   ]
 }

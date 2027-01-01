@@ -14,7 +14,7 @@ function display(s){
  if(s.jobs.some(x=>x.phase==='saving'))return ['SAVE','WAV保存中','#256aa0'];
  const last=s.jobs[0];
  if(last?.phase==='error')return ['!','保存失敗：'+last.message,'#a32929'];
- if(last?.phase==='saved')return ['OK','保存完了：'+last.message,'#087e73'];
+ if(last?.phase==='saved')return [last.message.includes('⚠')?'⚠':'OK','保存完了：'+last.message,last.message.includes('⚠')?'#805a12':'#087e73'];
  if(last?.phase==='stopped')return ['ON','録音停止：'+last.message,'#087e73'];
  return ['ON',s.message||'自動録音待機中','#087e73'];
 }
@@ -37,14 +37,14 @@ function transition(s,key,phase,message=''){
  j.phase=phase;j.message=message;
  if(phase==='starting'||phase==='recording')s.active=key;else if(s.active===key)s.active=null;
 }
-async function save(tab,key,meta,rate,samples){
+async function save(tab,key,meta,rate,samples,chunks){
  await change(tab,s=>transition(s,key,'saving'));
- const r=await off('finish',{tab,key,meta,rate,samples});
+ const r=await off('finish',{tab,key,meta,rate,samples,chunks});
  try{
   const id=await chrome.downloads.download({url:r.url,filename:r.name,saveAs:false,conflictAction:'uniquify'});
   for(let i=0;i<300;i++){
    const [d]=await chrome.downloads.search({id});
-   if(d?.state==='complete'){const done=meta.total>0&&meta.position===meta.total;await change(tab,s=>transition(s,key,'saved',(meta.position?meta.position+'曲目：':'')+(d.filename||r.name)+' ／ 録音 '+r.recordedDuration.toFixed(2)+'秒'+(Number.isFinite(r.sourceDuration)?'（元曲 '+r.sourceDuration.toFixed(2)+'秒）':'')));return {done};}
+   if(d?.state==='complete'){const done=meta.total>0&&meta.position===meta.total;await change(tab,s=>transition(s,key,'saved',(meta.position?meta.position+'曲目：':'')+(d.filename||r.name)+' ／ 録音 '+r.recordedDuration.toFixed(2)+'秒'+(Number.isFinite(r.sourceDuration)?'（元曲 '+r.sourceDuration.toFixed(2)+'秒）':'')+(Number.isFinite(r.sourceDuration)&&Math.abs(r.recordedDuration-r.sourceDuration)>.5?' ⚠ 元曲との時間差 '+Math.abs(r.recordedDuration-r.sourceDuration).toFixed(2)+'秒（要確認）':'')));return {done};}
    if(d?.state==='interrupted')throw Error('WAV保存中断：'+(d.error||'原因不明'));await new Promise(r=>setTimeout(r,100));
   }
   throw Error('WAV保存タイムアウト');
@@ -64,10 +64,11 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   if(m.kind==='audio'){await change(tab,st=>transition(st,m.key,'recording'));return {};}
   if(m.kind==='identified'){await change(tab,st=>{const j=job(st,m.key);if(j)j.title=m.meta.title;});return {};}
   if(m.kind==='ending'){await change(tab,st=>transition(st,m.key,m.complete?'saving':'stopped',m.complete?'':'再生停止'));return {};}
-  if(m.kind==='chunk'){await off('chunk',{tab,key:m.key,data:m.data});return {};}
+  if(m.kind==='chunk'){await off('chunk',{tab,key:m.key,data:m.data,seq:m.seq,start:m.start});return {};}
   if(m.kind==='discard'){await off('discard',{tab,key:m.key});await change(tab,st=>{const j=job(st,m.key);if(j?.phase==='stopped'){j.message=m.message;return;}transition(st,m.key,'error',m.message);});return {};}
   if(m.kind==='error'){await change(tab,st=>transition(st,m.key,'error',m.message));return {};}
-  if(m.kind==='finish')return save(tab,m.key,m.meta,m.rate,m.samples);
+  if(m.kind==='finish')return save(tab,m.key,m.meta,m.rate,m.samples,m.chunks);
   throw Error('不明な操作');
  })().then(r=>reply({ok:true,...r}),async e=>{if(s.tab?.id!==undefined)await change(s.tab.id,st=>{if(m.key)transition(st,m.key,'error',e.message);else st.message=e.message;}).catch(()=>{});reply({ok:false,message:e.message});});return true;
 });
+
