@@ -16,6 +16,7 @@ class PCM extends AudioWorkletProcessor {
  gap(at,length){
   if(length<=0)return;
   this.gapFrames+=length;
+  this.port.postMessage({kind:'gap',at,length});
   if(this.gaps.length<16)this.gaps.push({at,length});
  }
  flush(){

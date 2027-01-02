@@ -8,12 +8,13 @@ const terminal=new Set(['saved','stopped','error']);
 function display(s){
  const j=s.jobs.find(x=>x.key===s.active);
  if(j&&!terminal.has(j.phase)){
-  if(j.phase==='recording')return ['REC','録音中：'+(j.title||'曲ID確認中'),'#a32929'];
+  if(j.phase==='checking')return ['…','録音前：曲ID・ジャケット確認中（再生待機）','#805a12'];
+  if(j.phase==='recording')return ['REC','録音中：'+j.title,'#a32929'];
   if(j.phase==='starting')return ['…','音声取得待ち：'+(j.title||'曲ID確認中'),'#805a12'];
  }
  if(s.jobs.some(x=>x.phase==='saving'))return ['SAVE','WAV保存中','#256aa0'];
  const last=s.jobs[0];
- if(last?.phase==='error')return ['!','保存失敗：'+last.message,'#a32929'];
+ if(last?.phase==='error')return ['!','失敗：'+last.message,'#a32929'];
  if(last?.phase==='saved')return [last.message.includes('⚠')?'⚠':'OK','保存完了：'+last.message,last.message.includes('⚠')?'#805a12':'#087e73'];
  if(last?.phase==='stopped')return ['ON','録音停止：'+last.message,'#087e73'];
  return ['ON',s.message||'自動録音待機中','#087e73'];
@@ -33,9 +34,9 @@ function transition(s,key,phase,message=''){
  if(!j){j={key,phase,title:'',message:''};s.jobs.unshift(j);}
  if(terminal.has(j.phase)&&j.phase!==phase)return;
  // A late PCM/identity notification can never turn a stopped job back to REC.
- if(j.phase==='saving'&&['starting','recording'].includes(phase))return;
+ if(j.phase==='saving'&&['checking','starting','recording'].includes(phase))return;
  j.phase=phase;j.message=message;
- if(phase==='starting'||phase==='recording')s.active=key;else if(s.active===key)s.active=null;
+ if(phase==='checking'||phase==='starting'||phase==='recording')s.active=key;else if(s.active===key)s.active=null;
 }
 async function save(tab,key,meta,rate,samples,chunks){
  await change(tab,s=>transition(s,key,'saving'));
@@ -60,8 +61,14 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   if(!['discard','ending','error'].includes(m.kind)&&!(await chrome.storage.local.get('autoRecord')).autoRecord)throw Error('自動録音OFF');
   if(m.kind==='ready'){await change(tab,st=>{st.message='自動録音待機中';});return {};}
   if(m.kind==='notice'){await change(tab,st=>{st.message=m.message;if(m.key&&job(st,m.key))transition(st,m.key,'error',m.message);});return {};}
-  if(m.kind==='begin'){await change(tab,st=>transition(st,m.key,'starting'));await off('begin',{tab,key:m.key});return {};}
-  if(m.kind==='audio'){await change(tab,st=>transition(st,m.key,'recording'));return {};}
+  if(m.kind==='checking'){await change(tab,st=>transition(st,m.key,'checking'));return {};}
+  if(m.kind==='begin'){
+   if(!m.meta?.id||!m.meta?.title)throw Error('曲ID・タイトル未確認');
+   await change(tab,st=>{transition(st,m.key,'checking');const j=job(st,m.key);if(j)j.title=m.meta.title;});
+   await off('begin',{tab,key:m.key,meta:m.meta});
+   await change(tab,st=>transition(st,m.key,'starting'));return {};
+  }
+  if(m.kind==='audio'){await change(tab,st=>{const j=job(st,m.key);if(j?.title&&['starting','recording'].includes(j.phase))transition(st,m.key,'recording');else if(!j||!j.title)throw Error('曲ID未確認のため録音不可');});return {};}
   if(m.kind==='identified'){await change(tab,st=>{const j=job(st,m.key);if(j)j.title=m.meta.title;});return {};}
   if(m.kind==='ending'){await change(tab,st=>transition(st,m.key,m.complete?'saving':'stopped',m.complete?'':'再生停止'));return {};}
   if(m.kind==='chunk'){await off('chunk',{tab,key:m.key,data:m.data,seq:m.seq,start:m.start});return {};}

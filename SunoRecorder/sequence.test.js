@@ -1,10 +1,10 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const ids=['12345678-1234-1234-1234-123456789001','12345678-1234-1234-1234-123456789002','12345678-1234-1234-1234-123456789003'];
-function harness(enabled=true){
+function harness(enabled=true,approval=true){
  const window=new EventTarget(),document=new EventTarget(),events=[],nodes=[],timers=new Set();
  const location={origin:'https://suno.com',pathname:'/playlist/12345678-1234-1234-1234-123456789000'};
- window.postMessage=m=>events.push(m);
+ window.postMessage=m=>{events.push(m);if(m.kind==='preflight'&&approval)queueMicrotask(()=>send({kind:'preflightResult',token:'test',key:m.key,ok:approval!== 'reject',source:m.source,playlist:m.playlist,position:1,final:approval==='final',message:'曲ID未確認'}));};
  class Media extends EventTarget{
   constructor(id){super();this.src='https://cdn1.suno.ai/'+id+'.mp3';this.duration=1;this.currentTime=0;this.playbackRate=1;this.ended=false;this.paused=true;}
   captureStream(){return Object.assign(new EventTarget(),{getAudioTracks:()=>[{}],getTracks:()=>[{stop(){}}]});}
@@ -43,7 +43,7 @@ test('ordinary play starts each track automatically, independent of order',async
 });
 test('off does not record and native playback continues',async()=>{const h=harness(false);try{const a=new h.Media(ids[0]);await a.play();assert.equal(a.paused,false);assert.equal(h.events.length,0);}finally{h.close();}});
 test('seek discards and leaves playback alone',async()=>{const h=harness();try{const a=new h.Media(ids[0]);await a.play();a.currentTime=.5;a.dispatchEvent(new Event('seeking'));assert.equal(a.paused,false);assert.ok(h.events.some(m=>m.kind==='discard'));assert.ok(!h.events.some(m=>m.kind==='finish'));}finally{h.close();}});
-test('last track stops recording repeat, not the player',async()=>{const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();const key=h.events.find(m=>m.kind==='start').key;h.send({kind:'identified',token:'test',key,position:10,final:true});a.end();await Promise.resolve();const b=new h.Media(ids[1]);await b.play();assert.equal(b.paused,false);assert.equal(h.events.filter(m=>m.kind==='start').length,1);}finally{h.close();}});
+test('last track stops recording repeat, not the player',async()=>{const h=harness(true,'final');try{const a=new h.Media(ids[0]);await a.play();h.sample();a.end();await Promise.resolve();const b=new h.Media(ids[1]);await b.play();assert.equal(b.paused,false);assert.equal(h.events.filter(m=>m.kind==='start').length,1);}finally{h.close();}});
 const {resolveRecordingIdentity}=require('./identity.js');
 test('same-name songs resolved by UUID even when order differs',()=>{
  const snap={playlist:ids[0],ordered:true,total:3,rows:ids.map(id=>({id,title:'2704 Balkan Cabaret Rock',duration:172}))};
@@ -87,9 +87,9 @@ test('worker and offscreen deliver two WAVs and stop REC immediately; saved hist
  const session={get:async k=>({[k]:ledger.get(k)}),set:async x=>{for(const [k,v] of Object.entries(x))ledger.set(k,structuredClone(v));},remove:async k=>ledger.delete(k)};
  const events=()=>({addListener:fn=>listeners.push(fn)});
  let offListener,workerListener;const run=(fn,m,s)=>new Promise(resolve=>fn(m,s,resolve));
- const offChrome={runtime:{onMessage:{addListener:fn=>offListener=fn}}};
+ let coverOK=true,coverRequests=0;const offChrome={runtime:{onMessage:{addListener:fn=>offListener=fn}}};
  const helpers=require('./payload.js');
- vm.runInNewContext(fs.readFileSync(__dirname+'/offscreen.js','utf8'),{chrome:offChrome,URL,Blob,Uint8Array,atob,crypto:require('node:crypto').webcrypto,AbortSignal,fetch:async()=>({ok:true,blob:async()=>new Blob([Uint8Array.of(255,216,255,217)])}),...helpers});
+ vm.runInNewContext(fs.readFileSync(__dirname+'/offscreen.js','utf8'),{chrome:offChrome,URL,Blob,Uint8Array,atob,crypto:require('node:crypto').webcrypto,AbortSignal,fetch:async()=>{coverRequests++;return {ok:coverOK,blob:async()=>new Blob([Uint8Array.of(255,216,255,217)])};},...helpers});
  const badges=[];
  const chrome={storage:{session,local:{get:async()=>local}},offscreen:{hasDocument:async()=>true},runtime:{onMessage:{addListener:fn=>workerListener=fn},sendMessage:m=>run(offListener,m,{})},tabs:{onRemoved:events()},action:{setBadgeText:async x=>badges.push(x.text),setBadgeBackgroundColor:async()=>{}},downloads:{download:async m=>{files.push(Buffer.from(await (await fetch(m.url)).arrayBuffer()));return files.length;},search:async ({id})=>[{state:'complete',filename:'E:/test'+id+'.wav'}]}};
  vm.runInNewContext(fs.readFileSync(__dirname+'/worker.js','utf8'),{chrome,setTimeout,structuredClone});
@@ -97,11 +97,12 @@ test('worker and offscreen deliver two WAVs and stop REC immediately; saved hist
  const data=Buffer.alloc(48000*4,1).toString('base64');
  for(let i=0;i<2;i++){
   const key='track'+i,meta={id:ids[i],title:'same name',playlist:ids[2],position:i+1,total:2,duration:5.63};
-  assert.ok((await send({kind:'begin',key})).ok);await send({kind:'audio',key});await send({kind:'identified',key,meta});assert.ok((await run(offListener,{target:'recorder',kind:'chunk',key,data,seq:0,start:0},{tab:{id:7},url:'https://suno.com/playlist/test'})).ok);await send({kind:'ending',key,complete:true});
-  assert.equal(badges.at(-1),'SAVE');assert.ok((await send({kind:'finish',key,meta,rate:48000,samples:48000,chunks:1})).ok);assert.equal(badges.at(-1),'⚠');
+  assert.ok((await send({kind:'checking',key})).ok);assert.ok((await send({kind:'begin',key,meta})).ok);await send({kind:'audio',key});const before=coverRequests;assert.ok((await run(offListener,{target:'recorder',kind:'chunk',key,data,seq:0,start:0},{tab:{id:7},url:'https://suno.com/playlist/test'})).ok);await send({kind:'ending',key,complete:true});
+  assert.equal(badges.at(-1),'SAVE');assert.ok((await send({kind:'finish',key,meta,rate:48000,samples:48000,chunks:1})).ok);assert.equal(badges.at(-1),'⚠');assert.equal(coverRequests,before,'cover must be fetched before recording, not at finish');
  }
- await send({kind:'begin',key:'gap'});const bad=await run(offListener,{target:'recorder',kind:'chunk',key:'gap',data,seq:1,start:0},{tab:{id:7},url:'https://suno.com/playlist/test'});assert.equal(bad.ok,false);await send({kind:'discard',key:'gap',message:bad.message});
- await send({kind:'begin',key:'pause'});await send({kind:'audio',key:'pause'});assert.equal(badges.at(-1),'REC');await send({kind:'ending',key:'pause',complete:false});assert.notEqual(badges.at(-1),'REC');await send({kind:'discard',key:'pause',message:'途中停止'});
+ coverOK=false;await send({kind:'checking',key:'cover-failure'});const failed=await send({kind:'begin',key:'cover-failure',meta:{id:ids[0],title:'failed',playlist:ids[2]}});assert.equal(failed.ok,false);assert.match(failed.message,/ジャケット取得失敗/);assert.equal(badges.at(-1),'!');coverOK=true;
+ await send({kind:'begin',key:'gap',meta:{id:ids[0],title:'gap',playlist:ids[2]}});const bad=await run(offListener,{target:'recorder',kind:'chunk',key:'gap',data,seq:1,start:0},{tab:{id:7},url:'https://suno.com/playlist/test'});assert.equal(bad.ok,false);await send({kind:'discard',key:'gap',message:bad.message});
+ await send({kind:'begin',key:'pause',meta:{id:ids[0],title:'pause',playlist:ids[2]}});await send({kind:'audio',key:'pause'});assert.equal(badges.at(-1),'REC');await send({kind:'ending',key:'pause',complete:false});assert.notEqual(badges.at(-1),'REC');await send({kind:'discard',key:'pause',message:'途中停止'});
  const st=await send({kind:'status',tab:7});assert.equal(st.jobs.filter(j=>j.phase==='saved').length,2);assert.equal(st.jobs[0].phase,'stopped');assert.equal(files.length,2);assert.ok(files[0].includes(Buffer.from(ids[0])));assert.ok(files[1].includes(Buffer.from(ids[1])));assert.ok(st.jobs.filter(j=>j.phase==='saved').every(j=>j.message.includes('録音 1.00秒（元曲 5.63秒）')));
 });
 test('167.37s actually captured from 172s source is saved unchanged and bound to the exact ID',()=>{
@@ -157,4 +158,27 @@ test('actual worklet batches full 1MiB plus partial final block in order',()=>{
  const chunks=out.filter(m=>m.kind==='pcm'),done=out.find(m=>m.kind==='done');
  assert.deepEqual(chunks.map(c=>[c.seq,c.start,c.bytes.byteLength]),[[0,0,1048576],[1,262144,512]]);
  assert.equal(done.frames,262272);assert.equal(done.gapFrames,0);
+});
+
+test('failed ID preflight never starts native playback or creates PCM capture',async()=>{
+ const h=harness(true,'reject');try{
+  const a=new h.Media(ids[0]);await assert.rejects(a.play(),/曲ID未確認/);
+  assert.equal(a.paused,true);assert.equal(h.nodes.length,0);
+  assert.ok(!h.events.some(m=>m.kind==='start'||m.kind==='audio'||m.kind==='pcm'));
+  assert.ok(h.events.some(m=>m.kind==='preflightCancel'));
+ }finally{h.close();}
+});
+test('preflight requires exact media UUID and accepts row duration before playback',()=>{
+ const {resolvePreflightIdentity}=require('./identity.js');
+ const snap={playlist:ids[0],ordered:true,total:2,rows:[{id:ids[0],title:'same',duration:100},{id:ids[1],title:'same',duration:110}]};
+ assert.equal(resolvePreflightIdentity(snap,ids[1],[ids[0]],[ids[0]],0,'same').id,ids[1]);
+ assert.equal(resolvePreflightIdentity(snap,ids[1],[],[],0,'').duration,110);
+ assert.equal(resolvePreflightIdentity(snap,'',[ids[0]],[ids[0]],0,'same'),null);
+});
+test('confirmed gap halts playback immediately instead of waiting for song end',async()=>{
+ const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();
+ h.nodes.at(-1).port.onmessage({data:{kind:'gap',at:4800,length:256}});
+ assert.equal(a.paused,true);assert.ok(h.events.some(m=>m.kind==='discard'&&m.message.includes('0.005秒')));
+ assert.ok(!h.events.some(m=>m.kind==='finish'));
+ }finally{h.close();}
 });

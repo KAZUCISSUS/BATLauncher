@@ -38,7 +38,7 @@ function snapshot(){
  return {playlist,rows,total,ordered:!ambiguous&&total>0&&rows.length===total};
 }
 const emit=detail=>window.dispatchEvent(new CustomEvent('suno-recorder-command',{detail:JSON.stringify(detail)}));
-const tracks=new Map();let enabled=false,previous='',previousPlaylist='';
+const tracks=new Map();let enabled=false;
 async function configure(){const data=await chrome.storage.local.get('autoRecord');enabled=data.autoRecord===true;session??=crypto.randomUUID();emit({kind:'config',enabled,token:session,moduleURL:chrome.runtime.getURL('pcm-worklet.js')});if(enabled)chrome.runtime.sendMessage({kind:'ready'}).catch(()=>{});}
 chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.autoRecord)configure().catch(()=>{});});
 configure().catch(()=>{});
@@ -57,30 +57,56 @@ function identify(m,t){
  const playerIDs=[...new Set([...document.querySelectorAll('img')].filter(img=>{
   const r=img.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(img).visibility!=='hidden'&&r.top>=innerHeight-90&&r.left<Math.min(200,innerWidth*.20)&&r.width<=90&&r.height<=90;
  }).map(coverID).filter(Boolean))];
- return resolveRecordingIdentity(snap,id,arts,playerIDs,m.duration,previousPlaylist===t.playlist?previous:'',t.observations,m.title);
+ if(!id)return {message:'再生URLから曲UUIDを取得できません。曲のプレイリストまたは曲の行から再生してください。'};
+ let meta=resolvePreflightIdentity(snap,id,arts,playerIDs,m.duration,m.title);
+ if(!meta){
+  const link=[...document.querySelectorAll('main a[href*="/song/"],[role=main] a[href*="/song/"]')].find(a=>linkID(a)===id&&a.innerText.trim()&&a.innerText.trim().length<=180);
+  if(link)meta={id,title:link.innerText.trim(),duration:m.duration||0,playlist:snap.playlist,position:0,total:0,cover:'https://cdn1.suno.ai/image_large_'+id+'.jpeg'};
+ }
+ return meta?{meta}:{message:'曲UUIDは取得済みですが、同じIDのタイトル・プレイリスト行を確認できません。対象曲が表示される位置までスクロールし、再生してください。'};
 }
-function enqueue(t,fn){t.queue=t.queue.then(fn).catch(e=>{t.error=e.message||String(e);chrome.runtime.sendMessage({kind:'error',key:t.key,message:t.error}).catch(()=>{});});}
+function enqueue(t,fn){t.queue=t.queue.then(fn).catch(e=>{t.error=e.message||String(e);emit({kind:'abortRecording',token:session,key:t.key,message:t.error+'。曲頭から再試行してください。'});chrome.runtime.sendMessage({kind:'error',key:t.key,message:t.error}).catch(()=>{});});}
 async function request(m){const r=await chrome.runtime.sendMessage(m);if(!r?.ok)throw Error(r?.message||'録音処理失敗');return r;}
 function base64(bytes){const a=new Uint8Array(bytes);if(typeof a.toBase64==='function')return a.toBase64();let s='';for(let i=0;i<a.length;i+=8192)s+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(s);}
 window.addEventListener('message',e=>{
  if(e.source!==window||e.origin!==location.origin)return;
  const m=e.data;if(!m||m.sunoRecorder!==session)return;
  if(m.kind==='notice'){chrome.runtime.sendMessage({kind:'notice',message:m.message}).catch(()=>{});return;}
- if(m.kind==='start'){if(!enabled)return;
-  if(!/^\/playlist\/[0-9a-f-]+\/?$/i.test(m.playlist)||!UUID.test(m.key))return;
-  const t={key:m.key,playlist:m.playlist,queue:Promise.resolve(),observations:0,meta:null};
-  tracks.set(m.key,t);enqueue(t,()=>request({kind:'begin',key:m.key}));return;
- }
- const t=tracks.get(m.key);if(!t)return;
- if(m.kind==='audio'){enqueue(t,()=>request({kind:'audio',key:m.key}));return;}
- if(m.kind==='ending'){chrome.runtime.sendMessage({kind:'ending',key:m.key,complete:m.complete}).catch(()=>{});return;}
- if(m.kind==='identify'){
-  if(t.meta)return;t.observations++;
-  try{const meta=identify(m,t);if(meta){t.meta=meta;previous=meta.id;previousPlaylist=t.playlist;emit({kind:'identified',token:session,key:m.key,position:meta.position,final:meta.total>0&&meta.position===meta.total});chrome.runtime.sendMessage({kind:'identified',key:m.key,meta}).catch(()=>{});}}catch{}
+ if(m.kind==='preflight'){
+  if(!enabled||!/^\/playlist\/[0-9a-f-]+\/?$/i.test(m.playlist)||!UUID.test(m.key))return;
+  let t=tracks.get(m.key);
+  if(!t){
+   t={key:m.key,playlist:m.playlist,queue:Promise.resolve(),meta:null,ready:false,preparing:false};
+   tracks.set(m.key,t);t.queue=request({kind:'checking',key:m.key}).catch(e=>{t.error=e.message;});
+  }
+  if(t.preparing||t.ready||t.error)return;
+  let result;try{result=identify(m,t);}catch(e){result={message:e.message||'プレイリスト読み取り失敗'};}
+  const meta=result?.meta;if(!meta){emit({kind:'preflightProgress',token:session,key:m.key,message:result?.message||'プレイリスト情報を確認中'});return;}
+  t.preparing=true;emit({kind:'preflightProgress',token:session,key:m.key,message:'曲ID確認済み。ジャケット取得が完了しませんでした。通信を確認し、曲頭から再試行してください。'});
+  const src=m.source;
+  t.queue=t.queue.then(async()=>{
+   if(tracks.get(m.key)!==t||t.error)return;
+   await request({kind:'begin',key:m.key,meta});
+   if(tracks.get(m.key)!==t)return;
+   t.meta=meta;t.ready=true;
+   emit({kind:'preflightResult',token:session,key:m.key,ok:true,source:src,playlist:t.playlist,position:meta.position,final:meta.total>0&&meta.position===meta.total});
+  }).catch(e=>{
+   t.error=e.message||String(e);
+   if(tracks.get(m.key)===t)emit({kind:'preflightResult',token:session,key:m.key,ok:false,message:t.error+'。プレイリストを再読み込みして曲頭から再試行してください。'});
+  });
   return;
  }
+ if(m.kind==='preflightCancel'){
+  const t=tracks.get(m.key);if(t){tracks.delete(m.key);request({kind:'error',key:m.key,message:m.message||'録音前確認を中止しました。'}).catch(()=>{});t.queue.finally(()=>request({kind:'discard',key:m.key,message:m.message||'録音前確認を中止しました。'})).catch(()=>{});}
+  else request({kind:'error',key:m.key,message:m.message||'録音前確認失敗'}).catch(()=>{});
+  return;
+ }
+ const t=tracks.get(m.key);if(!t||!t.ready)return;
+ if(m.kind==='start')return;
+ if(m.kind==='audio'){enqueue(t,()=>request({kind:'audio',key:m.key}));return;}
+ if(m.kind==='ending'){chrome.runtime.sendMessage({kind:'ending',key:m.key,complete:m.complete}).catch(()=>{});return;}
  if(m.kind==='pcm'){
-  if(!(m.bytes instanceof ArrayBuffer)||!m.bytes.byteLength||m.bytes.byteLength>1048576){t.error='録音PCM転送サイズ不正';return;}
+  if(!(m.bytes instanceof ArrayBuffer)||!m.bytes.byteLength||m.bytes.byteLength>1048576){t.error='録音PCM転送サイズ不正';emit({kind:'abortRecording',token:session,key:t.key,message:t.error});return;}
   // begin has already prepared the offscreen document; send PCM directly.
   enqueue(t,()=>request({target:'recorder',kind:'chunk',key:m.key,data:base64(m.bytes),seq:m.seq,start:m.start}));return;
  }

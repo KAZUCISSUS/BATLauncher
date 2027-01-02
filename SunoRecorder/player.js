@@ -2,8 +2,8 @@
 (() => {
 const nativePlay=HTMLMediaElement.prototype.play,nativePause=HTMLMediaElement.prototype.pause;
 let enabled=false,token='',current=null,ctx=null,modulePromise=null,moduleReady=false,moduleURL='',finishedPlaylist='',lastGesture=0;
-const pending=new WeakMap();
-const watched=new WeakSet();
+const pending=new WeakMap(),checks=new Map();
+const CHECK_MS=6000;
 function source(a){return a.src||a.currentSrc||'';}
 function send(kind,data={}){window.postMessage({sunoRecorder:token,kind,...data},location.origin);}
 function nearEnd(t){return t.duration>0&&(t.lastTime>=t.duration-Math.min(.9,t.duration*.02)||(!t.audio.seeking&&source(t.audio)===t.source&&t.audio.currentTime>=t.duration-Math.min(.9,t.duration*.02)));}
@@ -27,6 +27,7 @@ function fail(t,message){
 function stop(t,reason,complete=false,technical=false){
  if(t.closed)return;t.closed=true;t.playing=false;clearInterval(t.timer);t.controller.abort();
  if(current===t)current=null;
+ if(technical&&!t.audio.paused)try{nativePause.call(t.audio);}catch{}
  if(complete&&t.node&&!t.invalid){
   send('ending',{key:t.key,complete:true});
   if(t.final)finishedPlaylist=t.playlist;
@@ -47,6 +48,7 @@ function connect(t){
   t.node.onprocessorerror=()=>{if(!t.closed)stop(t,'AudioWorklet処理エラー',false,true);else fail(t,'AudioWorklet処理エラー');};
   t.node.port.onmessage=({data:m})=>{
    if(t.finalized)return;
+   if(m.kind==='gap'){const msg='録音フレーム欠落 '+(m.length/t.rate).toFixed(3)+'秒（'+(m.at/t.rate).toFixed(3)+'秒地点）。曲頭から再試行してください。';if(!t.closed)stop(t,msg,false,true);else fail(t,msg);return;}
    if(m.kind==='audio'){t.audioConfirmed=true;send('audio',{key:t.key});return;}
    if(m.kind==='pcm'){
     if(!(m.bytes instanceof ArrayBuffer)||!Number.isSafeInteger(m.frames)||m.frames<=0||m.frames*4!==m.bytes.byteLength||m.seq!==t.chunks||m.start!==t.frames){
@@ -80,25 +82,16 @@ function observe(t){
  if(t.started&&t.lastTime>1&&pos<t.lastTime-.8){stop(t,'再生位置が戻りました。',nearEnd(t));return;}
  if(pos>t.lastTime+.01){t.lastProgress=Date.now();t.lastTime=pos;}
  if(t.started&&Date.now()-t.lastProgress>12000){stop(t,'再生位置が進まないため録音停止。');return;}
- // Identify the active song independently of playlist order. The isolated
- // world resolves exact source UUID or the active player artwork.
- if(!t.identified&&t.duration>0&&t.playing){send('identify',{key:t.key,source:t.source,duration:t.duration,artwork:(navigator.mediaSession?.metadata?.artwork||[]).map(x=>x.src),title:navigator.mediaSession?.metadata?.title||'',playlist:t.playlist});}
- if(t.playing&&a.currentTime>12&&!t.audioConfirmed){stop(t,'再生音声を取得できません（無音）。録音を中止しました。');}
+ if(t.playing&&a.currentTime>12&&!t.audioConfirmed){stop(t,'再生音声を取得できません（無音）。曲頭から再試行してください。',false,true);}
 }
-function start(a){
- if(!enabled||!/^\/playlist\//.test(location.pathname)||a.playbackRate!==1)return;
- if(current?.audio===a&&!current.closed&&(!current.source||!source(a)||current.source===source(a)))return;
- if(current)stop(current,'別の曲に切替',nearEnd(current));
- if(finishedPlaylist===location.pathname&&Date.now()-lastGesture>1500)return;
- if(Date.now()-lastGesture<=1500)finishedPlaylist='';
- if(a.currentTime>.35&&!a.ended){send('notice',{message:'途中再生は保存しません。曲頭から再生してください。'});return;}
- if(!moduleReady){send('notice',{message:'録音モジュール未準備：曲頭から再生してください。'});return;}
- if(typeof a.captureStream!=='function'){send('notice',{message:'このブラウザではプレイヤーの音声取得に対応していません。'});return;}
+function start(a,approval){
+ if(!approval||!enabled||location.pathname!==approval.playlist||source(a)!==approval.source||a.playbackRate!==1)return false;
+ if(!moduleReady||typeof a.captureStream!=='function')return false;
  let t;
  try{
   ctx.resume().catch(()=>{});
   const stream=a.captureStream(),c=new AbortController();
-  t=current={key:crypto.randomUUID(),audio:a,ctx,stream,controller:c,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,lastTime:0,lastProgress:Date.now(),started:false,rate:ctx.sampleRate,frames:0,chunks:0,audioConfirmed:false,playlist:location.pathname,playing:false,closed:false};
+  t=current={key:approval.key,audio:a,ctx,stream,controller:c,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,lastTime:0,lastProgress:Date.now(),started:false,rate:ctx.sampleRate,frames:0,chunks:0,audioConfirmed:false,playlist:location.pathname,playing:false,closed:false,positionHint:approval.position,final:!!approval.final};
   const opts={signal:c.signal};
   send('start',{key:t.key,playlist:t.playlist,source:t.source});
   stream.addEventListener('addtrack',()=>connect(t),opts);connect(t);
@@ -112,38 +105,66 @@ function start(a){
   a.addEventListener('timeupdate',()=>observe(t),opts);
   a.addEventListener('error',()=>stop(t,'音源再生エラー'),opts);
   t.timer=setInterval(()=>observe(t),200);if(!a.paused&&!a.ended){t.started=true;t.playing=true;t.node?.port.postMessage({kind:'start'});observe(t);}
- }catch(e){if(t)stop(t,e.message);else send('notice',{message:'音声取得準備に失敗：'+e.message});}
+  return !t.closed;
+ }catch(e){if(t)stop(t,e.message,false,true);return false;}
 }
 window.addEventListener('suno-recorder-command',e=>{
  let m;try{m=JSON.parse(e.detail);}catch{return;}
- if(m.kind==='config'){if(current&&(!m.enabled||token!==m.token))stop(current,'録音停止');enabled=!!m.enabled;token=m.token;moduleURL=m.moduleURL||moduleURL;if(enabled)prepare().catch(()=>{});return;}
+ if(m.kind==='config'){if(current&&(!m.enabled||token!==m.token))stop(current,'録音停止');if(!m.enabled||token!==m.token)for(const t of checks.values())t.reject(Error('自動録音OFF'));enabled=!!m.enabled;token=m.token;moduleURL=m.moduleURL||moduleURL;if(enabled)prepare().catch(()=>{});return;}
  if(m.token!==token)return;
- if(m.kind==='identified'&&current?.key===m.key){current.identified=true;current.positionHint=m.position;current.final=!!m.final;}
+ if(m.kind==='preflightProgress'){const t=checks.get(m.key);if(t)t.message=m.message;return;}
+ if(m.kind==='preflightResult'){const t=checks.get(m.key);if(t){if(m.ok)t.resolve(m);else t.reject(Error(m.message||'曲ID確認失敗'));}return;}
+ if(m.kind==='abortRecording'&&current?.key===m.key){stop(current,m.message||'録音データ転送失敗',false,true);return;}
  if(m.kind==='playlistDone'){finishedPlaylist=m.playlist;}
 });
 document.addEventListener('click',e=>{if(e.isTrusted)lastGesture=Date.now();},true);
 document.addEventListener('keydown',e=>{if(e.isTrusted){lastGesture=Date.now();}},true);
+function requiresRecording(a){
+ return enabled&&/^\/playlist\//.test(location.pathname)&&!(finishedPlaylist===location.pathname&&Date.now()-lastGesture>1500);
+}
+function requestCheck(a,ticket){
+ const key=ticket.key,playlist=location.pathname;
+ return new Promise((resolve,reject)=>{
+  let interval,timeout,done=false;
+  const finish=(fn,value)=>{if(done)return;done=true;clearInterval(interval);clearTimeout(timeout);checks.delete(key);fn(value);};
+  checks.set(key,{resolve:m=>finish(resolve,m),reject:e=>finish(reject,e)});
+  ticket.cancel=()=>finish(reject,Error('確認を中止しました'));
+  const tick=()=>send('preflight',{key,playlist,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,artwork:(navigator.mediaSession?.metadata?.artwork||[]).map(x=>x.src),title:navigator.mediaSession?.metadata?.title||''});
+  interval=setInterval(tick,200);
+  timeout=setTimeout(()=>finish(reject,Error(checks.get(key)?.message||'曲ID・ジャケット確認が6秒以内に完了しませんでした。曲のプレイリストを再読み込みし、曲頭から再試行してください。')),CHECK_MS);
+  tick();
+ });
+}
 HTMLMediaElement.prototype.play=function(...args){
  const a=this;
- if(!watched.has(a)){watched.add(a);a.addEventListener('playing',()=>start(a));}
- if(!enabled||!/^\/playlist\//.test(location.pathname))return nativePlay.apply(a,args);
- if(moduleReady){start(a);return nativePlay.apply(a,args);}
- // Preload on enable; if the first Play beats module loading, wait for it
- // before invoking native play so the song head cannot be lost.
+ if(!requiresRecording(a))return nativePlay.apply(a,args);
+ if(Date.now()-lastGesture<=1500)finishedPlaylist='';
+ if(current?.audio===a&&!current.closed&&current.source===source(a))return nativePlay.apply(a,args);
  const old=pending.get(a);if(old)return old.promise;
- const ticket={cancelled:false};
+ if(current)stop(current,'別の曲に切替',nearEnd(current));
+ const ticket={key:crypto.randomUUID(),cancelled:false};
  const promise=(async()=>{
   try{
+   if(a.playbackRate!==1||typeof a.captureStream!=='function')throw Error('等速再生・音声取得対応のChromeで再試行してください。');
+   if(a.currentTime>.35&&!a.ended)throw Error('途中再生です。再生位置を曲頭に戻してから再試行してください。');
+   if(!a.paused)nativePause.call(a);
+   let timer;
    const ready=prepare();ctx?.resume().catch(()=>{});
-   let timeout;try{await Promise.race([ready,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('準備タイムアウト')),3000);})]);}finally{clearTimeout(timeout);}
-  }catch(e){send('notice',{message:'録音モジュール準備失敗：'+e.message});}
-  if(ticket.cancelled)throw new DOMException('Playback interrupted','AbortError');
-  if(moduleReady)start(a);
-  return nativePlay.apply(a,args);
+   const approval=await Promise.race([Promise.all([ready,requestCheck(a,ticket)]).then(([,m])=>m),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('録音準備が6秒以内に完了しませんでした。Sunoを再読み込みして再試行してください。')),CHECK_MS+100);})]).finally(()=>clearTimeout(timer));
+   if(ticket.cancelled||!enabled)throw Error('確認を中止しました。');
+   if(!start(a,approval))throw Error('確認後に再生曲が変化したか録音準備に失敗しました。曲頭から再試行してください。');
+   await nativePlay.apply(a,args);
+  }catch(e){
+   ticket.cancel?.();
+   if(current?.key===ticket.key)stop(current,e.message,false,true);
+   if(!a.paused)try{nativePause.call(a);}catch{}
+   send('preflightCancel',{key:ticket.key,message:e.message||String(e)});
+   throw new DOMException(e.message||'録音準備失敗','AbortError');
+  }
  })().finally(()=>{if(pending.get(a)===ticket)pending.delete(a);});
  ticket.promise=promise;pending.set(a,ticket);return promise;
 };
-HTMLMediaElement.prototype.pause=function(...args){const ticket=pending.get(this);if(ticket)ticket.cancelled=true;const t=current;if(t?.audio===this&&t.started&&!this.paused)stop(t,'再生停止：途中の曲は保存しません。',atEnd(t));return nativePause.apply(this,args);};
-document.addEventListener('play',e=>{if(e.target instanceof HTMLMediaElement)start(e.target);},true);
+HTMLMediaElement.prototype.pause=function(...args){const ticket=pending.get(this);if(ticket){ticket.cancelled=true;ticket.cancel?.();}const t=current;if(t?.audio===this&&t.started&&!this.paused)stop(t,'再生停止：途中の曲は保存しません。',atEnd(t));return nativePause.apply(this,args);};
+// Native autoplay that bypasses play() is never allowed to start a recording.
+document.addEventListener('play',e=>{const a=e.target;if(a instanceof HTMLMediaElement&&requiresRecording(a)&&current?.audio!==a&&!pending.has(a)){nativePause.call(a);send('notice',{message:'ID未確認の自動再生を停止しました。プレイリストのPlayから再試行してください。'});}},true);
 })();
-
