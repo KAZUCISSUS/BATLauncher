@@ -8,6 +8,14 @@ function linkID(a){try{const u=new URL(a.href,location.href),id=u.pathname.match
 function coverID(a){try{const u=new URL(a.currentSrc||a.src,location.href),id=u.pathname.match(/(?:^|\/)image_(?:large_)?([0-9a-f-]+)\.(?:jpeg|jpg|png|webp)$/i)?.[1];return /^https:\/\/cdn[12]\.suno\.ai$/.test(u.origin)&&UUID.test(id||'')?id.toLowerCase():'';}catch{return '';}}
 function counts(t){return [...new Set([...t.matchAll(/(?:^|[\s•·・])([0-9][0-9,]*)\s*(?:songs?\b|tracks?\b|曲)(?=$|[\s•·・])/giu)].map(m=>Number(m[1].replace(/,/g,''))))];}
 function inPlayer(n){const r=n.getBoundingClientRect();return r.top>=innerHeight-92&&r.height<=80&&!!n.closest('footer,[role=contentinfo],[class*=fixed],[class*=sticky]');}
+function hasActiveFilter(root){
+ const query=new URLSearchParams(location.search||'');
+ if(['q','query','search','filter'].some(k=>(query.get(k)||'').trim()))return true;
+ return [...root.querySelectorAll('input[type="search"],input[placeholder],input[aria-label],[role="searchbox"]')].some(n=>{
+  const label=[n.getAttribute('type'),n.getAttribute('role'),n.getAttribute('placeholder'),n.getAttribute('aria-label')].filter(Boolean).join(' ');
+  return /search|filter|検索|絞り込み/i.test(label)&&String(n.value??n.textContent??'').trim()!=='';
+ });
+}
 function snapshot(){
  const playlist=location.pathname.match(/^\/playlist\/([0-9a-f-]+)\/?$/i)?.[1];
  if(!UUID.test(playlist||''))throw Error('録音対象のプレイリストを開いてください。');
@@ -16,6 +24,7 @@ function snapshot(){
  const cut=header.findIndex(t=>/search for a song or style|曲やスタイルを検索|^\d{4,8}\s/i.test(t.trim()));
  const ns=counts(header.slice(0,cut<0?20:cut).join(' '));
  const total=ns.length===1?ns[0]:0;
+ const filtered=hasActiveFilter(root);
  const found=new Map();let ambiguous=false;
  for(const a of root.querySelectorAll('a[href*="/song/"],img')){
   const id=a.tagName==='IMG'?coverID(a):linkID(a);if(!id||!visible(a)||inPlayer(a))continue;
@@ -35,7 +44,8 @@ function snapshot(){
   }
  }
  const rows=[...found.values()].sort((a,b)=>a.y-b.y).map(({y,...r})=>r);
- return {playlist,rows,total,ordered:!ambiguous&&total>0&&rows.length===total};
+ const complete=!ambiguous&&total>0&&rows.length===total;
+ return {playlist,rows,total,filtered,complete,ordered:!filtered&&complete};
 }
 const emit=detail=>window.dispatchEvent(new CustomEvent('suno-recorder-command',{detail:JSON.stringify(detail)}));
 const tracks=new Map();let enabled=false;
@@ -81,7 +91,8 @@ function identify(m,t){
  const song=location.pathname.match(/^\/song\/([0-9a-f-]+)\/?$/i)?.[1];
  if(UUID.test(song||''))return identifySongPage(m,t,song.toLowerCase());
  const live=snapshot();if('/playlist/'+live.playlist.replace(/\/$/,'')!==t.playlist.replace(/\/$/,'') )return null;
- if(!t.snapshot||live.rows.length>=t.snapshot.rows.length)t.snapshot=live;const snap=t.snapshot;
+ // Current visible results, never a larger stale list from before a filter change.
+ const snap=live;
  const id=idFromURL(m.source),arts=[...new Set((m.artwork||[]).map(idFromURL).filter(Boolean))];
  // The now-playing mini player can be outside main or not use a footer tag.
  // Require its image to be at the left of the bottom player and have a small size.
@@ -91,9 +102,10 @@ function identify(m,t){
  if(!id)return {message:'再生URLから曲UUIDを取得できません。曲のプレイリストまたは曲の行から再生してください。'};
  let meta=resolvePreflightIdentity(snap,id,arts,playerIDs,m.duration,m.title);
  if(!meta){
-  const link=[...document.querySelectorAll('main a[href*="/song/"],[role=main] a[href*="/song/"]')].find(a=>linkID(a)===id&&a.innerText.trim()&&a.innerText.trim().length<=180);
+  const link=[...document.querySelectorAll('main a[href*="/song/"],[role=main] a[href*="/song/"]')].find(a=>linkID(a)===id&&visible(a)&&!inPlayer(a)&&a.innerText.trim()&&a.innerText.trim().length<=180);
   if(link)meta={id,title:link.innerText.trim(),duration:m.duration||0,playlist:snap.playlist,position:0,total:0,cover:'https://cdn1.suno.ai/image_large_'+id+'.jpeg'};
  }
+ if(meta&&snap.filtered&&snap.complete&&snap.rows.at(-1)?.id===id)meta.filteredLast=true;
  return meta?{meta}:{message:'曲UUIDは取得済みですが、同じIDのタイトル・プレイリスト行を確認できません。対象曲が表示される位置までスクロールし、再生してください。'};
 }
 function enqueue(t,fn){t.queue=t.queue.then(fn).catch(e=>{t.error=e.message||String(e);emit({kind:'abortRecording',token:session,key:t.key,message:t.error+'。曲頭から再試行してください。'});chrome.runtime.sendMessage({kind:'error',key:t.key,message:t.error}).catch(()=>{});});}
@@ -120,7 +132,7 @@ window.addEventListener('message',e=>{
    await request({kind:'begin',key:m.key,meta});
    if(tracks.get(m.key)!==t)return;
    t.meta=meta;t.ready=true;
-   emit({kind:'preflightResult',token:session,key:m.key,ok:true,source:src,playlist:t.playlist,position:meta.position,single:meta.sourceKind==='song',final:meta.sourceKind==='song'||(meta.total>0&&meta.position===meta.total)});
+   emit({kind:'preflightResult',token:session,key:m.key,ok:true,source:src,playlist:t.playlist,position:meta.position,single:meta.sourceKind==='song',final:meta.sourceKind==='song'||!!meta.filteredLast||(meta.total>0&&meta.position===meta.total)});
   }).catch(e=>{
    t.error=e.message||String(e);
    if(tracks.get(m.key)===t)emit({kind:'preflightResult',token:session,key:m.key,ok:false,message:t.error+'。対象ページを再読み込みして曲頭から再試行してください。'});

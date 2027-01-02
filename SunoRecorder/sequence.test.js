@@ -216,3 +216,34 @@ test('song detail page preflight binds actual media UUID to main title, not othe
  const begin=messages.find(m=>m.kind==='begin');assert.equal(begin.meta.id,ids[0]);assert.equal(begin.meta.title,'2708 FULL SONG TITLE');assert.equal(begin.meta.playlist,'');assert.equal(begin.meta.sourceKind,'song');
  const approved=commands.find(m=>m.kind==='preflightResult');assert.equal(approved.single,true);assert.equal(approved.final,true);
 });
+
+test('filtered playlist permits starting in the middle without assigning original playlist positions',async()=>{
+ const window=new EventTarget(),document=new EventTarget(),commands=[],messages=[];
+ const playlist=ids[2],path='/playlist/'+playlist;
+ const location={origin:'https://suno.com',pathname:path,href:'https://suno.com'+path,search:''};
+ const filter={value:'2708',getAttribute:k=>k==='placeholder'?'Search for a song or style':null};
+ const geometry=()=>({width:200,height:35,top:40,left:100});
+ const link={tagName:'A',href:'https://suno.com/song/'+ids[1],innerText:'2708 Filtered Song',getBoundingClientRect:geometry,closest:()=>null,querySelectorAll:()=>[]};
+ const row={innerText:'2708 Filtered Song\n3:14',getBoundingClientRect:geometry,closest:()=>null,querySelectorAll:s=>s.includes('a[href')?[link]:[]};
+ const root={innerText:'1 song\nSearch for a song or style\n2708 Filtered Song\n3:14',querySelectorAll:s=>s.startsWith('input')?[filter]:s.includes('a[href')?[link]:[]};
+ link.parentElement=row;row.parentElement=root;
+ document.querySelector=()=>root;document.querySelectorAll=s=>s==='img'?[]:[link];document.body=root;
+ window.addEventListener('suno-recorder-command',e=>commands.push(JSON.parse(e.detail)));
+ const chrome={storage:{local:{get:async()=>({autoRecord:true})},onChanged:{addListener(){}}},runtime:{getURL:n=>n,sendMessage:async m=>{messages.push(m);return {ok:true};}}};
+ const context={window,document,location,URL,URLSearchParams,CustomEvent,chrome,crypto:require('node:crypto').webcrypto,getComputedStyle:()=>({visibility:'visible'}),innerHeight:1000,innerWidth:1200};
+ vm.createContext(context);
+ vm.runInContext(fs.readFileSync(__dirname+'/identity.js','utf8'),context);
+ vm.runInContext(fs.readFileSync(__dirname+'/page.js','utf8'),context);
+ await new Promise(r=>setImmediate(r));
+ const config=commands.find(m=>m.kind==='config');
+ const send=key=>{const e=new Event('message');Object.defineProperties(e,{source:{value:window},origin:{value:location.origin},data:{value:{sunoRecorder:config.token,kind:'preflight',key,playlist:path,source:'https://cdn1.suno.ai/'+ids[1]+'.mp3',duration:0,title:'',artwork:[]}}});window.dispatchEvent(e);};
+ send(ids[0]);await new Promise(r=>setImmediate(r));
+ let begin=messages.find(m=>m.kind==='begin');assert.equal(begin.meta.id,ids[1]);assert.equal(begin.meta.title,'2708 Filtered Song');assert.equal(begin.meta.position,0);assert.equal(begin.meta.total,0);
+ assert.equal(commands.find(m=>m.kind==='preflightResult').final,true,'confirmed end of filtered set is not original playlist position');
+ root.innerText='10 songs\nSearch for a song or style\n2708 Filtered Song\n3:14';send(ids[2]);await new Promise(r=>setImmediate(r));assert.equal(commands.filter(m=>m.kind==='preflightResult').at(-1).final,false,'partial view must not guess the final track');
+ root.innerText='1 song\nSearch for a song or style\n2708 Filtered Song\n3:14';
+ filter.value='';send(ids[1]);await new Promise(r=>setImmediate(r));
+ begin=messages.filter(m=>m.kind==='begin').at(-1);
+ assert.equal(begin.meta.id,ids[1]);assert.equal(begin.meta.position,1);assert.equal(begin.meta.total,1);
+ assert.equal(commands.filter(m=>m.kind==='preflightResult').at(-1).final,true);
+});
