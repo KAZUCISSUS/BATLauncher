@@ -40,3 +40,14 @@ function resolvePreflightIdentity(snap,id,arts,playerIDs,duration,title=''){
   playlist:snap.playlist,position:0,total:0,cover:'https://cdn1.suno.ai/image_large_'+id+'.jpeg'};
 }
 if(typeof module!=='undefined')module.exports.resolvePreflightIdentity=resolvePreflightIdentity;
+
+// Song detail pages have an exact URL UUID. Never bind the sidebar track to it.
+function resolveSongPageIdentity(pageId,mediaId,title,duration){
+ const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+ if(!uuid.test(pageId||'')||mediaId!==pageId||typeof title!=='string')return null;
+ title=title.trim().replace(/\s+/g,' ');
+ if(!title||title.length>180||/^(?:suno|song|歌曲|楽曲|play)$/i.test(title)||/(?:\.\.\.|…)$/.test(title))return null;
+ return {id:pageId,title,duration:Number.isFinite(duration)&&duration>0?duration:0,
+  sourceKind:'song',playlist:'',position:0,total:0,cover:'https://cdn1.suno.ai/image_large_'+pageId+'.jpeg'};
+}
+if(typeof module!=='undefined')module.exports.resolveSongPageIdentity=resolveSongPageIdentity;

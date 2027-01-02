@@ -12,7 +12,7 @@ function wavParts(chunks,rate,meta,cover){
   // The WAV and its binding must describe the captured PCM, not the advertised length.
   if(!Number.isSafeInteger(samples)||samples<=0||!Number.isSafeInteger(rate)||rate<=0)throw Error('録音PCMデータが不正です。');
   if(cover[0]!==255||cover[1]!==216||cover[2]!==255)throw Error('JPEG表紙が不正です。');
-  const info={schema:1,id:meta.id,title:meta.title,playlist:meta.playlist,position:meta.position||0,duration:samples/rate,samples,rate,...(Number.isFinite(meta.duration)&&meta.duration>0?{sourceDuration:meta.duration}:{})};
+  const info={schema:1,id:meta.id,title:meta.title,playlist:meta.playlist,...(meta.sourceKind==='song'?{sourceKind:'song'}:{}),position:meta.position||0,duration:samples/rate,samples,rate,...(Number.isFinite(meta.duration)&&meta.duration>0?{sourceDuration:meta.duration}:{})};
   const body=join([
     frame('TIT2',join([Uint8Array.of(3),ascii(meta.title)])),
     frame('WOAF',ascii('https://suno.com/song/'+meta.id)),
@@ -25,3 +25,4 @@ function wavParts(chunks,rate,meta,cover){
 }
 function fileName(s){return s.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/[. ]+$/g,'').slice(0,160)+'.wav';}
 if(typeof module!=='undefined')module.exports={wavParts,fileName};
+

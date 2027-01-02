@@ -48,7 +48,38 @@ function idFromURL(url){
  const ids=[...new Set((decodeURIComponent(u.pathname).match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/ig)||[]).map(v=>v.toLowerCase()))];return ids.length===1?ids[0]:'';
  }catch{return '';}
 }
+function songPageTitle(pageId,m){
+ const root=document.querySelector('main,[role=main]')||document.body;
+ const good=t=>typeof t==='string'&&t.trim()&&t.trim().length<=180&&!/(?:\.\.\.|…)$/.test(t.trim())&&!/^(?:suno|song|歌曲|楽曲|play|lyrics|comments|styles)$/i.test(t.trim());
+ const text=n=>[n.textContent,n.getAttribute('title'),n.getAttribute('aria-label')].find(good)?.trim()||'';
+ const headings=[...root.querySelectorAll('h1,[role=heading][aria-level="1"]')].filter(n=>visible(n)&&!inPlayer(n)).map(text).filter(Boolean);
+ if(new Set(headings).size===1)return headings[0];
+ // A heading near the exact page cover can be used even if the layout has no h1.
+ for(const img of root.querySelectorAll('img')){
+  if(coverID(img)!==pageId||!visible(img)||inPlayer(img))continue;
+  for(let n=img.parentElement;n&&n!==root;n=n.parentElement){
+   if([...n.querySelectorAll('img')].some(x=>{const id=coverID(x);return id&&id!==pageId&&visible(x);}))break;
+   const titles=[...n.querySelectorAll('h1,h2,[role=heading],[data-testid*="title"]')].filter(x=>visible(x)&&!inPlayer(x)).map(text).filter(Boolean);
+   if(new Set(titles).size===1)return titles[0];
+  }
+ }
+ // MediaSession title is usable only if its artwork identifies this exact song.
+ if((m.artwork||[]).map(idFromURL).includes(pageId)&&good(m.title))return m.title.trim();
+ const tabTitle=(document.title||'').replace(/\s*[|–—-]\s*Suno\s*$/i,'').trim();
+ if(good(tabTitle)&&tabTitle!==document.title)return tabTitle;
+ return '';
+}
+function identifySongPage(m,t,pageId){
+ if(location.pathname.replace(/\/$/,'')!==t.playlist.replace(/\/$/,''))return {message:'曲ページが切り替わりました。対象曲のPlayを押し直してください。'};
+ const mediaId=idFromURL(m.source);
+ if(!mediaId)return {message:'個別曲の再生URLから曲IDを確認できません。楽曲ページを再読み込みして、中央のPlayを押してください。'};
+ if(mediaId!==pageId)return {message:'現在の詳細ページとは別の曲が再生されようとしています。右側の別曲ではなく、中央のPlayを押してください。'};
+ const title=songPageTitle(pageId,m),meta=resolveSongPageIdentity(pageId,mediaId,title,m.duration);
+ return meta?{meta}:{message:'個別曲のタイトルを確認できません。対象曲ページを再読み込みしてください。'};
+}
 function identify(m,t){
+ const song=location.pathname.match(/^\/song\/([0-9a-f-]+)\/?$/i)?.[1];
+ if(UUID.test(song||''))return identifySongPage(m,t,song.toLowerCase());
  const live=snapshot();if('/playlist/'+live.playlist.replace(/\/$/,'')!==t.playlist.replace(/\/$/,'') )return null;
  if(!t.snapshot||live.rows.length>=t.snapshot.rows.length)t.snapshot=live;const snap=t.snapshot;
  const id=idFromURL(m.source),arts=[...new Set((m.artwork||[]).map(idFromURL).filter(Boolean))];
@@ -73,7 +104,7 @@ window.addEventListener('message',e=>{
  const m=e.data;if(!m||m.sunoRecorder!==session)return;
  if(m.kind==='notice'){chrome.runtime.sendMessage({kind:'notice',message:m.message}).catch(()=>{});return;}
  if(m.kind==='preflight'){
-  if(!enabled||!/^\/playlist\/[0-9a-f-]+\/?$/i.test(m.playlist)||!UUID.test(m.key))return;
+  if(!enabled||!/^\/(?:playlist|song)\/[0-9a-f-]+\/?$/i.test(m.playlist)||!UUID.test(m.key))return;
   let t=tracks.get(m.key);
   if(!t){
    t={key:m.key,playlist:m.playlist,queue:Promise.resolve(),meta:null,ready:false,preparing:false};
@@ -89,10 +120,10 @@ window.addEventListener('message',e=>{
    await request({kind:'begin',key:m.key,meta});
    if(tracks.get(m.key)!==t)return;
    t.meta=meta;t.ready=true;
-   emit({kind:'preflightResult',token:session,key:m.key,ok:true,source:src,playlist:t.playlist,position:meta.position,final:meta.total>0&&meta.position===meta.total});
+   emit({kind:'preflightResult',token:session,key:m.key,ok:true,source:src,playlist:t.playlist,position:meta.position,single:meta.sourceKind==='song',final:meta.sourceKind==='song'||(meta.total>0&&meta.position===meta.total)});
   }).catch(e=>{
    t.error=e.message||String(e);
-   if(tracks.get(m.key)===t)emit({kind:'preflightResult',token:session,key:m.key,ok:false,message:t.error+'。プレイリストを再読み込みして曲頭から再試行してください。'});
+   if(tracks.get(m.key)===t)emit({kind:'preflightResult',token:session,key:m.key,ok:false,message:t.error+'。対象ページを再読み込みして曲頭から再試行してください。'});
   });
   return;
  }

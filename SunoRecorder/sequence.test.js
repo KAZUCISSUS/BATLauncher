@@ -1,10 +1,10 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const ids=['12345678-1234-1234-1234-123456789001','12345678-1234-1234-1234-123456789002','12345678-1234-1234-1234-123456789003'];
-function harness(enabled=true,approval=true){
+function harness(enabled=true,approval=true,path='/playlist/12345678-1234-1234-1234-123456789000'){
  const window=new EventTarget(),document=new EventTarget(),events=[],nodes=[],timers=new Set();
- const location={origin:'https://suno.com',pathname:'/playlist/12345678-1234-1234-1234-123456789000'};
- window.postMessage=m=>{events.push(m);if(m.kind==='preflight'&&approval)queueMicrotask(()=>send({kind:'preflightResult',token:'test',key:m.key,ok:approval!== 'reject',source:m.source,playlist:m.playlist,position:1,final:approval==='final',message:'曲ID未確認'}));};
+ const location={origin:'https://suno.com',pathname:path};
+ window.postMessage=m=>{events.push(m);if(m.kind==='preflight'&&approval)queueMicrotask(()=>send({kind:'preflightResult',token:'test',key:m.key,ok:approval!== 'reject',source:m.source,playlist:m.playlist,position:1,final:approval==='final'||approval==='single',single:approval==='single',message:'曲ID未確認'}));};
  class Media extends EventTarget{
   constructor(id){super();this.src='https://cdn1.suno.ai/'+id+'.mp3';this.duration=1;this.currentTime=0;this.playbackRate=1;this.ended=false;this.paused=true;}
   captureStream(){return Object.assign(new EventTarget(),{getAudioTracks:()=>[{}],getTracks:()=>[{stop(){}}]});}
@@ -33,7 +33,7 @@ function harness(enabled=true,approval=true){
  vm.runInNewContext(fs.readFileSync(__dirname+'/player.js','utf8'),context);
  send({kind:'config',token:'test',enabled,moduleURL:'https://suno.com/worklet.js'});
  function sample(){nodes.at(-1).sample();}
- return {Media,events,send,sample,nodes,close:()=>{for(const t of timers)clearInterval(t);}};
+ return {Media,events,send,sample,nodes,location,close:()=>{for(const t of timers)clearInterval(t);}};
 }
 test('ordinary play starts each track automatically, independent of order',async()=>{
  const h=harness();try{for(const id of [ids[2],ids[0],ids[1]]){const a=new h.Media(id);await a.play();h.sample();a.end();await Promise.resolve();}
@@ -100,10 +100,15 @@ test('worker and offscreen deliver two WAVs and stop REC immediately; saved hist
   assert.ok((await send({kind:'checking',key})).ok);assert.ok((await send({kind:'begin',key,meta})).ok);await send({kind:'audio',key});const before=coverRequests;assert.ok((await run(offListener,{target:'recorder',kind:'chunk',key,data,seq:0,start:0},{tab:{id:7},url:'https://suno.com/playlist/test'})).ok);await send({kind:'ending',key,complete:true});
   assert.equal(badges.at(-1),'SAVE');assert.ok((await send({kind:'finish',key,meta,rate:48000,samples:48000,chunks:1})).ok);assert.equal(badges.at(-1),'⚠');assert.equal(coverRequests,before,'cover must be fetched before recording, not at finish');
  }
+ const solo={id:ids[2],title:'single',playlist:'',sourceKind:'song',position:0,total:0,duration:1};
+ assert.ok((await send({kind:'checking',key:'single'})).ok);assert.ok((await send({kind:'begin',key:'single',meta:solo})).ok);
+ await send({kind:'audio',key:'single'});assert.ok((await run(offListener,{target:'recorder',kind:'chunk',key:'single',data,seq:0,start:0},{tab:{id:7},url:'https://suno.com/song/'+ids[2]})).ok);
+ await send({kind:'ending',key:'single',complete:true});assert.ok((await send({kind:'finish',key:'single',meta:solo,rate:48000,samples:48000,chunks:1})).ok);
+ assert.equal(badges.at(-1),'OK');assert.match(files[2].toString('utf8'),/"sourceKind":"song"/);
  coverOK=false;await send({kind:'checking',key:'cover-failure'});const failed=await send({kind:'begin',key:'cover-failure',meta:{id:ids[0],title:'failed',playlist:ids[2]}});assert.equal(failed.ok,false);assert.match(failed.message,/ジャケット取得失敗/);assert.equal(badges.at(-1),'!');coverOK=true;
  await send({kind:'begin',key:'gap',meta:{id:ids[0],title:'gap',playlist:ids[2]}});const bad=await run(offListener,{target:'recorder',kind:'chunk',key:'gap',data,seq:1,start:0},{tab:{id:7},url:'https://suno.com/playlist/test'});assert.equal(bad.ok,false);await send({kind:'discard',key:'gap',message:bad.message});
  await send({kind:'begin',key:'pause',meta:{id:ids[0],title:'pause',playlist:ids[2]}});await send({kind:'audio',key:'pause'});assert.equal(badges.at(-1),'REC');await send({kind:'ending',key:'pause',complete:false});assert.notEqual(badges.at(-1),'REC');await send({kind:'discard',key:'pause',message:'途中停止'});
- const st=await send({kind:'status',tab:7});assert.equal(st.jobs.filter(j=>j.phase==='saved').length,2);assert.equal(st.jobs[0].phase,'stopped');assert.equal(files.length,2);assert.ok(files[0].includes(Buffer.from(ids[0])));assert.ok(files[1].includes(Buffer.from(ids[1])));assert.ok(st.jobs.filter(j=>j.phase==='saved').every(j=>j.message.includes('録音 1.00秒（元曲 5.63秒）')));
+ const st=await send({kind:'status',tab:7});assert.equal(st.jobs.filter(j=>j.phase==='saved').length,3);assert.equal(st.jobs[0].phase,'stopped');assert.equal(files.length,3);assert.ok(files[0].includes(Buffer.from(ids[0])));assert.ok(files[1].includes(Buffer.from(ids[1])));assert.ok(st.jobs.filter(j=>j.phase==='saved'&&j.key!=='single').every(j=>j.message.includes('録音 1.00秒（元曲 5.63秒）')));
 });
 test('167.37s actually captured from 172s source is saved unchanged and bound to the exact ID',()=>{
  const {wavParts}=require('./payload.js'),rate=48000,samples=8033760;
@@ -181,4 +186,33 @@ test('confirmed gap halts playback immediately instead of waiting for song end',
  assert.equal(a.paused,true);assert.ok(h.events.some(m=>m.kind==='discard'&&m.message.includes('0.005秒')));
  assert.ok(!h.events.some(m=>m.kind==='finish'));
  }finally{h.close();}
+});
+
+test('song page records one track and does not start a second recording on autoplay',async()=>{
+ const h=harness(true,'single','/song/'+ids[0]);try{
+  const a=new h.Media(ids[0]);await a.play();h.sample();a.end();await Promise.resolve();
+  assert.equal(h.events.filter(m=>m.kind==='finish').length,1);
+  h.location.pathname='/song/'+ids[1];const b=new h.Media(ids[1]);await b.play();
+  assert.equal(h.events.filter(m=>m.kind==='start').length,1);
+ }finally{h.close();}
+});
+test('song detail page preflight binds actual media UUID to main title, not other sidebar title',async()=>{
+ const window=new EventTarget(),document=new EventTarget(),commands=[],messages=[];
+ const path='/song/'+ids[0],location={origin:'https://suno.com',pathname:path,href:'https://suno.com'+path};
+ const heading={getAttribute:()=>null,textContent:'2708 FULL SONG TITLE',getBoundingClientRect:()=>({width:200,height:35,top:40}),closest:()=>null};
+ const root={querySelectorAll:s=>s.startsWith('h1')?[heading]:[]};
+ document.querySelector=()=>root;document.title='2708 FULL SONG TITLE | Suno';document.body=root;
+ window.addEventListener('suno-recorder-command',e=>commands.push(JSON.parse(e.detail)));
+ const chrome={storage:{local:{get:async()=>({autoRecord:true})},onChanged:{addListener(){}}},runtime:{getURL:n=>n,sendMessage:async m=>{messages.push(m);return {ok:true};}}};
+ const context={window,document,location,URL,CustomEvent,chrome,crypto:require('node:crypto').webcrypto,getComputedStyle:()=>({visibility:'visible'}),innerHeight:1000};
+ vm.createContext(context);
+ vm.runInContext(fs.readFileSync(__dirname+'/identity.js','utf8'),context);
+ vm.runInContext(fs.readFileSync(__dirname+'/page.js','utf8'),context);
+ await new Promise(r=>setImmediate(r));
+ const config=commands.find(m=>m.kind==='config');
+ function send(id,key){const e=new Event('message');Object.defineProperties(e,{source:{value:window},origin:{value:location.origin},data:{value:{sunoRecorder:config.token,kind:'preflight',key,playlist:path,source:'https://cdn1.suno.ai/'+id+'.mp3',duration:0,title:'WRONG SIDEBAR',artwork:['https://cdn1.suno.ai/image_'+ids[1]+'.jpeg']}}});window.dispatchEvent(e);}
+ send(ids[1],ids[1]);await new Promise(r=>setImmediate(r));assert.ok(!messages.some(m=>m.kind==='begin'));assert.match(commands.find(m=>m.kind==='preflightProgress').message,/別の曲/);
+ send(ids[0],ids[2]);await new Promise(r=>setImmediate(r));
+ const begin=messages.find(m=>m.kind==='begin');assert.equal(begin.meta.id,ids[0]);assert.equal(begin.meta.title,'2708 FULL SONG TITLE');assert.equal(begin.meta.playlist,'');assert.equal(begin.meta.sourceKind,'song');
+ const approved=commands.find(m=>m.kind==='preflightResult');assert.equal(approved.single,true);assert.equal(approved.final,true);
 });

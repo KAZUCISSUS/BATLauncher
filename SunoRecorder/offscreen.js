@@ -19,7 +19,7 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   // Content scripts send only PCM directly; lifecycle messages come from the worker.
   if(s.tab){if(m.kind!=='chunk'||!s.url?.startsWith('https://suno.com/')||!Number.isInteger(s.tab.id))throw Error('対象タブではありません');m={...m,tab:s.tab.id};}
   const key=keyFor(m);
-  if(m.kind==='begin'){if(!m.meta?.id||!m.meta?.title||!m.meta?.playlist)throw Error('録音前の曲ID・タイトルが未確認');const cover=await coverFor(m.meta);tracks.set(key,{chunks:[],bytes:0,meta:m.meta,cover});return {};}
+  if(m.kind==='begin'){if(!m.meta?.id||!m.meta?.title||!(m.meta.sourceKind==='song'?m.meta.playlist===''&&m.meta.position===0:!!m.meta.playlist))throw Error('録音前の曲ID・タイトルが未確認');const cover=await coverFor(m.meta);tracks.set(key,{chunks:[],bytes:0,meta:m.meta,cover});return {};}
   if(m.kind==='clearTab'){for(const k of tracks.keys())if(k.startsWith(m.tab+':'))tracks.delete(k);return {};}
   if(m.kind==='discard'){tracks.delete(key);return {};}
   if(m.kind==='revoke'){const u=urls.get(m.key);if(u){URL.revokeObjectURL(u);urls.delete(m.key);}return {};}
@@ -32,7 +32,7 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   if(m.kind==='finish'){
    tracks.delete(key);
    if(t.chunks.length!==m.chunks||t.bytes!==m.samples*4||!t.bytes||![44100,48000,96000,88200,32000].includes(m.rate))throw Error('録音データが不完全：受信 '+t.bytes+' byte／期待 '+(m.samples*4)+' byte、'+m.rate+' Hz');
-   if(t.meta.id!==m.meta.id||t.meta.playlist!==m.meta.playlist||t.meta.title!==m.meta.title)throw Error('録音開始時と保存時の曲情報が一致しません');
+   if(t.meta.id!==m.meta.id||t.meta.playlist!==m.meta.playlist||t.meta.sourceKind!==m.meta.sourceKind||t.meta.title!==m.meta.title)throw Error('録音開始時と保存時の曲情報が一致しません');
    const blob=new Blob(wavParts(t.chunks,m.rate,{...t.meta,duration:m.meta.duration},t.cover),{type:'audio/wav'}),url=URL.createObjectURL(blob),k=crypto.randomUUID();
    urls.set(k,url);return {url,key:k,name:fileName(m.meta.title),recordedDuration:t.bytes/4/m.rate,sourceDuration:m.meta.duration};
   }

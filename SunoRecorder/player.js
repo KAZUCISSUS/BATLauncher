@@ -1,7 +1,7 @@
 'use strict';
 (() => {
 const nativePlay=HTMLMediaElement.prototype.play,nativePause=HTMLMediaElement.prototype.pause;
-let enabled=false,token='',current=null,ctx=null,modulePromise=null,moduleReady=false,moduleURL='',finishedPlaylist='',lastGesture=0;
+let enabled=false,token='',current=null,ctx=null,modulePromise=null,moduleReady=false,moduleURL='',finishedPlaylist='',lastGesture=0,singleFinished=false;
 const pending=new WeakMap(),checks=new Map();
 const CHECK_MS=6000;
 function source(a){return a.src||a.currentSrc||'';}
@@ -31,6 +31,7 @@ function stop(t,reason,complete=false,technical=false){
  if(complete&&t.node&&!t.invalid){
   send('ending',{key:t.key,complete:true});
   if(t.final)finishedPlaylist=t.playlist;
+  if(t.single)singleFinished=true;
   t.flushTimer=setTimeout(()=>fail(t,'録音最終バッファ応答なし'),5000);
   // Port ordering guarantees all preceding PCM is delivered before done.
   t.node.port.postMessage({kind:'stop'});
@@ -91,7 +92,7 @@ function start(a,approval){
  try{
   ctx.resume().catch(()=>{});
   const stream=a.captureStream(),c=new AbortController();
-  t=current={key:approval.key,audio:a,ctx,stream,controller:c,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,lastTime:0,lastProgress:Date.now(),started:false,rate:ctx.sampleRate,frames:0,chunks:0,audioConfirmed:false,playlist:location.pathname,playing:false,closed:false,positionHint:approval.position,final:!!approval.final};
+  t=current={key:approval.key,audio:a,ctx,stream,controller:c,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,lastTime:0,lastProgress:Date.now(),started:false,rate:ctx.sampleRate,frames:0,chunks:0,audioConfirmed:false,playlist:location.pathname,playing:false,closed:false,positionHint:approval.position,final:!!approval.final,single:!!approval.single};
   const opts={signal:c.signal};
   send('start',{key:t.key,playlist:t.playlist,source:t.source});
   stream.addEventListener('addtrack',()=>connect(t),opts);connect(t);
@@ -117,10 +118,10 @@ window.addEventListener('suno-recorder-command',e=>{
  if(m.kind==='abortRecording'&&current?.key===m.key){stop(current,m.message||'録音データ転送失敗',false,true);return;}
  if(m.kind==='playlistDone'){finishedPlaylist=m.playlist;}
 });
-document.addEventListener('click',e=>{if(e.isTrusted)lastGesture=Date.now();},true);
-document.addEventListener('keydown',e=>{if(e.isTrusted){lastGesture=Date.now();}},true);
+document.addEventListener('click',e=>{if(e.isTrusted){lastGesture=Date.now();singleFinished=false;}},true);
+document.addEventListener('keydown',e=>{if(e.isTrusted){lastGesture=Date.now();singleFinished=false;}},true);
 function requiresRecording(a){
- return enabled&&/^\/playlist\//.test(location.pathname)&&!(finishedPlaylist===location.pathname&&Date.now()-lastGesture>1500);
+ return enabled&&!singleFinished&&/^\/(?:playlist|song)\/[0-9a-f-]+\/?$/i.test(location.pathname)&&!(finishedPlaylist===location.pathname&&Date.now()-lastGesture>1500);
 }
 function requestCheck(a,ticket){
  const key=ticket.key,playlist=location.pathname;
@@ -131,7 +132,7 @@ function requestCheck(a,ticket){
   ticket.cancel=()=>finish(reject,Error('確認を中止しました'));
   const tick=()=>send('preflight',{key,playlist,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,artwork:(navigator.mediaSession?.metadata?.artwork||[]).map(x=>x.src),title:navigator.mediaSession?.metadata?.title||''});
   interval=setInterval(tick,200);
-  timeout=setTimeout(()=>finish(reject,Error(checks.get(key)?.message||'曲ID・ジャケット確認が6秒以内に完了しませんでした。曲のプレイリストを再読み込みし、曲頭から再試行してください。')),CHECK_MS);
+  timeout=setTimeout(()=>finish(reject,Error(checks.get(key)?.message||'曲ID・ジャケット確認が6秒以内に完了しませんでした。対象ページを再読み込みし、曲頭から再試行してください。')),CHECK_MS);
   tick();
  });
 }
@@ -166,5 +167,5 @@ HTMLMediaElement.prototype.play=function(...args){
 };
 HTMLMediaElement.prototype.pause=function(...args){const ticket=pending.get(this);if(ticket){ticket.cancelled=true;ticket.cancel?.();}const t=current;if(t?.audio===this&&t.started&&!this.paused)stop(t,'再生停止：途中の曲は保存しません。',atEnd(t));return nativePause.apply(this,args);};
 // Native autoplay that bypasses play() is never allowed to start a recording.
-document.addEventListener('play',e=>{const a=e.target;if(a instanceof HTMLMediaElement&&requiresRecording(a)&&current?.audio!==a&&!pending.has(a)){nativePause.call(a);send('notice',{message:'ID未確認の自動再生を停止しました。プレイリストのPlayから再試行してください。'});}},true);
+document.addEventListener('play',e=>{const a=e.target;if(a instanceof HTMLMediaElement&&requiresRecording(a)&&current?.audio!==a&&!pending.has(a)){nativePause.call(a);send('notice',{message:'ID未確認の自動再生を停止しました。対象曲またはプレイリストのPlayから再試行してください。'});}},true);
 })();
