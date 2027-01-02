@@ -20,8 +20,7 @@ function resolveRecordingIdentity(snap,id,arts,playerIDs,duration,previous,obser
   return {...row,playlist:snap.playlist,position:0,total:0};
  }
  // Exact ID or corroborated artwork is authoritative; duration is descriptive only.
- const pos=snap.ordered?snap.rows.indexOf(row)+1:0;
- return {...row,duration,playlist:snap.playlist,position:pos,total:snap.ordered?snap.total:0};
+ return {...row,duration,playlist:snap.playlist,position:0,total:0};
 }
 if(typeof module!=='undefined')module.exports={resolveRecordingIdentity};
 
@@ -32,10 +31,10 @@ function resolvePreflightIdentity(snap,id,arts,playerIDs,duration,title=''){
  const row=snap.rows.find(r=>r.id===id);
  if(row){
   return {...row,duration:Number.isFinite(duration)&&duration>0?duration:row.duration,
-   playlist:snap.playlist,position:snap.ordered?snap.rows.indexOf(row)+1:0,total:snap.ordered?snap.total:0};
+   playlist:snap.playlist,position:0,total:0};
  }
  // Virtualized row: the exact media UUID and corresponding artwork must agree.
- if(!arts.includes(id)||typeof title!=='string'||!title.trim()||title.length>180)return null;
+ if(!(arts.includes(id)||playerIDs.includes(id))||typeof title!=='string'||!title.trim()||title.length>180)return null;
  return {id,title:title.trim(),duration:Number.isFinite(duration)&&duration>0?duration:0,
   playlist:snap.playlist,position:0,total:0,cover:'https://cdn1.suno.ai/image_large_'+id+'.jpeg'};
 }

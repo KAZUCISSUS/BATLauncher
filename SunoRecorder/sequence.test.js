@@ -4,7 +4,7 @@ const ids=['12345678-1234-1234-1234-123456789001','12345678-1234-1234-1234-12345
 function harness(enabled=true,approval=true,path='/playlist/12345678-1234-1234-1234-123456789000'){
  const window=new EventTarget(),document=new EventTarget(),events=[],nodes=[],timers=new Set();
  const location={origin:'https://suno.com',pathname:path};
- window.postMessage=m=>{events.push(m);if(m.kind==='preflight'&&approval)queueMicrotask(()=>send({kind:'preflightResult',token:'test',key:m.key,ok:approval!== 'reject',source:m.source,playlist:m.playlist,position:1,final:approval==='final'||approval==='single',single:approval==='single',message:'曲ID未確認'}));};
+ window.postMessage=m=>{events.push(m);if(m.kind==='preflight'&&approval&&m.playing)queueMicrotask(()=>send({kind:'preflightResult',token:'test',key:m.key,ok:approval!== 'reject',source:m.source,playlist:m.playlist,id:m.source.match(/[0-9a-f-]{36}/)?.[0],repeat:m.completed.includes(m.source.match(/[0-9a-f-]{36}/)?.[0]),single:approval==='single',message:'曲ID未確認'}));};
  class Media extends EventTarget{
   constructor(id){super();this.src='https://cdn1.suno.ai/'+id+'.mp3';this.duration=1;this.currentTime=0;this.playbackRate=1;this.ended=false;this.paused=true;}
   captureStream(){return Object.assign(new EventTarget(),{getAudioTracks:()=>[{}],getTracks:()=>[{stop(){}}]});}
@@ -43,11 +43,11 @@ test('ordinary play starts each track automatically, independent of order',async
 });
 test('off does not record and native playback continues',async()=>{const h=harness(false);try{const a=new h.Media(ids[0]);await a.play();assert.equal(a.paused,false);assert.equal(h.events.length,0);}finally{h.close();}});
 test('seek discards and leaves playback alone',async()=>{const h=harness();try{const a=new h.Media(ids[0]);await a.play();a.currentTime=.5;a.dispatchEvent(new Event('seeking'));assert.equal(a.paused,false);assert.ok(h.events.some(m=>m.kind==='discard'));assert.ok(!h.events.some(m=>m.kind==='finish'));}finally{h.close();}});
-test('last track stops recording repeat, not the player',async()=>{const h=harness(true,'final');try{const a=new h.Media(ids[0]);await a.play();h.sample();a.end();await Promise.resolve();const b=new h.Media(ids[1]);await b.play();assert.equal(b.paused,false);assert.equal(h.events.filter(m=>m.kind==='start').length,1);}finally{h.close();}});
+test('actual repeat stops without consulting playlist count',async()=>{const h=harness();try{const a=new h.Media(ids[0]);await a.play();h.sample();a.end();await Promise.resolve();const b=new h.Media(ids[0]);await b.play();assert.equal(b.paused,true);assert.equal(h.events.filter(m=>m.kind==='start').length,1);assert.ok(h.events.some(m=>m.kind==='repeatEnd'));}finally{h.close();}});
 const {resolveRecordingIdentity}=require('./identity.js');
 test('same-name songs resolved by UUID even when order differs',()=>{
  const snap={playlist:ids[0],ordered:true,total:3,rows:ids.map(id=>({id,title:'2704 Balkan Cabaret Rock',duration:172}))};
- assert.equal(resolveRecordingIdentity(snap,ids[2],[],[],172,'',1).position,3);
+ assert.equal(resolveRecordingIdentity(snap,ids[2],[],[],172,'',1).position,0);
  assert.equal(resolveRecordingIdentity(snap,'',[ids[1]],[ids[1]],172,ids[0],1).id,ids[1]);
  assert.equal(resolveRecordingIdentity(snap,'',[ids[0]],[ids[0]],172,ids[0],4),null);
  assert.equal(resolveRecordingIdentity(snap,'',[],[],172,'',10),null);
@@ -165,10 +165,10 @@ test('actual worklet batches full 1MiB plus partial final block in order',()=>{
  assert.equal(done.frames,262272);assert.equal(done.gapFrames,0);
 });
 
-test('failed ID preflight never starts native playback or creates PCM capture',async()=>{
+test('failed ID confirmation stops playback without approved PCM or recording',async()=>{
  const h=harness(true,'reject');try{
-  const a=new h.Media(ids[0]);await assert.rejects(a.play(),/曲ID未確認/);
-  assert.equal(a.paused,true);assert.equal(h.nodes.length,0);
+  const a=new h.Media(ids[0]);await a.play();await Promise.resolve();
+  assert.equal(a.paused,true);assert.equal(h.nodes.length,1);
   assert.ok(!h.events.some(m=>m.kind==='start'||m.kind==='audio'||m.kind==='pcm'));
   assert.ok(h.events.some(m=>m.kind==='preflightCancel'));
  }finally{h.close();}
@@ -210,11 +210,11 @@ test('song detail page preflight binds actual media UUID to main title, not othe
  vm.runInContext(fs.readFileSync(__dirname+'/page.js','utf8'),context);
  await new Promise(r=>setImmediate(r));
  const config=commands.find(m=>m.kind==='config');
- function send(id,key){const e=new Event('message');Object.defineProperties(e,{source:{value:window},origin:{value:location.origin},data:{value:{sunoRecorder:config.token,kind:'preflight',key,playlist:path,source:'https://cdn1.suno.ai/'+id+'.mp3',duration:0,title:'WRONG SIDEBAR',artwork:['https://cdn1.suno.ai/image_'+ids[1]+'.jpeg']}}});window.dispatchEvent(e);}
+ function send(id,key){const e=new Event('message');Object.defineProperties(e,{source:{value:window},origin:{value:location.origin},data:{value:{sunoRecorder:config.token,kind:'preflight',key,playlist:path,playing:true,source:'https://cdn1.suno.ai/'+id+'.mp3',duration:0,title:'WRONG SIDEBAR',artwork:['https://cdn1.suno.ai/image_'+ids[1]+'.jpeg']}}});window.dispatchEvent(e);}
  send(ids[1],ids[1]);await new Promise(r=>setImmediate(r));assert.ok(!messages.some(m=>m.kind==='begin'));assert.match(commands.find(m=>m.kind==='preflightProgress').message,/別の曲/);
  send(ids[0],ids[2]);await new Promise(r=>setImmediate(r));
  const begin=messages.find(m=>m.kind==='begin');assert.equal(begin.meta.id,ids[0]);assert.equal(begin.meta.title,'2708 FULL SONG TITLE');assert.equal(begin.meta.playlist,'');assert.equal(begin.meta.sourceKind,'song');
- const approved=commands.find(m=>m.kind==='preflightResult');assert.equal(approved.single,true);assert.equal(approved.final,true);
+ const approved=commands.find(m=>m.kind==='preflightResult');assert.equal(approved.single,true);assert.equal(approved.final,undefined);
 });
 
 test('filtered playlist permits starting in the middle without assigning original playlist positions',async()=>{
@@ -227,7 +227,8 @@ test('filtered playlist permits starting in the middle without assigning origina
  const row={innerText:'2708 Filtered Song\n3:14',getBoundingClientRect:geometry,closest:()=>null,querySelectorAll:s=>s.includes('a[href')?[link]:[]};
  const root={innerText:'1 song\nSearch for a song or style\n2708 Filtered Song\n3:14',querySelectorAll:s=>s.startsWith('input')?[filter]:s.includes('a[href')?[link]:[]};
  link.parentElement=row;row.parentElement=root;
- document.querySelector=()=>root;document.querySelectorAll=s=>s==='img'?[]:[link];document.body=root;
+ document.querySelector=()=>root;const playerImage={src:'https://cdn1.suno.ai/image_'+ids[1]+'.jpeg',getBoundingClientRect:()=>({width:56,height:56,top:950,left:15})};
+ document.querySelectorAll=s=>s==='img'?[playerImage]:[link];document.body=root;
  window.addEventListener('suno-recorder-command',e=>commands.push(JSON.parse(e.detail)));
  const chrome={storage:{local:{get:async()=>({autoRecord:true})},onChanged:{addListener(){}}},runtime:{getURL:n=>n,sendMessage:async m=>{messages.push(m);return {ok:true};}}};
  const context={window,document,location,URL,URLSearchParams,CustomEvent,chrome,crypto:require('node:crypto').webcrypto,getComputedStyle:()=>({visibility:'visible'}),innerHeight:1000,innerWidth:1200};
@@ -236,14 +237,27 @@ test('filtered playlist permits starting in the middle without assigning origina
  vm.runInContext(fs.readFileSync(__dirname+'/page.js','utf8'),context);
  await new Promise(r=>setImmediate(r));
  const config=commands.find(m=>m.kind==='config');
- const send=key=>{const e=new Event('message');Object.defineProperties(e,{source:{value:window},origin:{value:location.origin},data:{value:{sunoRecorder:config.token,kind:'preflight',key,playlist:path,source:'https://cdn1.suno.ai/'+ids[1]+'.mp3',duration:0,title:'',artwork:[]}}});window.dispatchEvent(e);};
- send(ids[0]);await new Promise(r=>setImmediate(r));
+ const send=(key,opaque=false)=>{const e=new Event('message');Object.defineProperties(e,{source:{value:window},origin:{value:location.origin},data:{value:{sunoRecorder:config.token,kind:'preflight',key,playlist:path,playing:true,source:opaque?'blob:https://suno.com/opaque':'https://cdn1.suno.ai/'+ids[1]+'.mp3',duration:0,title:'2708 Filtered Song',artwork:opaque?['https://cdn1.suno.ai/image_'+ids[1]+'.jpeg']:[]}}});window.dispatchEvent(e);};
+ send(ids[0],true);await new Promise(r=>setImmediate(r));
  let begin=messages.find(m=>m.kind==='begin');assert.equal(begin.meta.id,ids[1]);assert.equal(begin.meta.title,'2708 Filtered Song');assert.equal(begin.meta.position,0);assert.equal(begin.meta.total,0);
- assert.equal(commands.find(m=>m.kind==='preflightResult').final,true,'confirmed end of filtered set is not original playlist position');
- root.innerText='10 songs\nSearch for a song or style\n2708 Filtered Song\n3:14';send(ids[2]);await new Promise(r=>setImmediate(r));assert.equal(commands.filter(m=>m.kind==='preflightResult').at(-1).final,false,'partial view must not guess the final track');
+ assert.equal(commands.find(m=>m.kind==='preflightResult').final,undefined);
+ root.innerText='10 songs\nSearch for a song or style\n2708 Filtered Song\n3:14';send(ids[2]);await new Promise(r=>setImmediate(r));assert.equal(commands.filter(m=>m.kind==='preflightResult').at(-1).final,undefined,'partial view must not guess the final track');
  root.innerText='1 song\nSearch for a song or style\n2708 Filtered Song\n3:14';
  filter.value='';send(ids[1]);await new Promise(r=>setImmediate(r));
  begin=messages.filter(m=>m.kind==='begin').at(-1);
- assert.equal(begin.meta.id,ids[1]);assert.equal(begin.meta.position,1);assert.equal(begin.meta.total,1);
- assert.equal(commands.filter(m=>m.kind==='preflightResult').at(-1).final,true);
+ assert.equal(begin.meta.id,ids[1]);assert.equal(begin.meta.position,0);assert.equal(begin.meta.total,0);
+ assert.equal(commands.filter(m=>m.kind==='preflightResult').at(-1).final,undefined);
+});
+
+test('unidentified prefix stays in memory, then transfers from frame zero after confirmation',async()=>{
+ const h=harness(true,false);try{
+  const a=new h.Media(ids[0]);await a.play();h.sample();h.sample();
+  assert.ok(!h.events.some(m=>m.kind==='start'||m.kind==='audio'||m.kind==='pcm'));
+  const m=h.events.filter(m=>m.kind==='preflight').at(-1);
+  h.send({kind:'preflightResult',token:'test',key:m.key,ok:true,source:m.source,playlist:m.playlist,id:ids[0]});
+  await Promise.resolve();
+  h.sample();a.end();await Promise.resolve();
+  assert.deepEqual(h.events.filter(m=>m.kind==='pcm').map(m=>m.start),[0,4096,8192]);
+  assert.equal(h.events.find(m=>m.kind==='finish').samples,12288);
+ }finally{h.close();}
 });

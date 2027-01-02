@@ -8,7 +8,7 @@ const terminal=new Set(['saved','stopped','error']);
 function display(s){
  const j=s.jobs.find(x=>x.key===s.active);
  if(j&&!terminal.has(j.phase)){
-  if(j.phase==='checking')return ['…','録音前：曲ID・ジャケット確認中（再生待機）','#805a12'];
+  if(j.phase==='checking')return ['…','曲ID・ジャケット確認中（最大6秒）','#805a12'];
   if(j.phase==='recording')return ['REC','録音中：'+j.title,'#a32929'];
   if(j.phase==='starting')return ['…','音声取得待ち：'+(j.title||'曲ID確認中'),'#805a12'];
  }
@@ -45,7 +45,7 @@ async function save(tab,key,meta,rate,samples,chunks){
   const id=await chrome.downloads.download({url:r.url,filename:r.name,saveAs:false,conflictAction:'uniquify'});
   for(let i=0;i<300;i++){
    const [d]=await chrome.downloads.search({id});
-   if(d?.state==='complete'){const done=meta.total>0&&meta.position===meta.total;await change(tab,s=>transition(s,key,'saved',(meta.position?meta.position+'曲目：':'')+(d.filename||r.name)+' ／ 録音 '+r.recordedDuration.toFixed(2)+'秒'+(Number.isFinite(r.sourceDuration)?'（元曲 '+r.sourceDuration.toFixed(2)+'秒）':'')+(Number.isFinite(r.sourceDuration)&&Math.abs(r.recordedDuration-r.sourceDuration)>.5?' ⚠ 元曲との時間差 '+Math.abs(r.recordedDuration-r.sourceDuration).toFixed(2)+'秒（要確認）':'')));return {done};}
+   if(d?.state==='complete'){await change(tab,s=>transition(s,key,'saved',(d.filename||r.name)+' ／ 録音 '+r.recordedDuration.toFixed(2)+'秒'+(Number.isFinite(r.sourceDuration)?'（元曲 '+r.sourceDuration.toFixed(2)+'秒）':'')+(Number.isFinite(r.sourceDuration)&&Math.abs(r.recordedDuration-r.sourceDuration)>.5?' ⚠ 元曲との時間差 '+Math.abs(r.recordedDuration-r.sourceDuration).toFixed(2)+'秒（要確認）':'')));return {};}
    if(d?.state==='interrupted')throw Error('WAV保存中断：'+(d.error||'原因不明'));await new Promise(r=>setTimeout(r,100));
   }
   throw Error('WAV保存タイムアウト');
@@ -61,6 +61,7 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   if(!['discard','ending','error'].includes(m.kind)&&!(await chrome.storage.local.get('autoRecord')).autoRecord)throw Error('自動録音OFF');
   if(m.kind==='ready'){await change(tab,st=>{st.message='自動録音待機中';});return {};}
   if(m.kind==='notice'){await change(tab,st=>{st.message=m.message;if(m.key&&job(st,m.key))transition(st,m.key,'error',m.message);});return {};}
+  if(m.kind==='stopped'){await change(tab,st=>transition(st,m.key,'stopped',m.message));return {};}
   if(m.kind==='checking'){await change(tab,st=>transition(st,m.key,'checking'));return {};}
   if(m.kind==='begin'){
    if(!m.meta?.id||!m.meta?.title)throw Error('曲ID・タイトル未確認');

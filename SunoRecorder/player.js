@@ -2,7 +2,8 @@
 (() => {
 const nativePlay=HTMLMediaElement.prototype.play,nativePause=HTMLMediaElement.prototype.pause;
 let enabled=false,token='',current=null,ctx=null,modulePromise=null,moduleReady=false,moduleURL='',finishedPlaylist='',lastGesture=0,singleFinished=false;
-const pending=new WeakMap(),checks=new Map();
+const pending=new WeakMap(),checks=new Map(),completed=new Set();
+let completedPath='',consumedGesture=0;
 const CHECK_MS=6000;
 function source(a){return a.src||a.currentSrc||'';}
 function send(kind,data={}){window.postMessage({sunoRecorder:token,kind,...data},location.origin);}
@@ -21,16 +22,17 @@ function dispose(t){
  for(const x of t.stream?.getTracks()||[])try{x.stop();}catch{}
 }
 function fail(t,message){
- if(t.finalized)return;t.finalized=true;dispose(t);
+ if(t.finalized)return;t.finalized=true;t.waitingPCM=[];t.waitingBytes=0;dispose(t);
  send('discard',{key:t.key,message});
 }
 function stop(t,reason,complete=false,technical=false){
- if(t.closed)return;t.closed=true;t.playing=false;clearInterval(t.timer);t.controller.abort();
+ if(t.closed)return;t.closed=true;t.playing=false;t.cancelCheck?.();clearInterval(t.timer);t.controller.abort();
  if(current===t)current=null;
  if(technical&&!t.audio.paused)try{nativePause.call(t.audio);}catch{}
- if(complete&&t.node&&!t.invalid){
+ if(complete&&t.approved&&t.node&&!t.invalid){
   send('ending',{key:t.key,complete:true});
-  if(t.final)finishedPlaylist=t.playlist;
+  if(t.single)finishedPlaylist=t.playlist;
+  if(t.id)completed.add(t.id);
   if(t.single)singleFinished=true;
   t.flushTimer=setTimeout(()=>fail(t,'録音最終バッファ応答なし'),5000);
   // Port ordering guarantees all preceding PCM is delivered before done.
@@ -50,14 +52,14 @@ function connect(t){
   t.node.port.onmessage=({data:m})=>{
    if(t.finalized)return;
    if(m.kind==='gap'){const msg='録音フレーム欠落 '+(m.length/t.rate).toFixed(3)+'秒（'+(m.at/t.rate).toFixed(3)+'秒地点）。曲頭から再試行してください。';if(!t.closed)stop(t,msg,false,true);else fail(t,msg);return;}
-   if(m.kind==='audio'){t.audioConfirmed=true;send('audio',{key:t.key});return;}
+   if(m.kind==='audio'){t.audioConfirmed=true;if(t.approved)send('audio',{key:t.key});return;}
    if(m.kind==='pcm'){
     if(!(m.bytes instanceof ArrayBuffer)||!Number.isSafeInteger(m.frames)||m.frames<=0||m.frames*4!==m.bytes.byteLength||m.seq!==t.chunks||m.start!==t.frames){
      if(!t.closed)stop(t,'録音PCMの連続性エラー',false,true);else fail(t,'録音PCMの連続性エラー');return;
     }
     t.frames+=m.frames;t.chunks++;
     if(t.frames*4>192*1024*1024){if(!t.closed)stop(t,'録音サイズ上限',false,true);else fail(t,'録音サイズ上限');return;}
-    window.postMessage({sunoRecorder:token,kind:'pcm',key:t.key,bytes:m.bytes,seq:m.seq,start:m.start},location.origin,[m.bytes]);return;
+    if(t.approved)forward(t,m);else{t.waitingBytes+=m.bytes.byteLength;if(t.waitingBytes>8*1024*1024){stop(t,'曲ID確認用バッファ上限',false,true);return;}t.waitingPCM.push(m);}return;
    }
    if(m.kind==='done'&&t.closed){
     if(m.frames!==t.frames||m.chunks!==t.chunks||!t.frames||!t.audioConfirmed){fail(t,'録音PCMの欠落または無音');return;}
@@ -70,13 +72,22 @@ function connect(t){
   if(t.playing)t.node.port.postMessage({kind:'start'});
  }catch(e){stop(t,'音声キャプチャに失敗：'+e.message,false,true);}
 }
+function forward(t,m){window.postMessage({sunoRecorder:token,kind:'pcm',key:t.key,bytes:m.bytes,seq:m.seq,start:m.start},location.origin,[m.bytes]);}
+function approve(t,m){
+ if(t.closed||t.approved||m.playlist!==t.playlist||location.pathname!==t.playlist||m.source&&source(t.audio)&&m.source!==source(t.audio))return false;
+ t.approved=true;t.id=m.id;t.single=!!m.single;
+ send('start',{key:t.key,playlist:t.playlist,source:t.source});
+ if(t.audioConfirmed)send('audio',{key:t.key});
+ for(const chunk of t.waitingPCM)forward(t,chunk);
+ t.waitingPCM=[];t.waitingBytes=0;return true;
+}
 function observe(t){
  const a=t.audio;
  if(t.closed)return;
  if(a.ended){stop(t,'',true);return;}
  if(t.started&&a.paused){stop(t,'再生停止：途中の曲は保存しません。',atEnd(t));return;}
  const src=source(a);
- if(t.source&&src&&src!==t.source){stop(t,'曲切替',nearEnd(t));return;}
+ if(t.source&&src&&src!==t.source){if(!t.approved&&(!t.started||t.lastTime<.25))t.source=src;else{stop(t,'曲切替',nearEnd(t));return;}}
  if(!t.source&&src)t.source=src;
  if(Number.isFinite(a.duration)&&a.duration>0)t.duration=a.duration;
  const pos=a.currentTime||0;
@@ -92,9 +103,8 @@ function start(a,approval){
  try{
   ctx.resume().catch(()=>{});
   const stream=a.captureStream(),c=new AbortController();
-  t=current={key:approval.key,audio:a,ctx,stream,controller:c,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,lastTime:0,lastProgress:Date.now(),started:false,rate:ctx.sampleRate,frames:0,chunks:0,audioConfirmed:false,playlist:location.pathname,playing:false,closed:false,positionHint:approval.position,final:!!approval.final,single:!!approval.single};
+  t=current={key:approval.key,audio:a,ctx,stream,controller:c,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,lastTime:0,lastProgress:Date.now(),started:false,rate:ctx.sampleRate,frames:0,chunks:0,audioConfirmed:false,playlist:location.pathname,playing:false,closed:false,positionHint:approval.position,final:!!approval.final,single:!!approval.single,approved:false,waitingPCM:[],waitingBytes:0};
   const opts={signal:c.signal};
-  send('start',{key:t.key,playlist:t.playlist,source:t.source});
   stream.addEventListener('addtrack',()=>connect(t),opts);connect(t);
   a.addEventListener('playing',()=>{t.started=true;const already=!!t.node;t.playing=true;t.lastProgress=Date.now();connect(t);if(already)t.node.port.postMessage({kind:'start'});observe(t);},opts);
   a.addEventListener('waiting',()=>{t.playing=false;},opts);
@@ -102,11 +112,11 @@ function start(a,approval){
   a.addEventListener('ended',()=>stop(t,'',true),{...opts,capture:true});
   a.addEventListener('seeking',()=>{if(t.started){const natural=nearEnd(t)&&a.currentTime<.25;t.invalid=!natural;stop(t,'シークした曲は保存しません。',natural);}},opts);
   a.addEventListener('ratechange',()=>{if(a.playbackRate!==1)stop(t,'再生速度変更のため保存しません。');},opts);
-  for(const event of ['emptied','loadstart'])a.addEventListener(event,()=>{if(t.started&&(t.lastTime>0||source(a)!==t.source))stop(t,'曲切替',nearEnd(t));},opts);
+  for(const event of ['emptied','loadstart'])a.addEventListener(event,()=>{if(t.started&&(t.lastTime>.25||t.approved&&source(a)!==t.source))stop(t,'曲切替',nearEnd(t));},opts);
   a.addEventListener('timeupdate',()=>observe(t),opts);
   a.addEventListener('error',()=>stop(t,'音源再生エラー'),opts);
   t.timer=setInterval(()=>observe(t),200);if(!a.paused&&!a.ended){t.started=true;t.playing=true;t.node?.port.postMessage({kind:'start'});observe(t);}
-  return !t.closed;
+  return t.closed?null:t;
  }catch(e){if(t)stop(t,e.message,false,true);return false;}
 }
 window.addEventListener('suno-recorder-command',e=>{
@@ -116,21 +126,22 @@ window.addEventListener('suno-recorder-command',e=>{
  if(m.kind==='preflightProgress'){const t=checks.get(m.key);if(t)t.message=m.message;return;}
  if(m.kind==='preflightResult'){const t=checks.get(m.key);if(t){if(m.ok)t.resolve(m);else t.reject(Error(m.message||'曲ID確認失敗'));}return;}
  if(m.kind==='abortRecording'&&current?.key===m.key){stop(current,m.message||'録音データ転送失敗',false,true);return;}
- if(m.kind==='playlistDone'){finishedPlaylist=m.playlist;}
+
 });
-document.addEventListener('click',e=>{if(e.isTrusted){lastGesture=Date.now();singleFinished=false;}},true);
-document.addEventListener('keydown',e=>{if(e.isTrusted){lastGesture=Date.now();singleFinished=false;}},true);
+document.addEventListener('click',e=>{if(e.isTrusted){const b=e.target?.closest?.('button,[role=button]');const l=[b?.getAttribute('aria-label'),b?.getAttribute('title'),b?.textContent].filter(Boolean).join(' ');if(!b||!l.trim()||/play|再生/i.test(l)){lastGesture=Date.now();singleFinished=false;}}},true);
+document.addEventListener('keydown',e=>{if(e.isTrusted&&[' ','Enter','MediaPlayPause'].includes(e.key)){lastGesture=Date.now();singleFinished=false;}},true);
 function requiresRecording(a){
  return enabled&&!singleFinished&&/^\/(?:playlist|song)\/[0-9a-f-]+\/?$/i.test(location.pathname)&&!(finishedPlaylist===location.pathname&&Date.now()-lastGesture>1500);
 }
-function requestCheck(a,ticket){
+function requestCheck(a,ticket,t){
  const key=ticket.key,playlist=location.pathname;
  return new Promise((resolve,reject)=>{
   let interval,timeout,done=false;
-  const finish=(fn,value)=>{if(done)return;done=true;clearInterval(interval);clearTimeout(timeout);checks.delete(key);fn(value);};
+  const finish=(fn,value)=>{if(done)return;done=true;clearInterval(interval);clearTimeout(timeout);a.removeEventListener('playing',tick);checks.delete(key);fn(value);};
   checks.set(key,{resolve:m=>finish(resolve,m),reject:e=>finish(reject,e)});
   ticket.cancel=()=>finish(reject,Error('確認を中止しました'));
-  const tick=()=>send('preflight',{key,playlist,source:source(a),duration:Number.isFinite(a.duration)?a.duration:0,artwork:(navigator.mediaSession?.metadata?.artwork||[]).map(x=>x.src),title:navigator.mediaSession?.metadata?.title||''});
+  const tick=()=>send('preflight',{key,playlist,completed:[...completed],source:source(a),playing:t.started&&!a.paused&&!a.ended,currentTime:a.currentTime||0,duration:Number.isFinite(a.duration)?a.duration:0,artwork:(navigator.mediaSession?.metadata?.artwork||[]).map(x=>x.src),title:navigator.mediaSession?.metadata?.title||''});
+  a.addEventListener('playing',tick);
   interval=setInterval(tick,200);
   timeout=setTimeout(()=>finish(reject,Error(checks.get(key)?.message||'曲ID・ジャケット確認が6秒以内に完了しませんでした。対象ページを再読み込みし、曲頭から再試行してください。')),CHECK_MS);
   tick();
@@ -139,7 +150,7 @@ function requestCheck(a,ticket){
 HTMLMediaElement.prototype.play=function(...args){
  const a=this;
  if(!requiresRecording(a))return nativePlay.apply(a,args);
- if(Date.now()-lastGesture<=1500)finishedPlaylist='';
+ if(completedPath!==location.pathname||lastGesture>consumedGesture&&Date.now()-lastGesture<=1500){completed.clear();completedPath=location.pathname;consumedGesture=lastGesture;finishedPlaylist='';}
  if(current?.audio===a&&!current.closed&&current.source===source(a))return nativePlay.apply(a,args);
  const old=pending.get(a);if(old)return old.promise;
  if(current)stop(current,'別の曲に切替',nearEnd(current));
@@ -151,9 +162,17 @@ HTMLMediaElement.prototype.play=function(...args){
    if(!a.paused)nativePause.call(a);
    let timer;
    const ready=prepare();ctx?.resume().catch(()=>{});
-   const approval=await Promise.race([Promise.all([ready,requestCheck(a,ticket)]).then(([,m])=>m),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('録音準備が6秒以内に完了しませんでした。Sunoを再読み込みして再試行してください。')),CHECK_MS+100);})]).finally(()=>clearTimeout(timer));
+   await Promise.race([ready,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('録音モジュール準備失敗。Sunoを再読み込みしてください。')),3000);})]).finally(()=>clearTimeout(timer));
    if(ticket.cancelled||!enabled)throw Error('確認を中止しました。');
-   if(!start(a,approval))throw Error('確認後に再生曲が変化したか録音準備に失敗しました。曲頭から再試行してください。');
+   // Suno may not populate its media URL or artwork until native playback starts.
+   // Hold only a short PCM prefix in memory until the actual track is confirmed.
+   const t=start(a,{key:ticket.key,playlist:location.pathname,source:source(a)});
+   if(!t)throw Error('録音準備に失敗しました。曲頭から再試行してください。');
+   const check=requestCheck(a,ticket,t);t.cancelCheck=()=>ticket.cancel?.();
+   check.then(m=>{if(m.repeat&&!t.closed){finishedPlaylist=t.playlist;send('repeatEnd',{key:t.key});stop(t,'録音済みの曲に戻りました',false,false);nativePause.call(a);return;}if(!approve(t,m)&&!t.closed)stop(t,'確認後に再生曲が変化しました。曲頭から再試行してください。',false,true);}).catch(e=>{
+    if(!t.closed)stop(t,e.message,false,true);
+    send('preflightCancel',{key:ticket.key,message:e.message||String(e)});
+   });
    await nativePlay.apply(a,args);
   }catch(e){
    ticket.cancel?.();
